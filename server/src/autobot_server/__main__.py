@@ -29,18 +29,21 @@ from collections.abc import Iterator
 from datetime import datetime
 from types import FrameType
 
+from autobot_server.admin import Lease, Reloader, Running, admin_endpoints
 from autobot_server.app import App
 from autobot_server.auth import TokenError, read_token, token_path
 from autobot_server.chat import CHAT_PATH, chat_endpoint
 from autobot_server.config import ServerConfigError, ServerSettings, load_settings
 from autobot_server.contract import ContractError, contract_version
 from autobot_server.gpu import GpuError, NvidiaSmi, check_budget
+from autobot_server.health import Status
 from autobot_server.hostcheck import WrongHostError, require_server_host
 from autobot_server.http import serve
-from autobot_server.job import Job, Readiness, keep_warm
+from autobot_server.job import Gated, Job, Readiness, keep_warm
 from autobot_server.ollama import Ollama
+from autobot_server.profiles import Profile, effective
 from autobot_server.route import ROUTE_PATH, route_endpoint
-from autobot_server.runtime import Answer, LanguageModel, Request, Runtime, Token
+from autobot_server.runtime import Answer, LanguageModel, Request, Token
 from autobot_server.stt import (
     STT_PATH,
     Transcribed,
@@ -57,9 +60,12 @@ EXIT_PERMANENT = 2
 READY_MESSAGE = "serving"
 
 
-def build_runtime(settings: ServerSettings) -> Runtime:
-    """The runtime `[server] runtime` names; Ollama is the one there is (IS-10)."""
-    return Ollama(settings.runtime_url, settings.llm_model, settings.llm_context)
+def build_runtime(settings: ServerSettings, profile: Profile) -> Ollama:
+    """The runtime `[server] runtime` names, serving the profile's model (IS-10).
+
+    Ollama is the one there is.
+    """
+    return Ollama(settings.runtime_url, profile.model, profile.context)
 
 
 def log(message: str) -> None:
@@ -92,12 +98,29 @@ def main() -> int:
     ) as error:
         print(error, file=sys.stderr, flush=True)
         return EXIT_PERMANENT
+    # The installed profile, or `[server]`'s own settings when none is (IC-9).
+    running = Running(effective(settings))
     whisper = WhisperJob.from_settings(settings)
     stt: Job[Utterance, Transcribed] = Job("stt", whisper)
     # One model behind both jobs, so that only one is resident (IS-10).
-    llm = LanguageModel(build_runtime(settings))
-    route: Job[Request, Answer | Iterator[Token]] = Job("route", llm)
-    chat: Job[Request, Answer | Iterator[Token]] = Job("chat", llm)
+    runtime = build_runtime(settings, running.profile)
+    llm = LanguageModel(runtime)
+    # The console's hold gates the two jobs of the language model (IC-6).
+    lease = Lease()
+    route: Gated[Request, Answer | Iterator[Token]] = Gated(
+        Job("route", llm), lease.reason
+    )
+    chat: Gated[Request, Answer | Iterator[Token]] = Gated(
+        Job("chat", llm), lease.reason
+    )
+    reloader = Reloader(
+        running=running,
+        runtime=runtime,
+        speech=whisper,
+        route=route,
+        chat=chat,
+        stt=stt,
+    )
     jobs: dict[str, Readiness] = {"stt": stt, "route": route, "chat": chat}
     app = App(
         token=token,
@@ -105,10 +128,22 @@ def main() -> int:
         gpu=gpu,
         contract_version=version,
         endpoints={
-            STT_PATH: stt_endpoint(stt, whisper.model),
-            ROUTE_PATH: route_endpoint(route),
-            CHAT_PATH: chat_endpoint(chat, llm.model),
+            STT_PATH: stt_endpoint(stt, lambda: whisper.model),
+            ROUTE_PATH: route_endpoint(
+                route,
+                lambda: running.profile.route_prompt,
+                lambda: running.profile.route,
+            ),
+            CHAT_PATH: chat_endpoint(
+                chat, lambda: llm.model, lambda: running.profile.chat
+            ),
         },
+        admin=admin_endpoints(lease, reloader),
+        status=lambda: Status(
+            profile=running.profile.name,
+            context=running.profile.context,
+            hold=lease.reason(),
+        ),
         log=log,
     )
     try:

@@ -37,9 +37,16 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from autobot_server.app import Endpoint, Response, json_response, request_json
-from autobot_server.config import ServerSettings
+from autobot_server.config import ServerSettings, resolve_checkout_path
 from autobot_server.contract import ContractError, Segment, SttRequest, SttResponse
-from autobot_server.job import Job, NotReady
+from autobot_server.job import NotReady, Runs, Source, current
+from autobot_server.profiles import (
+    DEFAULT_HOTWORDS_WORDING,
+    HINTS_PLACEHOLDER,
+    WHISPER_FILES,
+    SttOptions,
+    effective,
+)
 
 STT_PATH = "/v1/stt"
 
@@ -49,14 +56,12 @@ CHANNELS = 1
 SAMPLE_WIDTH = 2
 INT16_FULL_SCALE = 32768.0
 
-# The files of a CTranslate2 faster-whisper model directory the server needs.
-WHISPER_FILES = ("model.bin", "config.json", "tokenizer.json")
 # The owner speaks English, and a short command is too little audio for the
 # model to tell its language reliably.
 LANGUAGE = "en"
-BEAM_SIZE = 5
-# How the hints are put to the model: see the module docstring.
-HOTWORDS_FORMAT = "Glossary: {hints}."
+# The beam size, the VAD filter, the wording of the hints and the initial
+# prompt are the profile's `SttOptions` (IC-26); see the module docstring
+# for the wording.
 # The warm-up: one second of silence, so that the first real request does not
 # pay for CUDA's first kernels.
 WARM_UP_SECONDS = 1.0
@@ -81,14 +86,16 @@ def enforce_offline() -> None:
 
 @dataclass(frozen=True)
 class Utterance:
-    """One utterance for the model: its samples and its hotwords.
+    """One utterance for the model: its samples and the NUC's hints.
 
     `pcm` is the WAV file's frames, 16 kHz mono 16-bit little-endian; it is
     held only while the request runs (IS-6).
     """
 
     pcm: bytes
-    hotwords: str | None
+    # autobot's own words, as the NUC sent them (IS-16); worded for the
+    # model by `hotwords` with the options' wording.
+    hints: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -103,13 +110,34 @@ class Transcribed:
 class SpeechModel(Protocol):
     """A loaded speech-to-text model: faster-whisper on the card, or a test fake."""
 
-    def transcribe(self, utterance: Utterance) -> Transcribed:
-        """The transcript of `utterance`."""
+    def transcribe(self, utterance: Utterance, options: SttOptions) -> Transcribed:
+        """The transcript of `utterance`, decoded as `options` says."""
         ...
 
 
 # Loads the model from its directory in a compute type.
 type SpeechLoader = Callable[[Path, str], SpeechModel]
+
+
+def whisper_arguments(utterance: Utterance, options: SttOptions) -> dict[str, Any]:
+    """What faster-whisper's `transcribe` is given beside the samples."""
+    arguments: dict[str, Any] = {
+        "language": LANGUAGE,
+        "beam_size": options.beam_size,
+        # One pass at temperature 0: deterministic, and bounded in time.
+        "temperature": 0.0,
+        "condition_on_previous_text": False,
+        # Off by default: the NUC's VAD has already cut the utterance (IS-8).
+        "vad_filter": options.vad_filter,
+        "hotwords": hotwords(utterance.hints, options.hotwords_wording),
+        "initial_prompt": options.initial_prompt or None,
+    }
+    if options.vad_filter:
+        arguments["vad_parameters"] = {
+            "threshold": options.vad_threshold,
+            "min_silence_duration_ms": options.vad_min_silence_ms,
+        }
+    return arguments
 
 
 class Whisper:
@@ -126,7 +154,7 @@ class Whisper:
             local_files_only=True,
         )
 
-    def transcribe(self, utterance: Utterance) -> Transcribed:
+    def transcribe(self, utterance: Utterance, options: SttOptions) -> Transcribed:
         import numpy as np
 
         samples = (
@@ -134,15 +162,7 @@ class Whisper:
             / INT16_FULL_SCALE
         )
         found, info = self._model.transcribe(
-            samples,
-            language=LANGUAGE,
-            beam_size=BEAM_SIZE,
-            # One pass at temperature 0: deterministic, and bounded in time.
-            temperature=0.0,
-            condition_on_previous_text=False,
-            # The NUC's VAD has already cut the utterance (IS-8).
-            vad_filter=False,
-            hotwords=utterance.hotwords,
+            samples, **whisper_arguments(utterance, options)
         )
         segments = tuple(
             Segment(
@@ -160,17 +180,27 @@ class Whisper:
 
 
 class WhisperJob:
-    """The `stt` job's engine: the model of `[server] stt_model`, kept resident."""
+    """The `stt` job's engine: the profile's speech model, kept resident.
+
+    `options` are the per-request settings, changed with `set_options`
+    without a load. `reconfigure` names another model directory or
+    compute type and drops the loaded model, so that the job's next
+    start loads again (IC-6).
+    """
 
     def __init__(
         self,
         path: Path,
         compute_type: str,
+        options: SttOptions | None = None,
         *,
         loader: SpeechLoader = Whisper,
     ):
         self._path = path
         self._compute_type = compute_type
+        self._options = options or SttOptions(
+            model=str(path), compute_type=compute_type
+        )
         self._loader = loader
         self._model: SpeechModel | None = None
 
@@ -178,8 +208,37 @@ class WhisperJob:
     def from_settings(
         cls, settings: ServerSettings, *, loader: SpeechLoader = Whisper
     ) -> WhisperJob:
-        """The engine of the model the server's settings name."""
-        return cls(settings.stt_model_path, settings.stt_compute_type, loader=loader)
+        """The engine of the profile the server runs: the installed one, or `[server]`'s."""
+        options = effective(settings).stt
+        return cls(
+            resolve_checkout_path(options.model),
+            options.compute_type,
+            options,
+            loader=loader,
+        )
+
+    @property
+    def options(self) -> SttOptions:
+        """The settings each request is transcribed with."""
+        return self._options
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @property
+    def compute_type(self) -> str:
+        return self._compute_type
+
+    def set_options(self, options: SttOptions) -> None:
+        """Transcribe with `options` from the next request on; nothing is loaded."""
+        self._options = options
+
+    def reconfigure(self, path: Path, compute_type: str) -> None:
+        """Name another model or compute type, and drop the loaded model."""
+        self._path = path
+        self._compute_type = compute_type
+        self._model = None
 
     @property
     def model(self) -> str:
@@ -200,13 +259,14 @@ class WhisperJob:
     def warm_up(self) -> None:
         """Transcribe one second of silence."""
         frames = int(SAMPLE_RATE * WARM_UP_SECONDS)
-        self._loaded().transcribe(Utterance(bytes(frames * SAMPLE_WIDTH), None))
+        self.loaded().transcribe(Utterance(bytes(frames * SAMPLE_WIDTH)), self._options)
 
     def run(self, request: Utterance) -> Transcribed:
         """The model's transcript of one utterance."""
-        return self._loaded().transcribe(request)
+        return self.loaded().transcribe(request, self._options)
 
-    def _loaded(self) -> SpeechModel:
+    def loaded(self) -> SpeechModel:
+        """The loaded model; `NotReady` when there is none."""
         if self._model is None:
             raise NotReady("the speech-to-text model is not loaded")
         return self._model
@@ -234,15 +294,17 @@ def decode_wav(audio: bytes) -> tuple[bytes, float]:
     return pcm, frames / SAMPLE_RATE
 
 
-def hotwords(hints: Sequence[str]) -> str | None:
-    """The hints as one glossary entry for the model; none when there are none."""
+def hotwords(
+    hints: Sequence[str], wording: str = DEFAULT_HOTWORDS_WORDING
+) -> str | None:
+    """The hints put to the model in `wording`; none when there are none."""
     words = [hint.strip() for hint in hints if hint.strip()]
-    return HOTWORDS_FORMAT.format(hints=", ".join(words)) if words else None
+    return wording.replace(HINTS_PLACEHOLDER, ", ".join(words)) if words else None
 
 
 def stt_endpoint(
-    job: Job[Utterance, Transcribed],
-    model: str,
+    job: Runs[Utterance, Transcribed],
+    model: Source[str],
     *,
     clock: Callable[[], float] = time.monotonic,
 ) -> Endpoint:
@@ -252,7 +314,7 @@ def stt_endpoint(
         request = SttRequest.from_json(request_json(body))
         pcm, duration = decode_wav(request.audio)
         started = clock()
-        heard = job.run(Utterance(pcm, hotwords(request.hints)))
+        heard = job.run(Utterance(pcm, tuple(request.hints)))
         elapsed = clock() - started
         answer = SttResponse(
             text=heard.text,
@@ -260,7 +322,7 @@ def stt_endpoint(
             segments=heard.segments,
             duration_seconds=round(duration, 2),
             elapsed_seconds=round(elapsed, 3),
-            model=model,
+            model=current(model),
         )
         return json_response(200, answer.to_json())
 

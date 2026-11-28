@@ -419,7 +419,9 @@ def test_ping_prints_up_and_the_contract_version(tmp_path: Path) -> None:
     watch = ping.ping(config, FakeTransport())
     lines = ping.describe(config, watch)
     assert lines[0] == "up"
-    assert lines[1] == ("server: http://192.168.86.53:8300, version 0.1.0, contract 1")
+    assert lines[1] == (
+        "server: http://192.168.86.53:8300, version 0.1.0, contract 1.1"
+    )
     assert "  stt   large-v3-turbo: ready" in lines
     assert lines[-1] == "gpu: 7650 MiB used, 3360 MiB free"
 
@@ -439,7 +441,7 @@ def test_ping_says_why_the_server_is_not_up(tmp_path: Path) -> None:
     health = example("health.json")
     health["contract_version"] = "2"
     other = ping.ping(config, FakeTransport(answers={"/health": (200, health)}))
-    assert ping.describe(config, other)[0] == "down: contract 2 is not 1"
+    assert ping.describe(config, other)[0] == "down: contract 2 is not 1.1"
 
     no_token = server_config(tmp_path / "none", token=False)
     assert ping.describe(no_token, ping.ping(no_token, FakeTransport()))[0] == (

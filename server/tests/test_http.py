@@ -140,3 +140,25 @@ def test_a_nuc_that_hangs_up_before_the_first_token_frees_the_job_at_once() -> N
         runtime.go.set()
         nuc.close()
         gameon.close()
+
+
+def test_the_handler_gives_the_app_the_peers_address() -> None:
+    """The admin path's loopback check is made on the socket's address (IC-6)."""
+    seen: list[str] = []
+
+    class Recording:
+        def handle(
+            self, method: str, path: str, headers: object, body: bytes, peer: str = ""
+        ) -> object:
+            seen.append(peer)
+            return make_app().handle("GET", "/health", {}, b"")
+
+    for address in ("127.0.0.1", "192.168.86.50"):
+        nuc, gameon = socket.socketpair()
+        server = cast(Any, FakeServer(Recording()))
+        head = "POST /admin/hold HTTP/1.1\r\nHost: gameon1\r\nContent-Length: 0\r\n\r\n"
+        nuc.sendall(head.encode("ascii"))
+        nuc.shutdown(socket.SHUT_WR)
+        Handler(gameon, (address, 50000), server)
+        nuc.close()
+    assert seen == ["127.0.0.1", "192.168.86.50"]

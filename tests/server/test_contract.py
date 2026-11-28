@@ -109,8 +109,22 @@ def test_a_boolean_is_not_an_integer() -> None:
 
 
 def test_the_version_lives_in_contract_json_and_health_reports_it() -> None:
-    assert contract_version() == "1"
-    assert Health.from_json(example("health.json")).contract_version == "1"
+    # 1.1: `/health` gained three optional fields, and nothing was taken away.
+    assert contract_version() == "1.1"
+    health = Health.from_json(example("health.json"))
+    assert health.contract_version == "1.1"
+    assert (health.profile, health.context, health.hold) == ("default", 8192, "")
+    # A server with no profile installed, or an older one, leaves them out.
+    plain = {
+        key: value
+        for key, value in example("health.json").items()
+        if key not in ("profile", "context")
+    }
+    assert Health.from_json(plain).profile == ""
+    held = Health.from_json({**plain, "hold": "held by the console"})
+    assert held.hold == "held by the console"
+    assert held.to_json()["hold"] == "held by the console"
+    assert "profile" not in held.to_json()
 
 
 def test_health_says_tts_is_not_ready() -> None:

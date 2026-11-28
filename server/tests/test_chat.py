@@ -23,6 +23,7 @@ from autobot_server.contract import (
 )
 from autobot_server.job import NOT_READY, READY, Job, NotReady
 from autobot_server.ollama import KEEP_ALIVE, Ollama, Reply
+from autobot_server.profiles import Sampling
 from autobot_server.runtime import (
     NO_MODEL_CHOSEN,
     Answer,
@@ -462,3 +463,82 @@ def test_a_tool_without_parameters_is_an_empty_object_schema() -> None:
         "properties": {},
         "required": [],
     }
+
+
+# --- the profile's sampling (IC-8) ----------------------------------------------------
+
+
+def test_a_sampling_goes_into_the_options_and_an_unset_field_is_not_sent() -> None:
+    body = ollama(FakeOllama()).request_body(
+        "Route it.", (), None, (), False, Sampling(temperature=0, top_k=20)
+    )
+    assert body["options"] == {"num_ctx": 8192, "temperature": 0, "top_k": 20}
+    assert body["options"]["temperature"] == 0 and body["options"]["top_k"] == 20
+    assert body["think"] is False
+    assert "top_p" not in body["options"]
+    assert body["keep_alive"] == KEEP_ALIVE
+
+
+def test_every_field_of_a_sampling_has_ollamas_name() -> None:
+    sampling = Sampling(
+        temperature=0.7,
+        top_p=0.8,
+        top_k=20,
+        repeat_penalty=1.05,
+        max_tokens=512,
+        think=True,
+    )
+    body = ollama(FakeOllama()).request_body("", (), None, (), True, sampling)
+    assert body["options"] == {
+        "num_ctx": 8192,
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "repeat_penalty": 1.05,
+        "num_predict": 512,
+    }
+    assert body["think"] is True
+
+
+def test_without_a_sampling_the_body_is_what_it_always_was() -> None:
+    body = ollama(FakeOllama()).request_body("", (), None, (), False)
+    assert body["options"] == {"num_ctx": 8192} and body["think"] is False
+    assert (
+        ollama(FakeOllama()).request_body("", (), None, (), False, Sampling()) == body
+    )
+
+
+def test_the_chat_endpoint_sends_the_profiles_sampling_through_the_job() -> None:
+    server = FakeOllama()
+    server.chat = [
+        json.dumps(
+            {"message": {"role": "assistant", "content": "Hello."}, "done": True}
+        ).encode("utf-8")
+    ]
+    job: Job[Request, Answer | Iterator[Token]] = Job(
+        "chat", LanguageModel(ollama(server)), clock=FakeClock()
+    )
+    job.start()
+    sampling = Sampling(temperature=0.7, max_tokens=512)
+    app = make_app(endpoints={CHAT_PATH: chat_endpoint(job, "qwen3:8b", sampling)})
+    body = json.dumps(example("chat-request.json")).encode("utf-8")
+    assert app.handle("POST", CHAT_PATH, BEARER, body).status == 200
+    _url, sent, _timeout = server.requests[-1]
+    assert sent is not None
+    assert sent["options"] == {"num_ctx": 8192, "temperature": 0.7, "num_predict": 512}
+    # The warm-up before it was sampled as the model's own defaults say.
+    _url, warm, _timeout = server.requests[-2]
+    assert warm is not None and warm["options"] == {"num_ctx": 8192}
+
+
+def test_the_fake_runtime_keeps_the_sampling_and_the_model_named_now() -> None:
+    runtime = FakeRuntime(Answer(content="Hello."))
+    job = llm_job("chat", runtime)
+    name = {"model": "qwen3:8b"}
+    endpoint = chat_endpoint(job, lambda: name["model"], lambda: Sampling(top_p=0.8))
+    app = make_app(endpoints={CHAT_PATH: endpoint})
+    body = json.dumps(example("chat-request.json")).encode("utf-8")
+    name["model"] = "qwen3:14b"
+    response = app.handle("POST", CHAT_PATH, BEARER, body)
+    assert body_of(response)["model"] == "qwen3:14b"
+    assert runtime.calls[0].sampling == Sampling(top_p=0.8)

@@ -75,4 +75,4 @@ def test_the_stream_example_reads_back_as_it_stands() -> None:
 
 
 def test_the_version_is_read_from_contract_json() -> None:
-    assert contract_version() == "1"
+    assert contract_version() == "1.1"

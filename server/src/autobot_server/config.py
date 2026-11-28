@@ -7,7 +7,9 @@ reader, `autobot.config`, and this one are both tested against the shipped
 file.
 
 The server uses its hostname, the port of `url` (the one it binds), its
-models and its runtime. The table's other keys are the NUC's: they are
+models and its runtime, the console's port, and its profiles: the
+`[[server.profiles]]` tables and the three keys that name the installed, the
+previous and the candidate one (`autobot_server.profiles`, IC-10). The table's other keys are the NUC's: they are
 known here, so that a misspelt key is still refused, but not read. Every key
 has the same default as on the NUC.
 
@@ -24,6 +26,8 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from autobot_server.profiles import Profile, ProfileError, parse_profiles
 
 CONFIG_ENV_VAR = "AUTOBOT_CONFIG"
 DEFAULT_CONFIG_PATH = "config/autobot.toml"
@@ -44,6 +48,11 @@ _STRINGS = (
     "runtime_url",
 )
 _COUNTS = ("llm_context",)
+# The keys that name a profile: the installed, the previous, the candidate.
+PROFILE_NAMES = ("profile", "previous_profile", "candidate_profile")
+# The keys of the profiles and of the console (IC-2, IC-10).
+_CONSOLE_KEYS = (*PROFILE_NAMES, "profiles", "console_port")
+DEFAULT_CONSOLE_PORT = 8301
 # The keys of `[server]` only the NUC reads (`autobot.config.ServerConfig`).
 _NUC_KEYS = (
     "enabled",
@@ -65,7 +74,7 @@ _NUC_KEYS = (
     "core_listen_seconds",
     "embedding_model",
 )
-KNOWN_KEYS = frozenset((*_STRINGS, *_COUNTS, *_NUC_KEYS))
+KNOWN_KEYS = frozenset((*_STRINGS, *_COUNTS, *_NUC_KEYS, *_CONSOLE_KEYS))
 
 
 class ServerConfigError(Exception):
@@ -93,6 +102,16 @@ class ServerSettings:
     # One of `RUNTIMES`, reached at `runtime_url` on loopback only (IS-10).
     runtime: str = "ollama"
     runtime_url: str = "http://127.0.0.1:11434"
+    # The port the console binds, on loopback only (IC-2).
+    console_port: int = DEFAULT_CONSOLE_PORT
+    # The installed profile's name; empty when none is installed (IC-9).
+    profile: str = ""
+    # The profile the installed one replaced, for a revert.
+    previous_profile: str = ""
+    # The profile being tried and measured before it is installed.
+    candidate_profile: str = ""
+    # The `[[server.profiles]]` tables, in the file's order.
+    profiles: tuple[Profile, ...] = ()
 
     @property
     def port(self) -> int:
@@ -186,6 +205,34 @@ def parse_settings(data: Mapping[str, object]) -> ServerSettings:
     context = table.get("llm_context", defaults.llm_context)
     if not isinstance(context, int) or isinstance(context, bool) or context <= 0:
         raise ServerConfigError("[server] llm_context must be a whole number above 0")
+    try:
+        profiles = parse_profiles(table.get("profiles"))
+    except ProfileError as error:
+        raise ServerConfigError(str(error)) from None
+    names: dict[str, str] = {}
+    for key in PROFILE_NAMES:
+        value = table.get(key, "")
+        if not isinstance(value, str):
+            raise ServerConfigError(f"[server] {key} must be a string")
+        names[key] = value.strip()
+        if names[key] and all(names[key] != profile.name for profile in profiles):
+            raise ServerConfigError(
+                f"[server] {key} = {names[key]!r} names no [[server.profiles]] table"
+            )
+    console_port = table.get("console_port", defaults.console_port)
+    if (
+        not isinstance(console_port, int)
+        or isinstance(console_port, bool)
+        or not 1 <= console_port <= 65535
+    ):
+        raise ServerConfigError(
+            "[server] console_port must be a whole number from 1 to 65535"
+        )
+    if console_port == urlsplit(strings["url"]).port:
+        raise ServerConfigError(
+            f"[server] console_port = {console_port} is the server's own port: "
+            "the console needs another"
+        )
     return ServerSettings(
         url=strings["url"],
         hostname=strings["hostname"],
@@ -195,6 +242,11 @@ def parse_settings(data: Mapping[str, object]) -> ServerSettings:
         llm_context=context,
         runtime=strings["runtime"],
         runtime_url=strings["runtime_url"],
+        console_port=console_port,
+        profile=names["profile"],
+        previous_profile=names["previous_profile"],
+        candidate_profile=names["candidate_profile"],
+        profiles=profiles,
     )
 
 

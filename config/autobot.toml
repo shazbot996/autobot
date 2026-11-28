@@ -376,6 +376,13 @@ llm_context = 8192
 # The runtime that serves the language model, bound to loopback on GAMEON1.
 runtime = "ollama"
 runtime_url = "http://127.0.0.1:11434"
+# The port of the inference server's console on GAMEON1, a web page bound to
+# 127.0.0.1 only, never to the LAN. Only GAMEON1 reads it; the NUC knows the
+# key and ignores it. The console also keeps its profiles here, as
+# [[server.profiles]] tables with `profile`, `previous_profile` and
+# `candidate_profile` naming three of them. None exist until the owner
+# makes one there, and with none the server runs on the settings above.
+console_port = 8301
 # The NUC's embedding model for tier 2: the int8 ONNX file of
 # all-MiniLM-L6-v2, relative to the repository root, with its tokenizer.json
 # beside it. Fetched by `make fetch-models`; loaded from this path only.

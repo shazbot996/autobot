@@ -1232,6 +1232,19 @@ _SERVER_STRINGS = (
 )
 
 
+# Keys of `[server]` that only the inference server and its console read:
+# the console's port, the profiles and the three names among them (IC-10).
+# The NUC knows them, so that the one file loads on both hosts, and reads
+# none of them.
+_SERVER_ONLY_KEYS = (
+    "console_port",
+    "profile",
+    "previous_profile",
+    "candidate_profile",
+    "profiles",
+)
+
+
 def _server(data: Mapping[str, object]) -> ServerConfig:
     """The `[server]` table (IS-3); every key its default when absent."""
     table = _table(data, "server", required=False)
@@ -1241,6 +1254,7 @@ def _server(data: Mapping[str, object]) -> ServerConfig:
         (
             "enabled",
             "stt_enabled",
+            *_SERVER_ONLY_KEYS,
             *_SERVER_STRINGS,
             *_SERVER_SECONDS,
             *_SERVER_THRESHOLDS,

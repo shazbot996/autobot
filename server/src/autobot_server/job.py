@@ -45,6 +45,24 @@ RETRY_SECONDS = 30.0
 GPU_ERRORS = ("out of memory", "cuda")
 
 
+# A value, or a call that gives the value now. An endpoint reads its
+# settings through one, so that a reload changes them without rebuilding it.
+type Source[T] = T | Callable[[], T]
+
+
+def current[T](source: Source[T]) -> T:
+    """The value of `source` now."""
+    return source() if callable(source) else source
+
+
+class Runs[RequestT, ResultT](Protocol):
+    """What an endpoint needs of a job: to run a request, whole or streamed."""
+
+    def run(self, request: RequestT) -> ResultT: ...
+
+    def stream(self, request: RequestT) -> Any: ...
+
+
 class NotReady(Exception):
     """A job cannot be handed work. The message is the one-line reason."""
 
@@ -169,18 +187,34 @@ class Job[Request, Answer]:
     def start(self) -> None:
         """Load the model, once, and answer one warm-up; ready, or not ready with why."""
         with self._running:
-            try:
-                if not self._loaded:
-                    self._engine.load()
-                    self._loaded = True
-                self._engine.warm_up()
-            except Exception as error:  # noqa: BLE001
-                # A missing file, a refused CUDA call, a runtime that is not
-                # up: whatever the model raised is the one-line reason.
-                self._fail(one_line(error))
-                return
-            with self._lock:
-                self._state, self._reason, self._retry_at = READY, "", None
+            self._start()
+
+    def reload(self) -> None:
+        """Load the model again and warm it up, as after a change of its settings (IC-6).
+
+        The job reports `loading` at once, so that the NUC falls back
+        meanwhile (IS-4); the load itself waits for the request that runs.
+        """
+        with self._lock:
+            self._state, self._reason, self._retry_at = LOADING, LOADING, None
+        with self._running:
+            self._loaded = False
+            self._start()
+
+    def _start(self) -> None:
+        """Load when not loaded, and warm up; called holding the running lock."""
+        try:
+            if not self._loaded:
+                self._engine.load()
+                self._loaded = True
+            self._engine.warm_up()
+        except Exception as error:  # noqa: BLE001
+            # A missing file, a refused CUDA call, a runtime that is not
+            # up: whatever the model raised is the one-line reason.
+            self._fail(one_line(error))
+            return
+        with self._lock:
+            self._state, self._reason, self._retry_at = READY, "", None
 
     def tick(self) -> None:
         """Try the warm-up again when the job is not ready and its retry is due."""
@@ -264,6 +298,65 @@ class Job[Request, Answer]:
             self._state = NOT_READY
             self._reason = reason
             self._retry_at = self._clock() + self._retry_seconds
+
+
+class Gated[Request, Answer]:
+    """A job behind a gate: not ready, with the gate's reason, while it gives one.
+
+    `gate` answers a one-line reason while the job must not be handed
+    work, and an empty string otherwise. It is how the console's hold
+    keeps `route` and `chat` off the card (IC-6): while it stands they
+    report not ready, refuse every request, and are not warmed up
+    again, so that nothing is sent to the runtime.
+    """
+
+    def __init__(self, job: Job[Request, Answer], gate: Callable[[], str]):
+        self._job = job
+        self._gate = gate
+
+    @property
+    def name(self) -> str:
+        return self._job.name
+
+    @property
+    def state(self) -> str:
+        """`not ready` while the gate is shut, otherwise the job's own state."""
+        return NOT_READY if self._gate() else self._job.state
+
+    @property
+    def reason(self) -> str:
+        return self._gate() or self._job.reason
+
+    def health(self) -> JobHealth:
+        health = self._job.health()
+        reason = self._gate()
+        if reason:
+            return JobHealth(ready=False, model=health.model, reason=reason)
+        return health
+
+    def start(self) -> None:
+        self._job.start()
+
+    def reload(self) -> None:
+        self._job.reload()
+
+    def tick(self) -> None:
+        """Retry a job that is not ready, unless the gate is shut."""
+        if not self._gate():
+            self._job.tick()
+
+    def run(self, request: Request) -> Answer:
+        self._check()
+        return self._job.run(request)
+
+    def stream(self, request: Request) -> Iterator[Any]:
+        self._check()
+        return self._job.stream(request)
+
+    def _check(self) -> None:
+        reason = self._gate()
+        if reason:
+            raise NotReady(f"{self.name} is not ready: {reason}")
 
 
 class _Held:

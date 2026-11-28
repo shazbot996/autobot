@@ -140,6 +140,12 @@ class Health(Shape):
     tts: bool
     budget: Budget
     gpu: GpuMemory
+    # The installed profile's name; left out when none is installed (IC-9).
+    profile: str = field(default="", metadata=OMIT_EMPTY)
+    # The context length the language model runs with, in tokens.
+    context: int = field(default=0, metadata=OMIT_EMPTY)
+    # Why `route` and `chat` are held, while the console holds them (IC-6).
+    hold: str = field(default="", metadata=OMIT_EMPTY)
 
 
 @dataclass(frozen=True)

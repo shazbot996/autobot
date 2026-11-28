@@ -14,8 +14,10 @@ from autobot_server.contract import (
     contract_dir,
 )
 from autobot_server.job import READY
+from autobot_server.profiles import Sampling
 from autobot_server.route import (
     ROUTE_PATH,
+    ROUTE_SYSTEM,
     describe_agents,
     route_endpoint,
     route_schema,
@@ -180,3 +182,44 @@ def test_a_slot_two_agents_share_takes_either_ones_values() -> None:
         "- b: B. Commands: b. Modes: slow. Parameters: n (integer: 2, 3); free (string)."
     )
     assert RouteRequest(transcript="x", agents=agents).to_json()["transcript"] == "x"
+
+
+# --- the profile's prompt and sampling (IC-8) -----------------------------------------
+
+
+def test_the_built_in_prompt_and_no_sampling_are_what_a_plain_endpoint_sends() -> None:
+    runtime = FakeRuntime(Answer(content=json.dumps(example("route-response.json"))))
+    post(runtime)
+    (call,) = runtime.calls
+    assert call.sampling is None
+    request = RouteRequest.from_json(example("route-request.json"))
+    assert call.system == ROUTE_SYSTEM.format(agents=describe_agents(request.agents))
+
+
+def test_the_profiles_prompt_and_sampling_reach_the_model() -> None:
+    runtime = FakeRuntime(Answer(content=json.dumps(example("route-response.json"))))
+    job = llm_job("route", runtime)
+    sampling = Sampling(temperature=0, top_k=20)
+    endpoint = route_endpoint(job, "Pick one of:\n{agents}\nJSON only.", sampling)
+    app = make_app(endpoints={ROUTE_PATH: endpoint})
+    body = json.dumps(example("route-request.json")).encode("utf-8")
+    assert app.handle("POST", ROUTE_PATH, BEARER, body).status == 200
+    (call,) = runtime.calls
+    assert call.sampling == sampling
+    assert call.system.startswith("Pick one of:\n- ")
+    assert call.system.endswith("\nJSON only.") and "{agents}" not in call.system
+
+
+def test_a_reload_changes_what_the_endpoint_sends() -> None:
+    runtime = FakeRuntime(Answer(content=json.dumps(example("route-response.json"))))
+    job = llm_job("route", runtime)
+    now = {"prompt": "First:\n{agents}", "sampling": Sampling(temperature=0.0)}
+    endpoint = route_endpoint(job, lambda: now["prompt"], lambda: now["sampling"])  # type: ignore[arg-type, return-value]
+    app = make_app(endpoints={ROUTE_PATH: endpoint})
+    body = json.dumps(example("route-request.json")).encode("utf-8")
+    app.handle("POST", ROUTE_PATH, BEARER, body)
+    now.update(prompt="Second:\n{agents}", sampling=Sampling(temperature=0.3))
+    app.handle("POST", ROUTE_PATH, BEARER, body)
+    first, second = runtime.calls
+    assert first.system.startswith("First:") and second.system.startswith("Second:")
+    assert second.sampling == Sampling(temperature=0.3)

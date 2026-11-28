@@ -54,7 +54,7 @@ def test_nvidia_smi_without_figures_is_one_line(output: str) -> None:
 
 def test_health_reports_every_job_and_the_card() -> None:
     answer = health(health_jobs(), FakeGpu(), contract_version())
-    assert answer.contract_version == "1"
+    assert answer.contract_version == "1.1"
     assert answer.tts is False
     assert answer.jobs.stt.ready and answer.jobs.stt.model == "large-v3-turbo"
     assert answer.gpu == GpuMemory(used_mib=7650, free_mib=3360)

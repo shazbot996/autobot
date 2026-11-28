@@ -154,7 +154,7 @@ def test_another_major_contract_version_is_down_at_once(tmp_path: Path) -> None:
     transport = FakeTransport(answers={"/health": (200, health)})
     watch, clock = watch_on(tmp_path, transport)
     watch.tick()
-    assert (watch.state, watch.reason) == (DOWN, "contract 2.0 is not 1")
+    assert (watch.state, watch.reason) == (DOWN, "contract 2.0 is not 1.1")
     assert not watch.ready("stt")
     # A minor version is the same contract.
     health["contract_version"] = "1.4"

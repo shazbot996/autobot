@@ -8,19 +8,20 @@ import io
 import json
 import os
 import wave
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from autobot_server.app import Response
 from autobot_server.config import checkout_root
-from autobot_server.contract import Segment, SttRequest, SttResponse, contract_dir
-from autobot_server.job import NOT_READY, READY, Job
+from autobot_server.contract import SttRequest, SttResponse, contract_dir
+from autobot_server.job import NOT_READY, READY, Job, NotReady
+from autobot_server.profiles import WHISPER_FILES, SttOptions
 from autobot_server.stt import (
     _OFFLINE_ENV,
     SAMPLE_RATE,
     STT_PATH,
-    WHISPER_FILES,
     Transcribed,
     Utterance,
     WhisperJob,
@@ -28,52 +29,22 @@ from autobot_server.stt import (
     enforce_offline,
     hotwords,
     stt_endpoint,
+    whisper_arguments,
 )
-from tests.server_fakes import BEARER, FakeClock, make_app
+from tests.server_fakes import (
+    BEARER,
+    HEARD,
+    FakeClock,
+    FakeLoader,
+    FakeSpeechModel,
+    make_app,
+    model_dir,
+)
 
 FIXTURE = Path("tests/fixtures/audio/hey_autobot.wav")
-HEARD = Transcribed(
-    text="Hey autobot.",
-    language="en",
-    segments=(Segment(start_seconds=0.0, end_seconds=1.8, text="Hey autobot."),),
+DEFAULTS = SttOptions(
+    model="models/faster-whisper/large-v3-turbo", compute_type="int8_float16"
 )
-
-
-class FakeSpeechModel:
-    """A speech model that hears `HEARD` and keeps what it was given."""
-
-    def __init__(self, heard: Transcribed = HEARD):
-        self.heard = heard
-        self.utterances: list[Utterance] = []
-        self.error: Exception | None = None
-
-    def transcribe(self, utterance: Utterance) -> Transcribed:
-        self.utterances.append(utterance)
-        if self.error is not None:
-            error, self.error = self.error, None
-            raise error
-        return self.heard
-
-
-class FakeLoader:
-    """Hands out one `FakeSpeechModel`, and records what it was asked to load."""
-
-    def __init__(self) -> None:
-        self.model = FakeSpeechModel()
-        self.loads: list[tuple[Path, str]] = []
-
-    def __call__(self, path: Path, compute_type: str) -> FakeSpeechModel:
-        self.loads.append((path, compute_type))
-        return self.model
-
-
-def model_dir(root: Path, files: tuple[str, ...] = WHISPER_FILES) -> Path:
-    """A stand-in model directory named `large-v3-turbo`, holding `files`."""
-    path = root / "large-v3-turbo"
-    path.mkdir()
-    for name in files:
-        (path / name).write_bytes(b"")
-    return path
 
 
 def stt_job(
@@ -150,8 +121,9 @@ def test_the_contract_example_request_is_answered(tmp_path: Path) -> None:
     body = (contract_dir() / "stt-request.json").read_bytes()
     response, loader = post(tmp_path, body)
     assert response.status == 200
-    assert loader.model.utterances[1].hotwords is not None
-    assert loader.model.utterances[1].hotwords.startswith("Glossary: autobot, ")
+    assert loader.model.utterances[1].hints[0] == "autobot"
+    given = whisper_arguments(loader.model.utterances[1], loader.model.options[1])
+    assert given["hotwords"].startswith("Glossary: autobot, ")
 
 
 @pytest.mark.parametrize(
@@ -198,7 +170,8 @@ def test_the_hints_are_one_glossary_entry() -> None:
 
 def test_no_hints_means_no_hotwords(tmp_path: Path) -> None:
     _response, loader = post(tmp_path, request_body(wav()))
-    assert loader.model.utterances[1].hotwords is None
+    assert loader.model.utterances[1].hints == ()
+    assert whisper_arguments(loader.model.utterances[1], DEFAULTS)["hotwords"] is None
 
 
 def test_the_model_is_loaded_from_its_directory_in_the_configured_type(
@@ -212,7 +185,7 @@ def test_the_model_is_loaded_from_its_directory_in_the_configured_type(
     # The warm-up is one second of silence with no hint.
     warm = loader.model.utterances[0]
     assert warm.pcm == bytes(SAMPLE_RATE * 2)
-    assert warm.hotwords is None
+    assert warm.hints == ()
 
 
 @pytest.mark.parametrize("missing", WHISPER_FILES)
@@ -255,9 +228,9 @@ def test_the_time_taken_is_the_transcription_s(tmp_path: Path) -> None:
     clock = FakeClock(100.0)
 
     class SlowModel(FakeSpeechModel):
-        def transcribe(self, utterance: Utterance) -> Transcribed:
+        def transcribe(self, utterance: Utterance, options: SttOptions) -> Transcribed:
             clock.advance(0.25)
-            return super().transcribe(utterance)
+            return super().transcribe(utterance, options)
 
     model = SlowModel()
     engine = WhisperJob(
@@ -333,3 +306,85 @@ def test_the_request_carries_the_audio_as_base64() -> None:
     audio = wav()
     request = SttRequest.from_wav(audio, ("autobot",))
     assert base64.b64decode(request.audio_base64) == audio
+
+
+# --- the profile's speech-to-text options (IC-26) ---------------------------------
+
+
+def test_the_model_is_given_todays_values_by_default(tmp_path: Path) -> None:
+    _response, loader = post(tmp_path, request_body(wav(), ("autobot", "weather")))
+    utterance, options = loader.model.utterances[1], loader.model.options[1]
+    assert utterance.hints == ("autobot", "weather")
+    given = whisper_arguments(utterance, options)
+    assert given["beam_size"] == 5
+    assert given["vad_filter"] is False
+    assert given["hotwords"] == "Glossary: autobot, weather."
+    assert given["initial_prompt"] is None
+    assert "vad_parameters" not in given
+    # What a profile does not change: one deterministic pass, in English.
+    assert (given["language"], given["temperature"]) == ("en", 0.0)
+    assert given["condition_on_previous_text"] is False
+
+
+def test_the_vad_filter_brings_its_two_settings() -> None:
+    options = replace(
+        DEFAULTS,
+        beam_size=2,
+        vad_filter=True,
+        vad_threshold=0.4,
+        vad_min_silence_ms=800,
+        hotwords_wording="Words: {hints}",
+        initial_prompt="Commands for a home assistant.",
+    )
+    given = whisper_arguments(Utterance(b"", ("autobot",)), options)
+    assert given["beam_size"] == 2 and given["vad_filter"] is True
+    assert given["vad_parameters"] == {
+        "threshold": 0.4,
+        "min_silence_duration_ms": 800,
+    }
+    assert given["hotwords"] == "Words: autobot"
+    assert given["initial_prompt"] == "Commands for a home assistant."
+    assert hotwords(("a", "b"), "Say {hints}!") == "Say a, b!"
+
+
+def test_new_options_apply_from_the_next_request_without_a_load(tmp_path: Path) -> None:
+    loader = FakeLoader()
+    job, engine = stt_job(tmp_path, loader)
+    assert engine.options == SttOptions(
+        model=str(tmp_path / "large-v3-turbo"), compute_type="int8_float16"
+    )
+    changed = replace(engine.options, beam_size=1)
+    engine.set_options(changed)
+    job.run(Utterance(b"\0\0"))
+    assert loader.model.options[-1] == changed
+    assert len(loader.loads) == 1
+
+
+def test_another_model_or_compute_type_is_loaded_at_the_next_start(
+    tmp_path: Path,
+) -> None:
+    loader = FakeLoader()
+    job, engine = stt_job(tmp_path, loader)
+    other = model_dir(tmp_path, name="small.en")
+    engine.reconfigure(other, "float16")
+    assert (engine.model, engine.path, engine.compute_type) == (
+        "small.en",
+        other,
+        "float16",
+    )
+    # The loaded model is dropped: nothing transcribes until the job starts again.
+    with pytest.raises(NotReady):
+        engine.run(Utterance(b""))
+    job.reload()
+    assert job.state == READY
+    assert loader.loads[-1] == (other, "float16") and len(loader.loads) == 2
+
+
+def test_the_endpoint_names_the_model_loaded_now(tmp_path: Path) -> None:
+    loader = FakeLoader()
+    job, engine = stt_job(tmp_path, loader)
+    app = make_app(endpoints={STT_PATH: stt_endpoint(job, lambda: engine.model)})
+    engine.reconfigure(model_dir(tmp_path, name="small.en"), "float16")
+    job.reload()
+    response = app.handle("POST", STT_PATH, BEARER, request_body(wav()))
+    assert body_of(response)["model"] == "small.en"

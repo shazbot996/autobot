@@ -34,7 +34,8 @@ from autobot_server.contract import (
     RouteRequest,
     RouteResponse,
 )
-from autobot_server.job import Job, NotReady
+from autobot_server.job import NotReady, Runs, Source, current
+from autobot_server.profiles import AGENTS_PLACEHOLDER, Sampling
 from autobot_server.runtime import (
     JSON_TYPES,
     Answer,
@@ -125,12 +126,22 @@ def describe_agents(agents: tuple[RouteAgent, ...]) -> str:
     return "\n".join(lines)
 
 
-def route_request(request: RouteRequest) -> Request:
-    """The call of the model for one route request."""
+def route_request(
+    request: RouteRequest,
+    system: str = ROUTE_SYSTEM,
+    sampling: Sampling | None = None,
+) -> Request:
+    """The call of the model for one route request.
+
+    `system` is the routing prompt, the profile's or the built-in one,
+    with `{agents}` where the closed list goes; `sampling` is the
+    profile's for routing.
+    """
     return Request(
-        system=ROUTE_SYSTEM.format(agents=describe_agents(request.agents)),
+        system=system.replace(AGENTS_PLACEHOLDER, describe_agents(request.agents)),
         messages=(Message(role=ROLE_USER, content=request.transcript),),
         schema=route_schema(request.agents),
+        sampling=sampling,
     )
 
 
@@ -175,12 +186,21 @@ def read_answer(request: RouteRequest, content: str) -> RouteResponse:
     )
 
 
-def route_endpoint(job: Job[Request, Answer | Iterator[Token]]) -> Endpoint:
-    """`POST /v1/route`: the transcript through `job`, as the IS-9 body."""
+def route_endpoint(
+    job: Runs[Request, Answer | Iterator[Token]],
+    prompt: Source[str] = ROUTE_SYSTEM,
+    sampling: Source[Sampling | None] = None,
+) -> Endpoint:
+    """`POST /v1/route`: the transcript through `job`, as the IS-9 body.
+
+    `prompt` and `sampling` are the profile's, or a call that gives
+    them, read at each request so that a reload applies (IC-6).
+    """
 
     def endpoint(body: bytes) -> Response:
         request = RouteRequest.from_json(request_json(body))
-        answer = whole(job.run(route_request(request)))
+        call = route_request(request, current(prompt), current(sampling))
+        answer = whole(job.run(call))
         return json_response(200, read_answer(request, answer.content).to_json())
 
     return endpoint

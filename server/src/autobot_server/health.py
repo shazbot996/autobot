@@ -11,6 +11,7 @@ zero used and zero free; the jobs' reasons say what is wrong with them.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from autobot_server import __version__
 from autobot_server.contract import GpuMemory, Health, Jobs
@@ -18,11 +19,24 @@ from autobot_server.gpu import Gpu, GpuError, budget
 from autobot_server.job import Readiness
 
 
+@dataclass(frozen=True)
+class Status:
+    """What `/health` says of the profile the server runs and of the hold."""
+
+    # The installed profile's name; empty when none is installed.
+    profile: str = ""
+    # The context length the language model runs with; 0 when not known.
+    context: int = 0
+    # `held by the console` while the hold stands, otherwise empty.
+    hold: str = ""
+
+
 def health(
     jobs: Mapping[str, Readiness],
     gpu: Gpu,
     contract_version: str,
     server_version: str = __version__,
+    status: Status | None = None,
 ) -> Health:
     """The `/health` body from `jobs`, keyed `stt`, `route` and `chat`, and `gpu`."""
     try:
@@ -40,4 +54,7 @@ def health(
         tts=False,
         budget=budget(),
         gpu=memory,
+        profile=status.profile if status else "",
+        context=status.context if status else 0,
+        hold=status.hold if status else "",
     )

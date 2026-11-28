@@ -40,20 +40,22 @@ from autobot_server.contract import (
     StreamToken,
     format_event,
 )
-from autobot_server.job import Job
+from autobot_server.job import Runs, Source, current
+from autobot_server.profiles import Sampling
 from autobot_server.runtime import Answer, Request, Token, whole
 
 CHAT_PATH = "/v1/chat"
 
 
-def chat_request(request: ChatRequest) -> Request:
-    """The call of the model for one chat request."""
+def chat_request(request: ChatRequest, sampling: Sampling | None = None) -> Request:
+    """The call of the model for one chat request, sampled as the profile says."""
     return Request(
         system=request.system,
         messages=request.messages,
         schema=request.response_schema,
         tools=request.tools,
         stream=request.stream,
+        sampling=sampling,
     )
 
 
@@ -125,19 +127,28 @@ def _close(tokens: Iterator[Token]) -> None:
         closer()
 
 
-def chat_endpoint(job: Job[Request, Answer | Iterator[Token]], model: str) -> Endpoint:
-    """`POST /v1/chat`: the conversation through `job`, whole or streamed."""
+def chat_endpoint(
+    job: Runs[Request, Answer | Iterator[Token]],
+    model: Source[str],
+    sampling: Source[Sampling | None] = None,
+) -> Endpoint:
+    """`POST /v1/chat`: the conversation through `job`, whole or streamed.
+
+    `model` and `sampling` are the profile's, or a call that gives them,
+    read at each request so that a reload applies (IC-6).
+    """
 
     def endpoint(body: bytes) -> Response:
         request = ChatRequest.from_json(request_json(body))
-        call = chat_request(request)
+        call = chat_request(request, current(sampling))
+        name = current(model)
         if request.stream:
             return Response(
                 200,
                 (("Content-Type", EVENT_STREAM_TYPE),),
-                EventStream(job.stream(call), model),
+                EventStream(job.stream(call), name),
             )
         answer = whole(job.run(call))
-        return json_response(200, chat_response(answer, model).to_json())
+        return json_response(200, chat_response(answer, name).to_json())
 
     return endpoint

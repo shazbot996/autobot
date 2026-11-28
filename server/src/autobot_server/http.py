@@ -130,12 +130,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve(self, method: str) -> None:
         app = self.server.app
+        # The address the request came from: the admin path checks it (IC-6).
+        peer = str(self.client_address[0])
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
         if length < 0:
-            self._send(app.refuse(method, self.path, 0, 400, "bad Content-Length"))
+            self._send(
+                app.refuse(method, self.path, 0, 400, "bad Content-Length", peer)
+            )
             return
         if length > MAX_BODY:
             self._send(
@@ -145,12 +149,13 @@ class Handler(BaseHTTPRequestHandler):
                     length,
                     413,
                     f"the request body is over {MAX_BODY} bytes",
+                    peer,
                 )
             )
             return
         body = self.rfile.read(length) if length else b""
         headers = {name: value for name, value in self.headers.items()}
-        self._send(app.handle(method, self.path, headers, body))
+        self._send(app.handle(method, self.path, headers, body, peer))
 
     def _send(self, response: Response) -> None:
         self.send_response(response.status)

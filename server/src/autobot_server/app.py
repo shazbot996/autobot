@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 from autobot_server.auth import authorized
 from autobot_server.contract import ContractError
 from autobot_server.gpu import Gpu
-from autobot_server.health import health
+from autobot_server.health import Status, health
 from autobot_server.job import Busy, NotReady, Readiness, one_line
 
 HEALTH_PATH = "/health"
@@ -87,6 +87,13 @@ def request_json(body: bytes) -> object:
         raise ContractError("the request body is not valid JSON") from None
 
 
+# The admin path, outside `/v1`: hold, release and reload (IC-6).
+ADMIN_PREFIX = "/admin/"
+# The peer addresses that are this machine itself.
+LOOPBACK_PEERS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+ADMIN_LOOPBACK_ONLY = "the admin path answers a loopback caller only"
+
+
 class App:
     """The server's endpoints, its token and its jobs."""
 
@@ -98,6 +105,8 @@ class App:
         gpu: Gpu,
         contract_version: str,
         endpoints: Mapping[str, Endpoint] | None = None,
+        admin: Mapping[str, Endpoint] | None = None,
+        status: Callable[[], Status] | None = None,
         log: Callable[[str], None] = print,
         clock: Callable[[], float] = time.monotonic,
     ):
@@ -107,22 +116,41 @@ class App:
         self._contract_version = contract_version
         # The `POST` endpoints, by path.
         self._endpoints = dict(endpoints or {})
+        # The admin endpoints, by path: loopback callers only (IC-6).
+        self._admin = dict(admin or {})
+        # The running profile and the hold, for `/health`.
+        self._status = status
         self._log = log
         self._clock = clock
 
     def handle(
-        self, method: str, path: str, headers: Mapping[str, str], body: bytes
+        self,
+        method: str,
+        path: str,
+        headers: Mapping[str, str],
+        body: bytes,
+        peer: str = "",
     ) -> Response:
-        """The response to one request, and its log line."""
+        """The response to one request, and its log line.
+
+        `peer` is the address the request came from, as the socket
+        gives it; the admin path answers a loopback peer only.
+        """
         started = self._clock()
         endpoint = urlsplit(path).path or "/"
         lowered = {name.lower(): value for name, value in headers.items()}
-        response = self._dispatch(method, endpoint, lowered, body)
+        response = self._dispatch(method, endpoint, lowered, body, peer)
         self.log_request(method, endpoint, len(body), self._clock() - started, response)
         return response
 
     def refuse(
-        self, method: str, path: str, size: int, status: int, message: str
+        self,
+        method: str,
+        path: str,
+        size: int,
+        status: int,
+        message: str,
+        peer: str = "",
     ) -> Response:
         """The response to a request whose body was not read, and its log line."""
         response = error_response(status, message)
@@ -136,7 +164,12 @@ class App:
         self._log(f"{method} {endpoint} {size} B {seconds:.3f} s {response.status}")
 
     def _dispatch(
-        self, method: str, endpoint: str, headers: Mapping[str, str], body: bytes
+        self,
+        method: str,
+        endpoint: str,
+        headers: Mapping[str, str],
+        body: bytes,
+        peer: str,
     ) -> Response:
         if not authorized(headers, self._token):
             return error_response(
@@ -147,11 +180,22 @@ class App:
         if endpoint == HEALTH_PATH:
             if method != "GET":
                 return _not_allowed("GET")
-            answer = health(self._jobs, self._gpu, self._contract_version)
+            answer = health(
+                self._jobs,
+                self._gpu,
+                self._contract_version,
+                status=self._status() if self._status else None,
+            )
             return json_response(200, answer.to_json())
         if endpoint == TTS_PATH:
             return error_response(501, TTS_RESERVED)
-        run = self._endpoints.get(endpoint)
+        if endpoint.startswith(ADMIN_PREFIX):
+            # The token was checked first (IS-13); the peer is checked here.
+            if peer not in LOOPBACK_PEERS:
+                return error_response(403, ADMIN_LOOPBACK_ONLY)
+            run = self._admin.get(endpoint)
+        else:
+            run = self._endpoints.get(endpoint)
         if run is None:
             return error_response(404, f"no endpoint {endpoint}")
         if method != "POST":

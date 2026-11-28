@@ -35,6 +35,7 @@ from autobot_server.contract import (
     ToolCall,
 )
 from autobot_server.job import NotReady
+from autobot_server.profiles import Sampling
 
 # The JSON schema type of each parameter type (the NUC's `PARAMETER_TYPES`).
 JSON_TYPES = {
@@ -90,8 +91,14 @@ class Runtime(Protocol):
         schema: dict[str, Any] | None = None,
         tools: Sequence[Tool] = (),
         stream: bool = False,
+        sampling: Sampling | None = None,
     ) -> Answer | Iterator[Token]:
-        """The model's answer: whole, or as tokens when `stream` is set."""
+        """The model's answer: whole, or as tokens when `stream` is set.
+
+        `sampling` is how the model samples for this request; without
+        one, or for a field it leaves unset, the model's own default
+        applies (IC-8).
+        """
         ...
 
 
@@ -173,6 +180,7 @@ class LanguageModel:
             request.schema,
             request.tools,
             request.stream,
+            sampling=request.sampling,
         )
 
 
@@ -185,3 +193,5 @@ class Request:
     schema: dict[str, Any] | None = None
     tools: tuple[Tool, ...] = ()
     stream: bool = False
+    # How the model samples for this request: the profile's, for its job.
+    sampling: Sampling | None = None

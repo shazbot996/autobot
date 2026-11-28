@@ -231,3 +231,46 @@ def test_a_server_that_is_not_a_table_is_refused() -> None:
     config["server"] = "http://192.168.86.53:8300"
     with pytest.raises(ConfigError, match=r"\[server\] must be a table"):
         parse_config(config)
+
+
+# --- the keys only the inference server reads (IC-10) ---------------------------
+
+
+def test_the_nuc_knows_the_servers_profile_keys_and_reads_none_of_them() -> None:
+    profile = {
+        "name": "careful",
+        "model": "qwen3:8b",
+        "context": 8192,
+        "stt_model": "models/faster-whisper/large-v3-turbo",
+        "stt_compute_type": "int8_float16",
+    }
+    loaded = parse_config(
+        data(
+            console_port=8301,
+            profile="careful",
+            previous_profile="",
+            candidate_profile="careful",
+            profiles=[profile],
+        )
+    )
+    assert loaded.server == ServerConfig()
+    # A key neither host knows is still refused.
+    with pytest.raises(ConfigError, match="console_ports"):
+        parse_config(data(console_ports=1))
+
+
+def test_the_shipped_file_loads_on_both_readers_with_no_profile() -> None:
+    from autobot_server.config import load_settings
+
+    shipped = repo_root() / "config" / "autobot.toml"
+    settings = load_settings(shipped)
+    assert settings.profiles == () and settings.console_port == 8301
+    assert load_config(shipped).server.url == settings.url
+
+
+def test_the_servers_copy_of_the_format_text_is_the_nucs() -> None:
+    from autobot.agents.core import FORMAT, HANDOFF_FORMAT, REPLY_MARGIN_TOKENS
+    from autobot_server.profiles import DEFAULT_FORMAT_TEXT, MAX_CHAT_TOKENS
+
+    assert DEFAULT_FORMAT_TEXT == FORMAT + HANDOFF_FORMAT
+    assert MAX_CHAT_TOKENS == REPLY_MARGIN_TOKENS

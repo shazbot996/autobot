@@ -1,6 +1,6 @@
 """`make server-eval`: measure a language model, on `GAMEON1`, against the real runtime (IS-26).
 
-    python -m autobot_server.eval [--model NAME]
+    python -m autobot_server.eval [--model NAME | --profile NAME] [--stt | --no-stt]
 
 The tests of the server run on fakes and can say nothing of a real model's
 accuracy or speed. This command can: it is how the language model of IS-10
@@ -8,6 +8,12 @@ is chosen. It runs on `GAMEON1` only, against the runtime at `[server]
 runtime_url`, for the model named by `--model` (`MODEL=` of the make
 target), or `[server] llm_model` when none is named. The runtime must
 already have the model: nothing is pulled.
+
+`--profile` (`PROFILE=` of the make target) measures a profile of
+`[[server.profiles]]` instead, the candidate, the installed one or any
+other (IC-18): its model and context, its route prompt and its two
+samplings, and its speech-to-text settings. `--model` measures `[server]`'s
+own settings with that tag, as it always did.
 
 It measures:
 
@@ -23,11 +29,23 @@ It measures:
   streamed through `autobot_server.chat`, to the first token and to the
   full answer.
 
+- **Speech-to-text**, for a profile, or when `--stt` asks for it: each
+  committed speech fixture of `tests/fixtures/audio/` listed in
+  `server/eval/fixtures.jsonl` is transcribed with the profile's
+  settings and compared with the text it was synthesised from, as a
+  word error rate, and timed. The fixtures are synthesised, not the
+  owner's voice (TS-5). `--no-stt` skips it. The speech model is loaded
+  here, beside the server's own.
+
 and says whether each stays within the latency budget of IS-4: a routed
 command within 1.5 s, a streamed chat reply starting within 2.0 s.
 
-The report is written to `run/server-eval-<model>.json` and summarised on
-the terminal. The candidate with the best route accuracy and JSON validity
+The report is written to `run/server-eval-<model>.json`, or
+`run/server-eval-<profile>.json` for a profile, with the settings it
+measured in it, and summarised on the terminal. `favoured` picks among
+reports as IS-26 does: of those within both budgets, the best on agent,
+mode and parameters, then on JSON validity; the speech figures are beside
+it for the owner to weigh, and are not part of that choice. The candidate with the best route accuracy and JSON validity
 that stays within the budget is the one to write to `[server] llm_model`,
 which the owner does himself.
 """
@@ -41,8 +59,8 @@ import socket
 import statistics
 import sys
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +68,7 @@ from typing import Any
 from autobot_server.chat import chat_request
 from autobot_server.config import (
     ServerConfigError,
+    ServerSettings,
     load_settings,
     resolve_checkout_path,
 )
@@ -62,15 +81,28 @@ from autobot_server.contract import (
     ParameterValue,
     RouteAgent,
     RouteRequest,
+    SttRequest,
     contract_dir,
 )
 from autobot_server.hostcheck import WrongHostError, require_server_host
-from autobot_server.job import NotReady
+from autobot_server.job import NotReady, one_line
 from autobot_server.ollama import Ollama
-from autobot_server.route import read_answer, route_request
+from autobot_server.profiles import Profile, SttOptions, find, first_profile
+from autobot_server.route import ROUTE_SYSTEM, read_answer, route_request
 from autobot_server.runtime import WARM_UP_PROMPT, Answer, Runtime, whole
+from autobot_server.stt import (
+    SpeechLoader,
+    SpeechModel,
+    Whisper,
+    WhisperJob,
+    decode_wav,
+)
+from autobot_server.stt import Utterance as Speech
 
 UTTERANCES = Path("server/eval/utterances.jsonl")
+# The committed speech fixtures and the text each was synthesised from.
+FIXTURES = Path("server/eval/fixtures.jsonl")
+FIXTURE_AUDIO = Path("tests/fixtures/audio")
 REPORT_DIR = Path("run")
 REPORT_NAME = "server-eval-{model}.json"
 
@@ -129,6 +161,60 @@ class ChatResult:
     valid: bool
 
 
+@dataclass(frozen=True)
+class Fixture:
+    """One committed speech fixture: its file, and the text it was synthesised from."""
+
+    file: str
+    text: str
+
+
+@dataclass(frozen=True)
+class SttResult:
+    """One fixture's transcript, scored against its text."""
+
+    file: str
+    text: str
+    heard: str
+    # Words of the text the transcript got wrong: Levenshtein, over words.
+    word_errors: int
+    words: int
+    seconds: float
+    # Why there is no transcript; empty when there is one.
+    error: str = ""
+
+
+def load_fixtures(path: Path) -> list[Fixture]:
+    """The speech fixtures of `path`, one JSON object a line."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        raise EvalError(f"cannot read the fixture list {path}") from None
+    fixtures: list[Fixture] = []
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        where = f"{path.name} line {number}"
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            raise EvalError(f"{where} is not JSON") from None
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"file", "text"}
+            or not all(
+                isinstance(value, str) and value.strip() for value in data.values()
+            )
+        ):
+            raise EvalError(f"{where} must hold a file and its text")
+        if Path(data["file"]).name != data["file"]:
+            raise EvalError(f"{where} names a path, not a file of the fixtures")
+        fixtures.append(Fixture(file=data["file"], text=data["text"]))
+    if not fixtures:
+        raise EvalError(f"{path} lists no fixture")
+    return fixtures
+
+
 def load_utterances(path: Path, agents: Sequence[RouteAgent]) -> list[Utterance]:
     """The labelled set; `EvalError` when a line is not a label for one of `agents`."""
     names = {agent.name for agent in agents} | {NO_AGENT}
@@ -176,15 +262,26 @@ def score_route(
     utterance: Utterance,
     agents: Sequence[RouteAgent],
     clock: Callable[[], float] = time.monotonic,
+    profile: Profile | None = None,
 ) -> RouteResult:
     """Ask the model to route one utterance, as a request would, and score the answer."""
     request = RouteRequest(transcript=utterance.text, agents=tuple(agents))
-    call = route_request(request)
+    call = route_request(
+        request,
+        profile.route_prompt if profile else ROUTE_SYSTEM,
+        profile.route if profile else None,
+    )
     started = clock()
     seconds: float | None = None
     try:
         answer = whole(
-            runtime.generate(call.system, call.messages, call.schema, call.tools)
+            runtime.generate(
+                call.system,
+                call.messages,
+                call.schema,
+                call.tools,
+                sampling=call.sampling,
+            )
         )
         seconds = clock() - started
         routed = read_answer(request, answer.content)
@@ -220,15 +317,23 @@ def score_route(
 
 
 def score_chat(
-    runtime: Runtime, request: ChatRequest, clock: Callable[[], float] = time.monotonic
+    runtime: Runtime,
+    request: ChatRequest,
+    clock: Callable[[], float] = time.monotonic,
+    profile: Profile | None = None,
 ) -> ChatResult:
     """Ask the chat example as a stream; time its first token and its end."""
-    call = chat_request(request)
+    call = chat_request(request, profile.chat if profile else None)
     started = clock()
     first: float | None = None
     final: Answer | None = None
     answer = runtime.generate(
-        call.system, call.messages, call.schema, call.tools, stream=True
+        call.system,
+        call.messages,
+        call.schema,
+        call.tools,
+        stream=True,
+        sampling=call.sampling,
     )
     if isinstance(answer, Answer):
         first, final = clock() - started, answer
@@ -250,6 +355,91 @@ def score_chat(
         total_seconds=total,
         completion_tokens=final.tokens.completion if final is not None else 0,
         valid=valid,
+    )
+
+
+_WORD = re.compile(r"[a-z0-9']+")
+
+
+def spoken_words(text: str) -> list[str]:
+    """The words of `text`, lower-cased and without punctuation."""
+    return _WORD.findall(text.lower())
+
+
+def word_errors(text: str, heard: str) -> int:
+    """How many words of `text` the transcript `heard` got wrong.
+
+    The Levenshtein distance between the two, over words: every word
+    put in, left out or replaced counts one.
+    """
+    wanted, got = spoken_words(text), spoken_words(heard)
+    row = list(range(len(got) + 1))
+    for i, word in enumerate(wanted, start=1):
+        previous, row[0] = row[0], i
+        for j, other in enumerate(got, start=1):
+            previous, row[j] = (
+                row[j],
+                min(row[j] + 1, row[j - 1] + 1, previous + (word != other)),
+            )
+    return row[-1]
+
+
+def word_error_rate(errors: int, words: int) -> float:
+    """The word errors as a share of the words there were to hear."""
+    return round(errors / words, 4) if words else 0.0
+
+
+def example_hints() -> tuple[str, ...]:
+    """The hints of the contract's speech-to-text example: autobot's own words."""
+    path = contract_dir() / "stt-request.json"
+    try:
+        request = SttRequest.from_json(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError, ContractError):
+        raise EvalError(f"cannot read the contract example {path}") from None
+    return tuple(request.hints)
+
+
+def score_stt(
+    model: SpeechModel,
+    fixture: Fixture,
+    options: SttOptions,
+    clock: Callable[[], float] = time.monotonic,
+    *,
+    audio_dir: Path | None = None,
+    hints: Sequence[str] = (),
+) -> SttResult:
+    """Transcribe one fixture as a request would be, and score it against its text."""
+    directory = audio_dir or resolve_checkout_path(FIXTURE_AUDIO)
+    count = len(spoken_words(fixture.text))
+    try:
+        audio = (directory / fixture.file).read_bytes()
+    except OSError:
+        raise EvalError(f"cannot read the fixture {directory / fixture.file}") from None
+    try:
+        pcm, _seconds = decode_wav(audio)
+    except ContractError as error:
+        raise EvalError(f"{fixture.file}: {error}") from None
+    started = clock()
+    try:
+        heard = model.transcribe(Speech(pcm, tuple(hints)), options).text
+    except Exception as error:  # noqa: BLE001
+        # Whatever the model raised: every word of the fixture is unheard.
+        return SttResult(
+            file=fixture.file,
+            text=fixture.text,
+            heard="",
+            word_errors=count,
+            words=count,
+            seconds=clock() - started,
+            error=one_line(error),
+        )
+    return SttResult(
+        file=fixture.file,
+        text=fixture.text,
+        heard=heard,
+        word_errors=word_errors(fixture.text, heard),
+        words=count,
+        seconds=clock() - started,
     )
 
 
@@ -275,8 +465,15 @@ def report(
     routes: Sequence[RouteResult],
     chats: Sequence[ChatResult],
     at: str,
+    profile: Profile | None = None,
+    stts: Sequence[SttResult] | None = None,
 ) -> dict[str, Any]:
-    """The report file's contents: the figures first, then every answer."""
+    """The report file's contents: the figures first, then every answer.
+
+    With a `profile`, its every setting is in the report, so that a
+    report says what it measured (IC-18); with `stts`, the
+    speech-to-text figures are.
+    """
     count = len(routes)
     route_seconds = _spread([result.seconds for result in routes])
     first_token = _spread([chat.first_token_seconds for chat in chats])
@@ -285,7 +482,7 @@ def report(
         tally = by_agent.setdefault(result.expected, {"utterances": 0, "right": 0})
         tally["utterances"] += 1
         tally["right"] += result.agent_right
-    return {
+    data: dict[str, Any] = {
         "model": model,
         "at": at,
         "route": {
@@ -324,10 +521,33 @@ def report(
         ],
         "answers": [asdict(result) for result in routes],
     }
+    if profile is not None:
+        data["profile"] = asdict(profile)
+    if stts is not None:
+        errors = sum(result.word_errors for result in stts)
+        words = sum(result.words for result in stts)
+        data["stt"] = {
+            "fixtures": len(stts),
+            "words": words,
+            "word_errors": errors,
+            "word_error_rate": word_error_rate(errors, words),
+            "seconds": _spread([result.seconds for result in stts]),
+            "by_fixture": [
+                {
+                    **asdict(result),
+                    "word_error_rate": word_error_rate(
+                        result.word_errors, result.words
+                    ),
+                    "seconds": round(result.seconds, 3),
+                }
+                for result in stts
+            ],
+        }
+    return data
 
 
 def report_path(model: str) -> Path:
-    """`run/server-eval-<model>.json`, the model's name made safe for a file name."""
+    """`run/server-eval-<name>.json`: a model's or a profile's name, made safe for a file name."""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", model).strip("-") or "model"
     return resolve_checkout_path(REPORT_DIR / REPORT_NAME.format(model=safe))
 
@@ -357,7 +577,7 @@ def summary_lines(data: dict[str, Any]) -> list[str]:
         f"chat first token: median {first['median']:g} s, "
         f"p95 {first['p95']:g} s: {within(chat)}"
     )
-    return [
+    lines = [
         f"model: {data['model']}",
         accuracy,
         validity,
@@ -365,6 +585,37 @@ def summary_lines(data: dict[str, Any]) -> list[str]:
         chat_latency,
         f"chat full answer: median {chat['total_seconds']['median']:g} s",
     ]
+    name = data.get("profile", {}).get("name", "")
+    if name:
+        lines.insert(0, f"profile: {name}")
+    stt = data.get("stt")
+    if stt is not None:
+        lines.append(
+            f"speech-to-text: word error rate {stt['word_error_rate']:.1%} over "
+            f"{stt['fixtures']} fixtures ({stt['word_errors']} of {stt['words']} words), "
+            f"median {stt['seconds']['median']:g} s each"
+        )
+    return lines
+
+
+def favoured(reports: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """The report IS-26's criterion favours; None when none is within the budgets.
+
+    Of the reports within both latency budgets, the best on agent, mode
+    and parameters (`route.exact`), then on JSON validity, routing's
+    plus chat's. The first of equals wins. The speech-to-text figures
+    are not part of it (IC-18).
+    """
+    best: Mapping[str, Any] | None = None
+    best_score: tuple[float, float] | None = None
+    for data in reports:
+        route, chat = data["route"], data["chat"]
+        if not (route["within_budget"] and chat["within_budget"]):
+            continue
+        score = (route["exact"], route["json_validity"] + chat["json_validity"])
+        if best_score is None or score > best_score:
+            best, best_score = data, score
+    return best
 
 
 def evaluate(
@@ -376,15 +627,34 @@ def evaluate(
     chat_runs: int = CHAT_RUNS,
     clock: Callable[[], float] = time.monotonic,
     at: str = "",
+    profile: Profile | None = None,
+    speech: SpeechModel | None = None,
+    fixtures: Sequence[Fixture] = (),
+    audio_dir: Path | None = None,
+    hints: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Run the whole evaluation of the runtime's model and build its report."""
+    """Run the whole evaluation of the runtime's model and build its report.
+
+    With a `profile`, routing and chat are asked with its prompt and its
+    samplings; with a `speech` model too, each of `fixtures` is
+    transcribed with the profile's speech-to-text settings.
+    """
     # One answer that is not timed, so the model is on the card for the rest.
     whole(runtime.generate("", (Message(role=ROLE_USER, content=WARM_UP_PROMPT),)))
     routes = [
-        score_route(runtime, utterance, agents, clock) for utterance in utterances
+        score_route(runtime, utterance, agents, clock, profile)
+        for utterance in utterances
     ]
-    chats = [score_chat(runtime, chat, clock) for _ in range(chat_runs)]
-    return report(runtime.model, routes, chats, at)
+    chats = [score_chat(runtime, chat, clock, profile) for _ in range(chat_runs)]
+    stts: list[SttResult] | None = None
+    if speech is not None and profile is not None:
+        stts = [
+            score_stt(
+                speech, fixture, profile.stt, clock, audio_dir=audio_dir, hints=hints
+            )
+            for fixture in fixtures
+        ]
+    return report(runtime.model, routes, chats, at, profile, stts)
 
 
 def chat_example() -> ChatRequest:
@@ -395,6 +665,36 @@ def chat_example() -> ChatRequest:
         raise EvalError(f"cannot read the contract example {path}") from None
 
 
+def chosen_profile(settings: ServerSettings, name: str, model: str) -> Profile:
+    """The profile to measure: the one named, or `[server]`'s settings with `model`."""
+    if name:
+        profile = find(settings, name)
+        if profile is None:
+            known = ", ".join(entry.name for entry in settings.profiles) or "none"
+            raise EvalError(f"no profile named {name}: [[server.profiles]] has {known}")
+        return profile
+    tag = model or settings.llm_model
+    if not tag:
+        raise EvalError(
+            "no model to measure: name one with MODEL=, as "
+            "'make server-eval MODEL=qwen3:8b'"
+        )
+    return replace(first_profile(settings, name=""), model=tag)
+
+
+def load_speech(profile: Profile, loader: SpeechLoader = Whisper) -> SpeechModel:
+    """The profile's speech model, loaded and warmed as the server's `stt` job does."""
+    job = WhisperJob(
+        resolve_checkout_path(profile.stt.model),
+        profile.stt.compute_type,
+        profile.stt,
+        loader=loader,
+    )
+    job.load()
+    job.warm_up()
+    return job.loaded()
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -402,35 +702,55 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m autobot_server.eval",
-        description="Measure a language model against the real runtime (IS-26).",
+        description="Measure a language model, or a profile, against the real runtime (IS-26).",
     )
     parser.add_argument(
         "--model", default="", help="the model to measure (default: [server] llm_model)"
     )
+    parser.add_argument(
+        "--profile",
+        default="",
+        help="the profile of [[server.profiles]] to measure, instead of a model",
+    )
+    parser.add_argument(
+        "--stt",
+        action="store_true",
+        help="measure speech-to-text too (always, for a profile)",
+    )
+    parser.add_argument(
+        "--no-stt", action="store_true", help="do not measure speech-to-text"
+    )
     args = parser.parse_args(argv)
+    name, model = args.profile.strip(), args.model.strip()
     try:
         settings = load_settings()
         require_server_host(hostname(), settings.hostname)
-        model = args.model.strip() or settings.llm_model
-        if not model:
-            raise EvalError(
-                "no model to measure: name one with MODEL=, as "
-                "'make server-eval MODEL=qwen3:8b'"
-            )
+        if name and model:
+            raise EvalError("name a profile or a model, not both")
+        profile = chosen_profile(settings, name, model)
         agents = example_agents()
         utterances = load_utterances(resolve_checkout_path(UTTERANCES), agents)
         chat = chat_example()
-        runtime = Ollama(settings.runtime_url, model, settings.llm_context)
+        with_stt = (bool(name) or args.stt) and not args.no_stt
+        fixtures = load_fixtures(resolve_checkout_path(FIXTURES)) if with_stt else []
+        hints = example_hints() if with_stt else ()
+        runtime = Ollama(settings.runtime_url, profile.model, profile.context)
         runtime.check()
-        print(f"measuring {model} on {len(utterances)} utterances...", flush=True)
+        speech = load_speech(profile) if with_stt else None
+        measured = f"profile {name} ({profile.model})" if name else profile.model
+        print(f"measuring {measured} on {len(utterances)} utterances...", flush=True)
         data = evaluate(
             runtime,
             utterances,
             agents,
             chat,
             at=datetime.now().astimezone().isoformat(timespec="seconds"),
+            profile=profile,
+            speech=speech,
+            fixtures=fixtures,
+            hints=hints,
         )
-        path = report_path(model)
+        path = report_path(name or profile.model)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

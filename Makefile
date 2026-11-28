@@ -235,9 +235,15 @@ server-check: server-venv-check ## GAMEON1: loopback smoke test of /health, /v1/
 # Measures one language model against the real runtime and writes
 # run/server-eval-<model>.json: route accuracy, JSON validity and latency
 # (IS-26). MODEL= names the candidate; the default is [server] llm_model.
+# PROFILE= measures a profile of [[server.profiles]] instead, with its
+# prompt, its samplings and its speech-to-text settings, and writes
+# run/server-eval-<profile>.json (IC-18): make server-eval PROFILE=x.
+# Speech-to-text is measured for a profile, from the committed fixtures in
+# server/eval/fixtures.jsonl; STT=1 measures it for a model too, and
+# NO_STT=1 skips it.
 .PHONY: server-eval
-server-eval: server-venv-check ## GAMEON1: measure a language model and write run/server-eval-<model>.json (MODEL=name)
-	@$(SERVER_PYTHON) -m autobot_server.eval $(if $(MODEL),--model "$(MODEL)")
+server-eval: server-venv-check ## GAMEON1: measure a model (MODEL=name) or a profile (PROFILE=name) and write run/server-eval-<name>.json
+	@$(SERVER_PYTHON) -m autobot_server.eval $(if $(MODEL),--model "$(MODEL)") $(if $(PROFILE),--profile "$(PROFILE)") $(if $(STT),--stt) $(if $(NO_STT),--no-stt)
 
 # --- server-token -----------------------------------------------------------
 # The shared bearer token (IS-13). On GAMEON1 it makes the token file, when

@@ -11,6 +11,7 @@ import pytest
 from autobot_server.config import (
     CONFIG_ENV_VAR,
     KNOWN_KEYS,
+    PROFILE_NAMES,
     ServerConfigError,
     ServerSettings,
     checkout_root,
@@ -51,7 +52,9 @@ def test_the_shipped_file_gives_the_servers_settings(
 def test_every_key_of_the_shipped_table_is_known() -> None:
     with (checkout_root() / SHIPPED).open("rb") as handle:
         table = tomllib.load(handle)["server"]
-    assert set(table) == KNOWN_KEYS
+    # Every key but the profiles and the three that name them: the shipped
+    # file has no profile, so that it changes nothing (IC-25).
+    assert set(table) == KNOWN_KEYS - {*PROFILE_NAMES, "profiles"}
 
 
 def test_a_missing_table_gives_the_defaults() -> None:

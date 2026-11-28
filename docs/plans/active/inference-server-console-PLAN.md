@@ -4,6 +4,16 @@ type: plan
 title: Inference server console
 authority: prescriptive
 status: active
+steps:
+  total: 12
+  completed: [1, 2, 3, 4, 5]
+  current: 6
+  status:
+    1: { state: "completed", written: "schiele/inference-server-console-plan-steps-1-to-5", at: "2026-11-28T20:35:10Z" }
+    2: { state: "completed", written: "schiele/inference-server-console-plan-steps-1-to-5", at: "2026-11-28T20:35:10Z" }
+    3: { state: "completed", written: "schiele/inference-server-console-plan-steps-1-to-5", at: "2026-11-28T20:35:10Z" }
+    4: { state: "completed", written: "schiele/inference-server-console-plan-steps-1-to-5", at: "2026-11-28T20:35:10Z" }
+    5: { state: "completed", written: "schiele/inference-server-console-plan-steps-1-to-5", at: "2026-11-28T20:35:10Z" }
 describes:
   - server/src/autobot_server/config.py
   - server/src/autobot_server/profiles.py
@@ -63,6 +73,9 @@ provenance:
     mode: create
   - run: schiele/0204
     at: 2026-11-28T20:01:12.467Z
+    mode: revise
+  - written: schiele/inference-server-console-plan-steps-1-to-5
+    at: 2026-11-28T20:35:10Z
     mode: revise
 ---
 

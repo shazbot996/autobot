@@ -10,7 +10,18 @@ with the standard library's `urllib`, on its own HTTP API:
 - `POST /api/chat` generates. `format` is the JSON schema the answer is
   constrained to (IS-9), `options.num_ctx` the context of `[server]
   llm_context`, and `keep_alive` is `-1`, so the model stays resident
-  (IS-24). Thinking is turned off: a routing answer has 1.5 s (IS-4).
+  (IS-24). Thinking is off unless the request's `Sampling` turns it on: a
+  routing answer has 1.5 s (IS-4). The other fields of a `Sampling` go
+  into `options` (`temperature`, `top_p`, `top_k`, `repeat_penalty`,
+  `num_predict`), and one left unset is not sent, so that the model's
+  own default applies (IC-8).
+
+The console looks at the runtime through the same client (IC-12): `tags()`
+lists the models Ollama holds, `GET /api/ps` the ones loaded with their
+VRAM, `POST /api/show` a model's own default parameters. `pull()` is the
+one call that fetches anything, `POST /api/pull`, and only the console
+makes it, when the owner asks there; closing its iterator closes the
+connection, which cancels the pull. The server itself still never pulls.
 
 One request at a time reaches the model: each job admits one running request
 (IS-24), and Ollama itself is to run with `OLLAMA_NUM_PARALLEL=1`, which is
@@ -26,6 +37,7 @@ import json
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from autobot_server.contract import (
@@ -37,10 +49,22 @@ from autobot_server.contract import (
     ToolCall,
 )
 from autobot_server.job import NotReady
+from autobot_server.profiles import (
+    DEFAULT_CACHE_TYPE,
+    KV_CACHE_BUDGET_MIB,
+    Sampling,
+    kv_cache_mib,
+)
 from autobot_server.runtime import Answer, Token, parameters_schema
 
 TAGS_PATH = "/api/tags"
 CHAT_PATH = "/api/chat"
+PS_PATH = "/api/ps"
+SHOW_PATH = "/api/show"
+PULL_PATH = "/api/pull"
+# IS-10's budget for the language model's weights, in MiB.
+WEIGHTS_BUDGET_MIB = 5120
+MIB = 1024 * 1024
 # The model stays loaded for good (IS-24).
 KEEP_ALIVE = -1
 # How long the runtime may take to say which models it has, in seconds.
@@ -48,6 +72,14 @@ CHECK_TIMEOUT = 5.0
 # How long one read of a generation may take, in seconds: the first answer
 # after a start waits for the model to load onto the card.
 GENERATE_TIMEOUT = 180.0
+# A `Sampling`'s fields, as Ollama's `options` names them.
+SAMPLING_OPTIONS = (
+    ("temperature", "temperature"),
+    ("top_p", "top_p"),
+    ("top_k", "top_k"),
+    ("repeat_penalty", "repeat_penalty"),
+    ("max_tokens", "num_predict"),
+)
 # The tag Ollama gives a model pulled without one.
 DEFAULT_TAG = ":latest"
 
@@ -76,6 +108,116 @@ def open_url(url: str, body: bytes | None, timeout: float) -> Reply:
     return reply
 
 
+@dataclass(frozen=True)
+class ModelInfo:
+    """A model Ollama holds, as `/api/tags` lists it."""
+
+    name: str
+    size_bytes: int = 0
+    # The model's family, as Ollama names it: `qwen3`.
+    family: str = ""
+    # Its parameter count, in Ollama's words: `8.2B`.
+    parameter_size: str = ""
+    # Its quantization: `Q4_K_M`.
+    quantization: str = ""
+
+
+@dataclass(frozen=True)
+class LoadedModel:
+    """A model Ollama has loaded, and what it takes of the card."""
+
+    name: str
+    size_vram_bytes: int = 0
+
+
+@dataclass(frozen=True)
+class PullProgress:
+    """One line of a pull: what Ollama is doing, and how far it is.
+
+    `total` and `completed` are bytes of the layer being fetched; both
+    are 0 until a line carries them, and keep their last value on a
+    line that does not.
+    """
+
+    status: str
+    total: int = 0
+    completed: int = 0
+
+
+class Pull:
+    """A running pull: its progress, a line at a time. Closing it cancels the pull."""
+
+    def __init__(self, reply: Reply, away: Callable[[OSError], str]):
+        self._reply = reply
+        self._away = away
+        self._lines = iter(reply)
+        self._total = 0
+        self._completed = 0
+        self.closed = False
+
+    def __iter__(self) -> Iterator[PullProgress]:
+        return self
+
+    def __next__(self) -> PullProgress:
+        while not self.closed:
+            try:
+                line = next(self._lines)
+            except StopIteration:
+                break
+            except OSError as error:
+                self.close()
+                raise NotReady(self._away(error)) from None
+            if not line.strip():
+                continue
+            try:
+                chunk = _chunk(line)
+            except NotReady:
+                self.close()
+                raise
+            if "total" in chunk:
+                self._total = _count(chunk.get("total"))
+                self._completed = _count(chunk.get("completed"))
+            return PullProgress(
+                str(chunk.get("status", "")), self._total, self._completed
+            )
+        self.close()
+        raise StopIteration
+
+    def close(self) -> None:
+        """Close the connection to Ollama, which stops the pull."""
+        if not self.closed:
+            self.closed = True
+            self._reply.close()
+
+
+def fits(info: ModelInfo, context: int, cache_type: str = DEFAULT_CACHE_TYPE) -> bool:
+    """Whether the model's weights and a KV cache of `context` fit IS-10's budget.
+
+    The weights are taken as the size of the model on disk, against 5120
+    MiB; the cache as `kv_cache_mib` gives it, against 1536 MiB.
+    """
+    return (
+        info.size_bytes <= WEIGHTS_BUDGET_MIB * MIB
+        and kv_cache_mib(context, cache_type) <= KV_CACHE_BUDGET_MIB
+    )
+
+
+def parse_parameters(text: str) -> dict[str, str]:
+    """The `parameters` text of `/api/show`, a setting to a line, as a mapping.
+
+    A setting given more than once, as `stop` is, keeps every value,
+    joined with a comma.
+    """
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        name, _, value = line.strip().partition(" ")
+        value = value.strip()
+        if not name or not value:
+            continue
+        found[name] = f"{found[name]}, {value}" if name in found else value
+    return found
+
+
 class Ollama:
     """The language model `model`, served by Ollama at `url`."""
 
@@ -96,23 +238,75 @@ class Ollama:
     def model(self) -> str:
         return self._model
 
+    @property
+    def context(self) -> int:
+        return self._context
+
+    def configure(self, model: str, context: int) -> None:
+        """Serve `model` with `context` from the next request on (IC-6)."""
+        self._model = model
+        self._context = context
+
     def check(self) -> None:
         """`NotReady` unless Ollama answers and has the model."""
-        data = self._json(TAGS_PATH, None, CHECK_TIMEOUT)
-        models = data.get("models")
         names: set[str] = set()
-        if isinstance(models, list):
-            for entry in models:
-                if isinstance(entry, dict):
-                    names.update(
-                        str(entry[key]) for key in ("name", "model") if key in entry
-                    )
+        for entry in self._models(TAGS_PATH):
+            names.update(str(entry[key]) for key in ("name", "model") if key in entry)
         wanted = {self._model, f"{self._model}{DEFAULT_TAG}"}
         if not wanted & names:
             raise NotReady(
                 f"the runtime does not have the model {self._model}: "
                 f"'ollama pull {self._model}' fetches it (the server never pulls)"
             )
+
+    def tags(self) -> tuple[ModelInfo, ...]:
+        """The models Ollama holds; `NotReady` when it does not answer."""
+        found: list[ModelInfo] = []
+        for entry in self._models(TAGS_PATH):
+            details = entry.get("details")
+            details = details if isinstance(details, dict) else {}
+            found.append(
+                ModelInfo(
+                    name=str(entry.get("name") or entry.get("model") or ""),
+                    size_bytes=_count(entry.get("size")),
+                    family=str(details.get("family") or ""),
+                    parameter_size=str(details.get("parameter_size") or ""),
+                    quantization=str(details.get("quantization_level") or ""),
+                )
+            )
+        return tuple(found)
+
+    def ps(self) -> tuple[LoadedModel, ...]:
+        """The models Ollama has loaded now, with the VRAM each takes."""
+        return tuple(
+            LoadedModel(
+                name=str(entry.get("name") or entry.get("model") or ""),
+                size_vram_bytes=_count(entry.get("size_vram")),
+            )
+            for entry in self._models(PS_PATH)
+        )
+
+    def show(self, tag: str) -> dict[str, str]:
+        """The default parameters the model `tag` carries: what applies when none is sent."""
+        body = json.dumps({"model": tag}).encode("utf-8")
+        data = self._json(SHOW_PATH, body, CHECK_TIMEOUT)
+        parameters = data.get("parameters")
+        return parse_parameters(parameters) if isinstance(parameters, str) else {}
+
+    def pull(self, tag: str) -> Pull:
+        """Fetch the model `tag` into Ollama, yielding its progress.
+
+        Only the console calls this, when the owner asks for a model
+        (IC-12). Closing what it returns cancels the pull.
+        """
+        body = json.dumps({"model": tag, "stream": True}).encode("utf-8")
+        return Pull(self._reply(PULL_PATH, body, GENERATE_TIMEOUT), self._away)
+
+    def _models(self, path: str) -> list[dict[str, Any]]:
+        models = self._json(path, None, CHECK_TIMEOUT).get("models")
+        if not isinstance(models, list):
+            return []
+        return [entry for entry in models if isinstance(entry, dict)]
 
     def generate(
         self,
@@ -121,8 +315,9 @@ class Ollama:
         schema: dict[str, Any] | None = None,
         tools: Sequence[Tool] = (),
         stream: bool = False,
+        sampling: Sampling | None = None,
     ) -> Answer | Iterator[Token]:
-        body = self.request_body(system, messages, schema, tools, stream)
+        body = self.request_body(system, messages, schema, tools, stream, sampling)
         encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
         reply = self._reply(CHAT_PATH, encoded, GENERATE_TIMEOUT)
         if stream:
@@ -142,15 +337,21 @@ class Ollama:
         schema: dict[str, Any] | None,
         tools: Sequence[Tool],
         stream: bool,
+        sampling: Sampling | None = None,
     ) -> dict[str, Any]:
         """The body of `POST /api/chat` for one generation."""
+        options: dict[str, Any] = {"num_ctx": self._context}
+        for field, option in SAMPLING_OPTIONS if sampling is not None else ():
+            value = getattr(sampling, field)
+            if value is not None:
+                options[option] = value
         body: dict[str, Any] = {
             "model": self._model,
             "messages": ollama_messages(system, messages),
             "stream": stream,
-            "think": False,
+            "think": sampling.think if sampling is not None else False,
             "keep_alive": KEEP_ALIVE,
-            "options": {"num_ctx": self._context},
+            "options": options,
         }
         if schema is not None:
             body["format"] = schema

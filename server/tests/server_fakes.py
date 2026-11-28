@@ -7,16 +7,22 @@ temporary directory at mode `0600`.
 
 from __future__ import annotations
 
+import io
+import json
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+import urllib.error
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from autobot_server.app import App, Endpoint, Response, json_response, request_json
-from autobot_server.contract import GpuMemory, Message, Tool
+from autobot_server.contract import GpuMemory, Message, Segment, Tool
 from autobot_server.gpu import GpuError
+from autobot_server.health import Status
 from autobot_server.job import Job, NotReady, Readiness
+from autobot_server.profiles import Sampling, SttOptions
 from autobot_server.runtime import Answer, LanguageModel, Request, Token
+from autobot_server.stt import Transcribed, Utterance
 
 TOKEN = "a-test-token-that-is-not-a-secret"
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
@@ -142,6 +148,8 @@ def make_app(
     *,
     gpu: FakeGpu | None = None,
     endpoints: Mapping[str, Endpoint] | None = None,
+    admin: Mapping[str, Endpoint] | None = None,
+    status: Callable[[], Status] | None = None,
     log: list[str] | None = None,
     clock: FakeClock | None = None,
 ) -> App:
@@ -151,8 +159,11 @@ def make_app(
         token=TOKEN,
         jobs=jobs if jobs is not None else health_jobs(),
         gpu=gpu or FakeGpu(),
-        contract_version="1",
+        contract_version="1.1",
         endpoints=endpoints,
+        admin=admin,
+        # The profile and context of `server/contract/health.json`.
+        status=status or (lambda: Status(profile="default", context=8192)),
         log=lines.append,
         clock=clock or FakeClock(),
     )
@@ -177,6 +188,7 @@ class FakeRuntime:
         self.answers = list(answers) or [Answer(content="ready")]
         self.pieces = pieces
         self.calls: list[Request] = []
+        self.context = 0
         self.checks = 0
         self.missing = False
         self.error: Exception | None = None
@@ -185,6 +197,10 @@ class FakeRuntime:
     @property
     def model(self) -> str:
         return self._model
+
+    def configure(self, model: str, context: int) -> None:
+        self._model = model
+        self.context = context
 
     def check(self) -> None:
         self.checks += 1
@@ -201,9 +217,10 @@ class FakeRuntime:
         schema: dict[str, Any] | None = None,
         tools: Sequence[Tool] = (),
         stream: bool = False,
+        sampling: Sampling | None = None,
     ) -> Answer | Iterator[Token]:
         self.calls.append(
-            Request(system, tuple(messages), schema, tuple(tools), stream)
+            Request(system, tuple(messages), schema, tuple(tools), stream, sampling)
         )
         if self.error is not None:
             error, self.error = self.error, None
@@ -236,3 +253,112 @@ def llm_job(
     job.start()
     runtime.calls.clear()
     return job
+
+
+HEARD = Transcribed(
+    text="Hey autobot.",
+    language="en",
+    segments=(Segment(start_seconds=0.0, end_seconds=1.8, text="Hey autobot."),),
+)
+
+
+class FakeSpeechModel:
+    """A speech model that hears `heard` and keeps what it was given."""
+
+    def __init__(self, heard: Transcribed = HEARD):
+        self.heard = heard
+        self.utterances: list[Utterance] = []
+        self.options: list[SttOptions] = []
+        self.error: Exception | None = None
+
+    def transcribe(self, utterance: Utterance, options: SttOptions) -> Transcribed:
+        self.utterances.append(utterance)
+        self.options.append(options)
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise error
+        return self.heard
+
+
+class FakeLoader:
+    """Hands out one `FakeSpeechModel`, and records what it was asked to load."""
+
+    def __init__(self) -> None:
+        self.model = FakeSpeechModel()
+        self.loads: list[tuple[Path, str]] = []
+
+    def __call__(self, path: Path, compute_type: str) -> FakeSpeechModel:
+        self.loads.append((path, compute_type))
+        return self.model
+
+
+def model_dir(
+    root: Path,
+    files: tuple[str, ...] = ("model.bin", "config.json", "tokenizer.json"),
+    name: str = "large-v3-turbo",
+) -> Path:
+    """A stand-in speech model directory under `root`, holding `files`."""
+    path = root / name
+    path.mkdir(parents=True)
+    for file in files:
+        (path / file).write_bytes(b"")
+    return path
+
+
+class FakeReply:
+    """An open reply of Ollama: its lines, read one at a time, and whether it was closed."""
+
+    def __init__(self, lines: Sequence[bytes]):
+        self.lines = list(lines)
+        self.read = 0
+        self.closed = False
+
+    def __iter__(self) -> Iterator[bytes]:
+        for line in self.lines:
+            if self.closed:
+                return
+            self.read += 1
+            yield line
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeOllamaHttp:
+    """An opener that answers each of Ollama's paths from canned bodies.
+
+    `answers` maps a path (`/api/tags`) to what it answers: one JSON value,
+    or a list of them for a reply of several lines, as a pull's or a chat's
+    is. A path with no answer is refused `404`, as Ollama refuses it. The
+    requests are kept, with their bodies parsed, and so is every reply, with
+    how far it was read and whether it was closed.
+    """
+
+    def __init__(self, answers: Mapping[str, Any] | None = None):
+        self.answers: dict[str, Any] = dict(answers or {})
+        self.requests: list[tuple[str, Any]] = []
+        self.replies: list[FakeReply] = []
+        self.error: Exception | None = None
+
+    def __call__(self, url: str, body: bytes | None, timeout: float) -> FakeReply:
+        path = "/" + url.split("://", 1)[-1].split("/", 1)[-1]
+        self.requests.append((path, json.loads(body) if body else None))
+        if self.error is not None:
+            raise self.error
+        if path not in self.answers:
+            raise urllib.error.HTTPError(
+                url,
+                404,
+                "Not Found",
+                None,  # type: ignore[arg-type]
+                io.BytesIO(b'{"error": "not found"}'),
+            )
+        answer = self.answers[path]
+        lines = answer if isinstance(answer, list) else [answer]
+        reply = FakeReply([json.dumps(line).encode("utf-8") + b"\n" for line in lines])
+        self.replies.append(reply)
+        return reply
+
+    @property
+    def paths(self) -> list[str]:
+        return [path for path, _body in self.requests]

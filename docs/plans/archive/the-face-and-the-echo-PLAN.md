@@ -53,6 +53,9 @@ provenance:
   - run: schiele/0052
     at: 2026-11-27T05:17:28.008Z
     mode: revise
+  - run: schiele/0214
+    at: 2026-11-28T22:09:54.814Z
+    mode: revise
 ---
 
 # The Face and the Echo — Implementation Plan

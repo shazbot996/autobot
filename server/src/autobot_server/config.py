@@ -87,7 +87,7 @@ class ServerSettings:
 
     # The NUC's address of the server, `http://host:port`; the server binds
     # the port on every address of its own (IS-2).
-    url: str = "http://192.168.86.53:8300"
+    url: str = "http://gameon1.lan:8300"
     # The hostname the server refuses to run anywhere but (IS-25).
     hostname: str = "GAMEON1"
     # The speech-to-text model's directory, relative to the checkout (IS-10).

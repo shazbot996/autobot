@@ -29,8 +29,8 @@ def test_the_committed_config_names_the_server_and_its_settings(
     monkeypatch.delenv(CONFIG_ENV_VAR, raising=False)
     config = load_config()
     server = config.server
-    assert server.url == "http://192.168.86.204:8300"
-    assert (server.host, server.port) == ("192.168.86.204", 8300)
+    assert server.url == "http://gameon1.lan:8300"
+    assert (server.host, server.port) == ("gameon1.lan", 8300)
     assert server.enabled
     assert server.hostname == "GAMEON1"
     assert server.token_file == "secrets/server-token"

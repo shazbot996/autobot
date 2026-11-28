@@ -327,9 +327,11 @@ enabled = true
 # CN-1 has been amended to allow speech-to-text on GAMEON1; the wake word is
 # never sent either way.
 stt_enabled = false
-# The server's address, by its DHCP reservation, as http://host:port. The
-# port is the one the server binds and the firewall rules open.
-url = "http://192.168.86.204:8300"
+# The server's address, by its name on the LAN, as http://host:port. The
+# router's DNS answers gameon1.lan with the address it reserves for GAMEON1
+# (192.168.86.204). The port is the one the server binds and the firewall
+# rules open.
+url = "http://gameon1.lan:8300"
 # The shared bearer token, relative to the repository root. Only the path is
 # configuration: the file is a secret, made by `make server-token` at mode
 # 0600, and never read by anything but the client.

@@ -568,7 +568,7 @@ class ServerConfig:
     # then every transcript is the NUC's own.
     stt_enabled: bool = False
     # The server's base URL, `http://host:port`; the port is what it binds.
-    url: str = "http://192.168.86.53:8300"
+    url: str = "http://gameon1.lan:8300"
     # The shared bearer token's file on the NUC, relative to the repository
     # root. Only the path is configuration: the file is a secret (IS-13).
     token_file: str = "secrets/server-token"

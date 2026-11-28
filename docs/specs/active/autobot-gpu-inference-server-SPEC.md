@@ -19,6 +19,9 @@ provenance:
   - run: schiele/0131
     at: 2026-11-27T21:22:45.579Z
     mode: revise
+  - written: schiele/gameon1-address-by-name
+    at: 2026-11-28T22:52:00Z
+    mode: revise
 ---
 
 # autobot — GPU inference server
@@ -34,6 +37,8 @@ The **inference server** is a second program of autobot. It runs on `GAMEON1`, t
 *Revised 2026-11-27: the owner's decisions recorded, and the status set to active. IS-1, IS-4, IS-8, IS-9, IS-10 and IS-12 are amended in place, the open choices of IS-2, IS-3, IS-7, IS-11, IS-13 and IS-14 are settled, and IS-15 to IS-27 are added.*
 
 *Revised 2026-11-27: the owner's answers to the open questions recorded. IS-10, IS-14, IS-17 and IS-26 are amended in place.*
+
+*Revised 2026-11-28: IS-3 is amended in place. The NUC names the server as `gameon1.lan`, not by address, on the owner's decision: `GAMEON1`'s address changed from `192.168.86.53` to `192.168.86.204` before it was reserved, and a name follows such a change where a written address does not. The router now reserves `192.168.86.204` for it.*
 
 ## Numbered rules, each with its reason
 
@@ -51,14 +56,14 @@ The **inference server** is a second program of autobot. It runs on `GAMEON1`, t
 
    Reason: one port is one firewall rule and one thing to test from the NUC. HTTP and JSON need nothing on the NUC beyond the standard library or a small client, and are what local LLM runtimes already speak.
 
-3. **IS-3. The NUC finds the server through `config/autobot.toml`, by address.** A `[server]` table holds:
-   - the server's base URL (`http://192.168.86.53:8300`) and whether the server is enabled;
+3. **IS-3. The NUC finds the server through `config/autobot.toml`, by name.** A `[server]` table holds:
+   - the server's base URL (`http://gameon1.lan:8300`) and whether the server is enabled;
    - the path of the token file (IS-13);
    - the request timeouts (IS-4);
    - the poll intervals (IS-23);
    - the confidence threshold of each routing tier (IS-17).
 
-   The same file holds the server's own settings, which are read on `GAMEON1`: the configured server hostname (IS-25) and the models it loads (IS-10). The NUC names the server by its reserved address, not by `gameon1.lan`. The table's exact fields are for `SCHEMA.md` when the client is built. Reason: `CONVENTIONS.md` keeps all configuration in that one file, and an address held by a DHCP reservation does not depend on the router's DNS staying up.
+   The same file holds the server's own settings, which are read on `GAMEON1`: the configured server hostname (IS-25) and the models it loads (IS-10). The NUC names the server as `gameon1.lan`, which the router's DNS answers with the address it reserves for `GAMEON1`, `192.168.86.204`. The table's exact fields are for `SCHEMA.md` when the client is built. Reason: `CONVENTIONS.md` keeps all configuration in that one file, and a name keeps working when the address behind it changes, as it did once before the reservation was made. The cost is that the NUC depends on the router's DNS to find the server; while the name does not resolve the server is away, and the NUC carries on by itself (IS-4).
 
 4. **IS-4. The NUC never depends on the server.** While the server is down, asleep, off, or answering slowly, the NUC falls back without being told to. Each job falls back on its own (IS-23):
    - speech-to-text to its local faster-whisper `tiny.en`;

@@ -31,6 +31,9 @@ provenance:
   - written: schiele/echo-canceller-wrap-up
     at: 2026-11-28T19:47:58Z
     mode: revise
+  - written: schiele/gameon1-moved-to-192-168-86-204
+    at: 2026-11-28T21:48:28Z
+    mode: revise
 ---
 
 # autobot — Infrastructure
@@ -79,8 +82,8 @@ The owner's Windows PC, added on 2026-11-27 to be autobot's GPU inference server
 - **Python and tools.** Python 3.12.3, the distribution's, with `python3.12-venv`, `python3-pip`, `make` and `node` (v18.19.1) installed by the owner with `apt`, so the `server-*` targets and the cr2 conformance check (`node .agents/skills/cr2-conformance/scripts/check.mjs`) run here. `.venv-server` exists; the NUC's `.venv` does not, so `make test`, `make lint` and `make typecheck` are not run here, and the server's own tests are run with `.venv-server/bin/python -m pytest server/tests` (after `pip install pytest` into it). No `docker` or `uv` is installed.
 - **Ollama.** 0.40.19, installed by the owner, as the system unit `ollama.service`, enabled, listening on `127.0.0.1:11434` only, with `OLLAMA_NUM_PARALLEL=1` set in a drop-in. One model is pulled: `qwen3:8b` (5.2 GB on disk).
 - **Networking.** Mirrored networking is active: `C:\Users\charl\.wslconfig` holds `[wsl2] networkingMode=mirrored`, and WSL's `eth0` carries the Windows adapter's own address. WSL and Windows therefore share one LAN address and one port space.
-  - LAN address `192.168.86.53/24`, gateway `192.168.86.1`, on the Windows adapter `Ethernet` (MAC `A0-36-BC-B8-C2-71`). The address is from **DHCP** (`Dhcp: Enabled`); no reservation is known to exist (see Open Questions). IPv6 unique-local addresses in `fd67:429b:36e0:d20::/64` are also assigned.
-  - Hostname inside WSL is `GAMEON1`. The LAN's DNS resolves `gameon1.lan` to `192.168.86.53`.
+  - LAN address `192.168.86.204/24` since 2026-11-28, gateway `192.168.86.1`, on the Windows adapter `Ethernet` (MAC `A0-36-BC-B8-C2-71`). It was `192.168.86.53` when the host was first recorded; the lease changed, and the NUC found the same MAC at the new address. The address is from **DHCP** (`Dhcp: Enabled`), and is **reserved** at `.204`: the owner made the reservation in the Google Home app, for the Nest Wifi Pro system that is the LAN's router, and confirmed it on 2026-11-28. IPv6 unique-local addresses in `fd67:429b:36e0:d20::/64` are also assigned.
+  - Hostname inside WSL is `GAMEON1`. The LAN's DNS resolves `gameon1.lan` to `192.168.86.204`.
   - Windows classifies the LAN as a **Public** network. The Windows Firewall is on for all three profiles.
   - The Hyper-V firewall that guards WSL under mirrored mode (VM creator `{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`) is enabled with `DefaultInboundAction: Block`, `DefaultOutboundAction: Allow`, `LoopbackEnabled: True` and `AllowHostPolicyMerge: True`. Its only WSL-specific inbound rules today allow some ICMP and mDNS; nothing lets TCP into WSL from the LAN.
   - From WSL the NUC answers: `branch.lan` resolves to `192.168.86.200` and replies to ping in about 1 ms. The NUC reaches this host on port 8300: `make server-ping` on the NUC reads `up`, and a request without the token is answered `401` in about 10 ms. The host does not answer the NUC's ping (ICMP), which the firewall rules do not let in and the server does not need.
@@ -124,8 +127,8 @@ The unit starts the server when the WSL distribution starts. It exits with statu
 
 What IS-2, IS-3 and IS-13 ask for, recorded here so that the NUC side and the owner's Windows steps agree. The port and the firewall are in place since 2026-11-28: the NUC calls the server. The address reservation and the start-up task are not known to be. The commands that need the owner's rights are listed here and were run by the owner, never by a session.
 
-- **Addressing.** The two hosts are on the same `/24`, `192.168.86.0/24`, behind the router at `192.168.86.1`. The NUC is `192.168.86.200` (`branch.lan`); how that address is held (static or reserved) is not recorded. This host is `192.168.86.53` by DHCP. The planned approach is a **DHCP reservation on the router** for MAC `A0-36-BC-B8-C2-71` at `192.168.86.53`, rather than a static address set in Windows, because a reservation lives in one place and survives a Windows reinstall. The NUC is to name the server by address in `config/autobot.toml` (IS-3), not by `gameon1.lan`, so that a DNS lapse cannot break it.
-- **Port.** One TCP port on this host, proposed `8300` (IS-2), carrying the whole HTTP API. It avoids the ports the `assistant` project uses on the NUC (8099, 8123, 8199). Under mirrored mode a server bound to `0.0.0.0:8300` inside WSL is reached at `192.168.86.53:8300` once the firewalls let it in; no `netsh portproxy` is needed.
+- **Addressing.** The two hosts are on the same `/24`, `192.168.86.0/24`, behind the router at `192.168.86.1`. The NUC is `192.168.86.200` (`branch.lan`); how that address is held (static or reserved) is not recorded. This host is `192.168.86.204` by DHCP, and `[server] url` names that address. The address is held by a **DHCP reservation on the router** (the Nest Wifi Pro system, set in the Google Home app) for MAC `A0-36-BC-B8-C2-71` at `192.168.86.204`, rather than a static address set in Windows, because a reservation lives in one place and survives a Windows reinstall. The NUC is to name the server by address in `config/autobot.toml` (IS-3), not by `gameon1.lan`, so that a DNS lapse cannot break it.
+- **Port.** One TCP port on this host, proposed `8300` (IS-2), carrying the whole HTTP API. It avoids the ports the `assistant` project uses on the NUC (8099, 8123, 8199). Under mirrored mode a server bound to `0.0.0.0:8300` inside WSL is reached at `192.168.86.204:8300` once the firewalls let it in; no `netsh portproxy` is needed.
 - **Firewall.** Two layers must let the NUC in, and only the NUC (IS-13). The owner runs these himself, in PowerShell **as Administrator**. He made the rules on 2026-11-28, after which the NUC reached the port; which of the two he made, and with which profile, is not recorded here:
 
   ```powershell
@@ -212,7 +215,7 @@ The Google Cloud screen builds the `gcloud` commands from those two files and ch
 
 ## Open Questions
 
-- **GPU server: address reservation.** `GAMEON1` holds `192.168.86.53` by DHCP with no known reservation. Recommended: reserve it on the router for MAC `A0-36-BC-B8-C2-71`. Which router it is, and whether the NUC's `192.168.86.200` is itself reserved or static, are not recorded.
+- **GPU server: address reservation.** Settled on 2026-11-28: `GAMEON1` is reserved at `192.168.86.204` for MAC `A0-36-BC-B8-C2-71`, in the Google Home app, on the Nest Wifi Pro system. It had moved there from `192.168.86.53`, which left the NUC unable to reach the server until `[server] url` was changed. Whether the NUC's `192.168.86.200` is itself reserved or static is not recorded.
 - **GPU server: firewall.** The NUC reaches port 8300 since 2026-11-28, so the firewall lets it in. Which rules the owner made (the Hyper-V rule, the Windows Firewall rule or both, and `-Profile Any` or a LAN reclassified as Private) is not recorded, so whether the Hyper-V rule alone is enough under `AllowHostPolicyMerge` is still unknown. That only the NUC's address is let in has not been tested from another machine.
 - **GPU server: start-up and idle shutdown.** No start-up task exists. The unit comes back by itself when the distribution starts (seen after a `wsl.exe --shutdown`), but something on Windows must still start the distribution. Whether a held `sleep infinity` is the right way to keep the WSL VM up with systemd services, or whether WSL 3.0.5 keeps a systemd distribution running on its own with no terminal open, is still unverified. Running the task with nobody logged in needs the owner's stored password on a Home edition machine.
 - **GPU server: sleep and wake.** Sleep is off on AC today. Is the machine also used as the owner's own PC (it is named `GAMEON1`), so that games or Windows Update restarts take the GPU and the host away at times? Can it be woken from the NUC (Wake-on-LAN could not be read)?

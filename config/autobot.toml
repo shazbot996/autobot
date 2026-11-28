@@ -329,7 +329,7 @@ enabled = true
 stt_enabled = false
 # The server's address, by its DHCP reservation, as http://host:port. The
 # port is the one the server binds and the firewall rules open.
-url = "http://192.168.86.53:8300"
+url = "http://192.168.86.204:8300"
 # The shared bearer token, relative to the repository root. Only the path is
 # configuration: the file is a secret, made by `make server-token` at mode
 # 0600, and never read by anything but the client.

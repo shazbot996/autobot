@@ -7,6 +7,9 @@ provenance:
   - written: schiele/gpu-inference-server-host-on-wsl
     at: 2026-11-27T20:49:06Z
     mode: revise
+  - written: schiele/gameon1-moved-to-192-168-86-204
+    at: 2026-11-28T21:48:28Z
+    mode: revise
 ---
 
 # autobot — Glossary
@@ -39,7 +42,7 @@ Revised 2026-11-27: the WSL entry no longer says the Windows machine is unsuppor
 
 **Inference server.** The second program of autobot, planned to run in WSL on `GAMEON1` and to serve the NUC over the LAN with GPU speech-to-text, a local language model for routing and chat, and possibly text-to-speech (`autobot-gpu-inference-server-SPEC.md`, IS-1 to IS-14). Not a cloud service, not the front end, and not where agent state or memory lives. Also called the GPU server.
 
-**GAMEON1.** The hostname of the owner's Windows 11 PC with the RTX 2080 Ti, at `192.168.86.53` on the LAN, the home of the inference server. Not the NUC, and not a machine autobot's audio paths support.
+**GAMEON1.** The hostname of the owner's Windows 11 PC with the RTX 2080 Ti, at `192.168.86.204` on the LAN, the home of the inference server. Not the NUC, and not a machine autobot's audio paths support.
 
 **PWA.** A progressive web app: the form the intake described for autobot's user interface, shown full-screen in Chrome on the local host. No longer planned: the application's interface is the terminal user interface (ADR 0006). See wall UI.
 

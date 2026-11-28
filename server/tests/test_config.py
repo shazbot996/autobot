@@ -34,7 +34,7 @@ def test_the_shipped_file_gives_the_servers_settings(
     monkeypatch.delenv(CONFIG_ENV_VAR, raising=False)
     settings = load_settings()
     assert settings.hostname == "GAMEON1"
-    assert settings.url == "http://192.168.86.53:8300"
+    assert settings.url == "http://192.168.86.204:8300"
     assert settings.port == 8300
     assert settings.stt_model == "models/faster-whisper/large-v3-turbo"
     assert settings.stt_model_name == "large-v3-turbo"

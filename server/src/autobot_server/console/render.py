@@ -11,6 +11,11 @@ checkout's configuration file:
 - `core_tools`: the core agent's tools, as `tools_of` gives them.
 - `route_agents`: the closed list of a routing request, as
   `autobot.cascade.route_request` builds it.
+- `response_schema`: the JSON schema of the core agent's answer, as
+  `autobot.agents.core.response_schema` gives it.
+- `two_parts`: an answer taken apart into its spoken summary and its
+  detail lines, as `autobot.agents.response.parse_model_response` does
+  (AG-4).
 
 A test on the NUC, where both packages are installed, holds each equal to
 the NUC's own for the shipped file (IC-24).
@@ -25,7 +30,10 @@ a profile's is what the console's own requests use.
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Sequence
+from typing import Any
 
 from autobot_server.console.nuc_config import (
     AGENT_CORE,
@@ -96,3 +104,80 @@ def route_agents(config: NucConfig) -> tuple[RouteAgent, ...]:
 def route_preview(prompt: str, agents: tuple[RouteAgent, ...]) -> str:
     """The route prompt with the agent list in it, as the model reads it."""
     return prompt.replace(AGENTS_PLACEHOLDER, describe_agents(agents))
+
+
+def response_schema(handoff: Sequence[str]) -> dict[str, Any]:
+    """The JSON schema of the core agent's answer: AG-4's two parts and a handoff (IS-20)."""
+    properties: dict[str, Any] = {
+        "summary": {"type": "string"},
+        "detail": {"type": "array", "items": {"type": "string"}},
+    }
+    if handoff:
+        properties["handoff"] = {
+            "type": "object",
+            "properties": {
+                "agent": {"type": "string", "enum": list(handoff)},
+                "query": {"type": "string"},
+            },
+            "required": ["agent", "query"],
+        }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": ["summary", "detail"],
+    }
+
+
+# A fenced block, as a model writes one: ```json ... ```.
+_FENCE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n?(.*?)```", re.DOTALL)
+# The first sentence of a text: up to the first stop followed by a space.
+_SENTENCE = re.compile(r"(.+?[.!?])(?=\s|$)")
+
+
+def _lines(text: str) -> tuple[str, ...]:
+    """The text's lines, trimmed, without the blank ones at its ends."""
+    return tuple(line.strip() for line in text.strip().splitlines())
+
+
+def _from_json(text: str) -> tuple[str, tuple[str, ...]] | None:
+    candidates = [match.group(1) for match in _FENCE.finditer(text)]
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(text[start : end + 1])
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        summary = data.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            continue
+        detail = data.get("detail", [])
+        if isinstance(detail, str):
+            lines = _lines(detail)
+        elif isinstance(detail, list):
+            lines = tuple(str(line).strip() for line in detail)
+        else:
+            lines = ()
+        return " ".join(summary.split()), lines
+    return None
+
+
+def two_parts(text: str) -> tuple[str, tuple[str, ...]]:
+    """A model's answer as AG-4 takes it apart: the summary, and the detail's lines.
+
+    The shape the prompt asks for, `{"summary": ..., "detail": [...]}`, or,
+    leniently, any text: its first sentence, and its lines.
+    """
+    parsed = _from_json(text)
+    if parsed is not None:
+        return parsed
+    plain = text.strip()
+    fenced = _FENCE.search(plain)
+    if fenced:
+        plain = fenced.group(1).strip()
+    flat = " ".join(plain.split())
+    match = _SENTENCE.match(flat)
+    return (match.group(1) if match else flat), _lines(plain)

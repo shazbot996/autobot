@@ -69,6 +69,10 @@ class BadRequest(Exception):
     """A request the console cannot act on. The message is one line."""
 
 
+class Conflict(Exception):
+    """A request that cannot be made now, as while another runs. The message is one line."""
+
+
 @dataclass(frozen=True)
 class Call:
     """One request, as a route sees it: its path, its query and its body."""
@@ -216,6 +220,8 @@ class ConsoleApp:
             return route(call)
         except (BadRequest, StoreError, ServerConfigError) as refused:
             return error_response(400, str(refused))
+        except Conflict as busy:
+            return error_response(409, str(busy))
         except (LinkError, NotReady) as away:
             # The server or Ollama did not answer: the console itself is fine.
             return error_response(502, str(away))

@@ -23,6 +23,9 @@ gpu = [
     "nvidia-cublas-cu12",
     "nvidia-cudnn-cu12>=9",
 ]
+# The three checks, on GAMEON1, where only `.venv-server` exists (IC-24):
+# `make server-test`, `make server-lint` and `make server-typecheck`.
+dev = ["mypy>=1.10", "pytest>=8", "ruff>=0.5"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

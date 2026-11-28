@@ -34,8 +34,10 @@ from autobot_server.config import (
     config_path,
     load_settings,
 )
-from autobot_server.console import screens
+from autobot_server.console import evaluation, playground, screens
 from autobot_server.console.app import ConsoleApp
+from autobot_server.console.evaluation import Evaluation, Runner
+from autobot_server.console.playground import Playground
 from autobot_server.console.server_link import LinkError, Renewer, ServerLink
 from autobot_server.console.store import ProfileStore
 from autobot_server.hostcheck import WrongHostError, require_server_host
@@ -76,6 +78,22 @@ def build(settings: ServerSettings, token: str) -> tuple[ConsoleApp, ServerLink]
         address=f"http://{BIND_ADDRESS}:{settings.console_port}/",
     )
     get, post = screens.routes(console)
+    trials = Playground(
+        console=console,
+        link=link,
+        # A candidate is tried against Ollama directly, with its own model
+        # and context (IC-16).
+        runtime_for=lambda profile: Ollama(
+            settings.runtime_url, profile.model, profile.context
+        ),
+    )
+    measuring = Evaluation(console=console, link=link, runner=Runner())
+    for more_get, more_post in (
+        playground.routes(trials),
+        evaluation.routes(measuring),
+    ):
+        get.update(more_get)
+        post.update(more_post)
     return ConsoleApp(settings.console_port, get=get, post=post, log=log), link
 
 

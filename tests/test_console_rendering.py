@@ -71,3 +71,32 @@ def test_every_agent_and_rule_the_nuc_has_is_in_the_file() -> None:
     ]
     for mine, theirs in zip(read.agents, config.agents, strict=True):
         assert (mine.description, mine.prompt) == (theirs.description, theirs.prompt)
+
+
+def test_the_response_schema_is_the_nucs() -> None:
+    from autobot.agents.core import response_schema
+
+    config = load_config(SHIPPED)
+    names = [agent.name for agent in handoff_agents(config)]
+    assert render.response_schema(names) == response_schema(names)
+    assert render.response_schema([]) == response_schema([])
+
+
+def test_an_answer_is_taken_apart_as_the_nuc_takes_it() -> None:
+    from autobot.agents.response import parse_model_response
+
+    for text in (
+        '{"summary": "It is sunny.", "detail": ["High 70", "Low 50"]}',
+        '{"summary": "  Spaced   out. ", "detail": "one\\ntwo"}',
+        '```json\n{"summary": "Fenced.", "detail": []}\n```',
+        'Here you go: {"summary": "Inside text.", "detail": [1, 2]} thanks',
+        '{"summary": "", "detail": ["no summary"]}',
+        '{"detail": ["none at all"]}',
+        "Plain text. With two sentences.\nAnd a second line.",
+        "```\nfenced plain text\n```",
+        "no stop at the end",
+        "",
+        "[1, 2, 3]",
+    ):
+        theirs = parse_model_response(text)
+        assert render.two_parts(text) == (theirs.summary, theirs.detail), text

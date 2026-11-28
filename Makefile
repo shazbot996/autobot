@@ -186,11 +186,11 @@ train-wakeword: venv-check ## Train a wake-word candidate for the interface to i
 
 # --- server-setup -----------------------------------------------------------
 .PHONY: server-setup
-server-setup: ## GAMEON1: create .venv-server and install the server with its GPU extras
+server-setup: ## GAMEON1: create .venv-server and install the server with its GPU extras and its checks
 	@PYTHONPATH=server/src python3 -m autobot_server.hostcheck
 	@test -x $(SERVER_PYTHON) || python3 -m venv $(SERVER_VENV)
 	$(SERVER_PYTHON) -m pip install --quiet --upgrade pip
-	$(SERVER_PYTHON) -m pip install --quiet --editable './server[gpu]'
+	$(SERVER_PYTHON) -m pip install --quiet --editable './server[gpu,dev]'
 
 # --- server-fetch-models ----------------------------------------------------
 # The only target that downloads on GAMEON1. It fetches the speech-to-text
@@ -244,6 +244,50 @@ server-check: server-venv-check ## GAMEON1: loopback smoke test of /health, /v1/
 .PHONY: server-eval
 server-eval: server-venv-check ## GAMEON1: measure a model (MODEL=name) or a profile (PROFILE=name) and write run/server-eval-<name>.json
 	@$(SERVER_PYTHON) -m autobot_server.eval $(if $(MODEL),--model "$(MODEL)") $(if $(PROFILE),--profile "$(PROFILE)") $(if $(STT),--stt) $(if $(NO_STT),--no-stt)
+
+# --- server-test, server-lint, server-typecheck -----------------------------
+# The three checks over server/, on GAMEON1, where only .venv-server exists
+# (IC-24). `make server-setup` installs pytest, ruff and mypy there. On the
+# NUC, `make test`, `make lint` and `make typecheck` cover the whole tree.
+# mypy is given its paths, so that the root list of files is not used.
+.PHONY: server-test
+server-test: server-venv-check ## GAMEON1: run the server's and the console's tests
+	$(SERVER_PYTHON) -m pytest server/tests
+
+.PHONY: server-lint
+server-lint: server-venv-check ## GAMEON1: run ruff check and ruff format --check over server/
+	$(SERVER_PYTHON) -m ruff check server
+	$(SERVER_PYTHON) -m ruff format --check server
+
+.PHONY: server-typecheck
+server-typecheck: server-venv-check ## GAMEON1: run mypy in strict mode over server/
+	$(SERVER_PYTHON) -m mypy --strict server/src server/tests
+
+# --- console ----------------------------------------------------------------
+# The inference server's console: a web page on GAMEON1, bound to 127.0.0.1
+# only, on [server] console_port. It is opened from a browser on the PC
+# itself and is never reachable from the LAN (IC-2). These mirror the
+# server-* targets (IC-22); each refuses off GAMEON1.
+.PHONY: console-up
+console-up: server-venv-check ## GAMEON1: start the console (the systemd unit when it is installed)
+	@$(SERVER_PYTHON) -m autobot_server.console.control up
+
+.PHONY: console-down
+console-down: server-venv-check ## GAMEON1: stop the console
+	@$(SERVER_PYTHON) -m autobot_server.console.control down
+
+.PHONY: console-status
+console-status: server-venv-check ## GAMEON1: show whether the console runs, its address, the profiles and the hold
+	@$(SERVER_PYTHON) -m autobot_server.console.control status
+
+# `make console-logs` prints the end of run/console.log; FOLLOW=1 follows it.
+.PHONY: console-logs
+console-logs: server-venv-check ## GAMEON1: print the end of the console log (FOLLOW=1 keeps following it)
+	@$(SERVER_PYTHON) -m autobot_server.console.control logs $(if $(FOLLOW),--follow)
+
+.PHONY: console-install
+console-install: server-venv-check ## GAMEON1: install the console's systemd user unit, enable it with lingering, start it
+	@$(SERVER_PYTHON) -m autobot_server.console.control install
 
 # --- server-token -----------------------------------------------------------
 # The shared bearer token (IS-13). On GAMEON1 it makes the token file, when

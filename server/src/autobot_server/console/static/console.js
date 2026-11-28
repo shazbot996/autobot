@@ -18,6 +18,8 @@ const SCREENS = [
   ["parameters", "Parameters"],
   ["stt", "Speech-to-text"],
   ["prompts", "Prompts"],
+  ["playground", "Playground"],
+  ["evaluation", "Evaluation"],
 ];
 // The Status screen is read again this often while it is open, in ms.
 const STATUS_EVERY = 5000;
@@ -25,6 +27,10 @@ const STATUS_EVERY = 5000;
 let current = "";
 let statusTimer = null;
 let pulling = null;
+// The request a trial or an evaluation runs in; aborting it is the Stop.
+let running = null;
+// The Playground's conversation: in this page's memory, and nowhere else.
+let conversation = [];
 
 // --- small helpers ---------------------------------------------------------
 
@@ -125,6 +131,8 @@ const DRAW = {
   parameters: drawParameters,
   stt: drawSpeech,
   prompts: drawPrompts,
+  playground: drawPlayground,
+  evaluation: drawEvaluation,
 };
 
 function drawNav() {
@@ -140,6 +148,11 @@ function drawNav() {
 }
 
 async function open(name) {
+  // Leaving a screen stops what it was running, and gives back a hold.
+  if (running) running.abort();
+  if (current === "playground" && name !== "playground") {
+    post("/api/playground/leave").catch(() => {});
+  }
   current = name;
   history.replaceState(null, "", "#" + name);
   if (statusTimer) clearInterval(statusTimer);
@@ -656,6 +669,334 @@ function drawPrompts(data) {
     el("pre", {}, data.core_prompt),
     el("h3", {}, "The core agent's tools (read-only)"),
     data.core_tools.length ? el("pre", {}, JSON.stringify(data.core_tools, null, 2)) : el("p", { class: "note" }, "the core agent has no tools")
+  );
+}
+
+// --- streams ---------------------------------------------------------------
+
+// Send a request whose answer may be a stream of events. Each event is given
+// to `onEvent`; an answer that is not a stream is returned as its JSON.
+async function stream(path, body, onEvent) {
+  if (running) running.abort();
+  const controller = new AbortController();
+  running = controller;
+  try {
+    const response = await postRequest(path, body, controller.signal);
+    const type = response.headers.get("Content-Type") || "";
+    if (!response.ok || !type.startsWith("text/event-stream")) return await read(response);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffered += decoder.decode(value, { stream: true });
+      let end;
+      while ((end = buffered.indexOf("\n\n")) >= 0) {
+        const block = buffered.slice(0, end);
+        buffered = buffered.slice(end + 2);
+        const name = (block.match(/^event: (.*)$/m) || [])[1];
+        let data = {};
+        try {
+          data = JSON.parse((block.match(/^data: (.*)$/m) || [])[1] || "{}");
+        } catch (error) {
+          data = {};
+        }
+        onEvent(name, data);
+      }
+    }
+    return null;
+  } finally {
+    if (running === controller) running = null;
+  }
+}
+
+// Run a trial; when the answer asks for a confirmation, show its line and a
+// button that runs it again, confirmed.
+async function confirmed(box, path, body, onEvent, onAnswer) {
+  say("working…");
+  try {
+    const answer = await stream(path, body, onEvent);
+    say("");
+    if (answer && answer.confirm) {
+      box.replaceChildren(
+        el(
+          "div",
+          { class: "panel" },
+          el("p", { class: "warn" }, answer.confirm),
+          el(
+            "div",
+            { class: "row" },
+            el(
+              "button",
+              {
+                type: "button",
+                class: "primary",
+                onclick: () => {
+                  box.replaceChildren();
+                  confirmed(box, path, { ...body, confirmed: true }, onEvent, onAnswer);
+                },
+              },
+              "Run it"
+            ),
+            el("button", { type: "button", onclick: () => box.replaceChildren() }, "Cancel")
+          )
+        )
+      );
+    } else if (answer && onAnswer) {
+      onAnswer(answer);
+    }
+  } catch (error) {
+    if (error.name === "AbortError") say("stopped");
+    else say(error.message, true);
+  }
+}
+
+function stopButton() {
+  return el(
+    "button",
+    {
+      type: "button",
+      onclick: () => {
+        if (running) running.abort();
+      },
+    },
+    "Stop"
+  );
+}
+
+// --- Playground ------------------------------------------------------------
+
+function drawPlayground(data) {
+  const which = el(
+    "select",
+    { "aria-label": "Profile to try" },
+    el("option", { value: "installed" }, "installed: " + data.installed + " (" + shown(data.installed_model) + ")"),
+    data.candidate && el("option", { value: "candidate" }, "candidate: " + data.candidate + " (" + data.candidate_model + ")")
+  );
+  const confirmBox = el("div", {});
+
+  // Routing.
+  const transcript = el("input", { type: "text", placeholder: "what's the weather tomorrow", "aria-label": "Transcript" });
+  const routed = el("div", {});
+  const route = () =>
+    confirmed(confirmBox, "/api/playground/route", { profile: which.value, transcript: transcript.value }, null, (answer) => {
+      routed.replaceChildren(
+        table(
+          ["Agent", "Mode", "Confidence", "Parameters", "Seconds", "Through"],
+          [
+            el(
+              "tr",
+              {},
+              el("td", {}, shown(answer.agent)),
+              el("td", {}, shown(answer.mode)),
+              el("td", {}, shown(answer.confidence)),
+              el("td", {}, el("code", {}, JSON.stringify(answer.parameters || {}))),
+              el("td", {}, shown(answer.seconds)),
+              el("td", {}, shown(answer.through))
+            ),
+          ]
+        )
+      );
+    });
+
+  // Chat.
+  const said = el("div", {});
+  const answering = el("pre", {}, "");
+  const figures = el("p", { class: "note" }, "");
+  const message = el("textarea", { "aria-label": "Your message", placeholder: "Say something to autobot" });
+  const drawConversation = () =>
+    said.replaceChildren(
+      ...conversation.map((entry) => el("p", {}, el("strong", {}, entry.role + ": "), entry.shown || entry.content))
+    );
+  const send = () => {
+    const text = message.value.trim();
+    if (!text) return;
+    const messages = conversation.map((entry) => ({ role: entry.role, content: entry.content }));
+    messages.push({ role: "user", content: text });
+    answering.textContent = "";
+    figures.textContent = "";
+    confirmed(confirmBox, "/api/playground/chat", { profile: which.value, messages }, (name, event) => {
+      if (name === "token") answering.textContent += event.text;
+      else if (name === "timing") figures.textContent = "first token after " + event.first_token_seconds + " s";
+      else if (name === "error") say(event.error, true);
+      else if (name === "result") {
+        // Only an answer that reached its end joins the conversation.
+        conversation.push({ role: "user", content: text });
+        conversation.push({
+          role: "assistant",
+          content: event.content,
+          shown: event.summary + (event.detail.length ? " — " + event.detail.join(" / ") : ""),
+        });
+        message.value = "";
+        answering.textContent = "";
+        const tokens = event.tokens || {};
+        figures.textContent =
+          "first token after " + event.first_token_seconds + " s, done in " + event.total_seconds + " s; tokens: " +
+          shown(tokens.prompt) + " prompt, " + shown(tokens.completion) + " completion";
+        drawConversation();
+      }
+    });
+  };
+
+  // Dry run.
+  const request = el("input", { type: "text", placeholder: "set a timer for ten minutes", "aria-label": "Request" });
+  const schema = el("textarea", { "aria-label": "Tool schema", placeholder: "A tool schema as JSON, or empty for the core agent's own tools" });
+  const calls = el("div", {});
+  const dryRun = () => {
+    let tools = null;
+    if (schema.value.trim()) {
+      try {
+        tools = JSON.parse(schema.value);
+      } catch (error) {
+        say("the tool schema is not JSON", true);
+        return;
+      }
+    }
+    confirmed(confirmBox, "/api/playground/tools", { profile: which.value, text: request.value, tools }, null, (answer) => {
+      calls.replaceChildren(
+        el("p", {}, "tools sent: ", answer.tools_sent.join(", ") || "none", " · ", answer.seconds, " s"),
+        answer.tool_calls.length
+          ? el("pre", {}, JSON.stringify(answer.tool_calls, null, 2))
+          : el("p", { class: "note" }, "the model asked for no tool", answer.content ? ": " + answer.content : ""),
+        el("p", { class: "note" }, answer.note)
+      );
+    });
+  };
+
+  draw(
+    "Playground",
+    data.nuc_error && el("p", { class: "bad" }, data.nuc_error),
+    el("div", { class: "row" }, el("label", {}, "Try ", which)),
+    el("p", { class: "note" }, data.note),
+    data.displaces && el("p", { class: "warn" }, "The candidate displaces the installed model: ", data.confirm, "."),
+    confirmBox,
+    el("h3", {}, "Routing"),
+    el("div", { class: "row" }, transcript, el("button", { type: "button", class: "primary", onclick: route }, "Route")),
+    routed,
+    el("h3", {}, "Chat"),
+    said,
+    answering,
+    figures,
+    message,
+    el(
+      "div",
+      { class: "row" },
+      el("button", { type: "button", class: "primary", onclick: send }, "Send"),
+      stopButton(),
+      el(
+        "button",
+        {
+          type: "button",
+          onclick: () => {
+            conversation = [];
+            drawConversation();
+          },
+        },
+        "Clear the conversation"
+      )
+    ),
+    el("h3", {}, "Tool-call dry run"),
+    el("div", { class: "row" }, request, el("button", { type: "button", class: "primary", onclick: dryRun }, "Dry run"), stopButton()),
+    schema,
+    el("p", { class: "note" }, data.dry_run_note),
+    calls
+  );
+  drawConversation();
+}
+
+// --- Evaluation ------------------------------------------------------------
+
+function spread(values) {
+  return shown(values.median) + " / " + shown(values.p95) + " / " + shown(values.max);
+}
+
+function drawEvaluation(data) {
+  const which = el(
+    "select",
+    { "aria-label": "Profile to measure" },
+    data.profiles.map((profile) =>
+      el(
+        "option",
+        { value: profile.name },
+        profile.name + (profile.installed ? " (installed)" : "") + (profile.candidate ? " (candidate)" : "") + (profile.displaces ? " — displaces the installed model" : "")
+      )
+    )
+  );
+  const confirmBox = el("div", {});
+  const output = el("pre", {}, "");
+  const run = () => {
+    output.textContent = "";
+    confirmed(confirmBox, "/api/evaluation/run", { profile: which.value }, (name, event) => {
+      if (name === "line") output.textContent += event.text + "\n";
+      else if (name === "done") {
+        output.textContent += "(ended with exit status " + event.exit_status + ")\n";
+        get("/api/evaluation").then((fresh) => {
+          if (current === "evaluation") drawReports(reportsBox, fresh);
+        });
+      }
+    });
+  };
+  const reportsBox = el("div", {});
+  draw(
+    "Evaluation",
+    data.profiles.length
+      ? el(
+          "div",
+          { class: "row" },
+          el("label", {}, "Measure ", which),
+          el("button", { type: "button", class: "primary", disabled: data.running, onclick: run }, "Run the evaluation"),
+          stopButton()
+        )
+      : el("p", { class: "note" }, "There is no profile to measure yet: make one on the Profiles screen."),
+    data.running && el("p", { class: "warn" }, "An evaluation is running."),
+    confirmBox,
+    output,
+    el("p", { class: "note" }, data.note),
+    reportsBox
+  );
+  drawReports(reportsBox, data);
+}
+
+function drawReports(box, data) {
+  box.replaceChildren(
+    el("h3", {}, "Reports, side by side"),
+    el("p", { class: "note" }, data.criterion),
+    data.reports.length
+      ? table(
+          [
+            "Report",
+            "Right agent",
+            "Agent, mode, parameters",
+            "JSON validity (route / chat)",
+            "Route median / p95 / max (" + data.budgets.route_seconds + " s)",
+            "Chat first token median / p95 / max (" + data.budgets.chat_first_token_seconds + " s)",
+            "Speech: word error rate",
+            "Speech: seconds median / p95 / max",
+          ],
+          data.reports.map((report) =>
+            el(
+              "tr",
+              { class: report.favoured ? "marked" : "" },
+              el(
+                "th",
+                {},
+                report.profile || report.model,
+                " ",
+                report.favoured && el("span", { class: "tag installed" }, "favoured"),
+                el("div", { class: "note" }, report.at)
+              ),
+              el("td", {}, shown(report.right_agent)),
+              el("td", {}, shown(report.exact)),
+              el("td", {}, shown(report.route_json_validity), " / ", shown(report.chat_json_validity)),
+              el("td", { class: report.route_within_budget ? "good" : "bad" }, spread(report.route_seconds)),
+              el("td", { class: report.chat_within_budget ? "good" : "bad" }, spread(report.chat_first_token_seconds)),
+              el("td", {}, report.word_error_rate === null ? "not measured" : shown(report.word_error_rate)),
+              el("td", {}, report.word_error_rate === null ? "—" : spread(report.stt_seconds))
+            )
+          )
+        )
+      : el("p", { class: "note" }, "No report yet.")
   );
 }
 

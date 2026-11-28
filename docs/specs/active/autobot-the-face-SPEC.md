@@ -24,6 +24,9 @@ provenance:
   - run: schiele/0209
     at: 2026-11-28T22:02:23.304Z
     mode: revise
+  - run: schiele/0211
+    at: 2026-11-28T22:06:10.445Z
+    mode: revise
 ---
 
 # autobot — The Face
@@ -120,22 +123,25 @@ Revised 2026-11-28: the map's reflexes and global cancel move out of the playing
 15. **FS-15. After a wake the face listens for a command and routes it by the rules.**
     - **Listening.** When a wake begins a session, the summary says which commands autobot knows (`Listening for a command: say "echo".`), the eyes play *listening*, and the face listens for up to ten seconds.
     - **What counts.** The words said after the wake phrase in the transcript that woke the listener count, so "autobot, echo that" routes at once. Words said before the wake phrase do not count. After that, each transcript the listener publishes is tried in turn.
+    - **Whatever the kind.** After a wake the listener transcribes the speech that follows, whatever the kind of the wake phrase (WW-4), and publishes it as transcripts. A command therefore routes under an installed trained `openwakeword` model as it does under `text_match`.
     - **Matching.** Each transcript is tried against the routing rules, the `[[routes]]` entries of `config/autobot.toml`, in the order the file lists them. A rule matches when its command stands among the transcript's words, by the listener's containment rule (WW-6). The first rule that matches wins.
     - **No match.** A transcript that no rule matches becomes one line in the detail panel, and the face keeps listening.
     - **A match.** The detail panel names the rule and what was heard, and the summary says which agent has the command. That agent's experience then starts, with its own reactions (FS-7).
     - **No command.** When ten seconds pass without a command, the summary says `No command heard. Say the wake phrase to try again.`, the eyes play *done*, and the session ends.
-    - **Nothing to route.** The session ends at once, with its one-line reason in the summary and the *trouble* reaction, in three cases: no rule is configured, the matching rule names an agent that is not built, or no wake phrase is of the `text_match` kind.
+    - **Nothing to route.** The session ends at once, with its one-line reason in the summary and the *trouble* reaction, in two cases: no rule is configured, or the matching rule names an agent that is not built.
     - **Silence.** The face makes no sound of its own while it listens: the listener's acknowledgement is the reply to the wake.
     - **Sources.** The commands come only from the listener's transcripts (FS-3, `CN-1`).
     - **The Agent routing screen.** The rules are listed, edited and tried on the **Agent routing** screen, the main-menu entry after Face.
 
-    Reason: the owner wants the wake phrase only to wake autobot and the word after it to choose the agent. This is the first step of a basic rules engine that will grow into routing (RR-1, RR-3, RR-4). A command often comes inside a longer sentence, so containment is the match. Only `text_match` publishes words today, so without it there is nothing to route.
+    Reason: the owner wants the wake phrase only to wake autobot and the word after it to choose the agent. This is the first step of a basic rules engine that will grow into routing (RR-1, RR-3, RR-4). A command often comes inside a longer sentence, so containment is the match. The listener transcribes after every wake, whatever the phrase's kind, because ADR 0006 is heading for an installed trained model, and routing would otherwise stop working the day it lands.
 
 16. **FS-16. The map's reflexes and cancel are the character's skills, shown in a skills panel on the map's left.** When the detail panel shows the agent tree as a game map, with a small autobot walking it, the left side of the map holds a **skills panel**. It is drawn like a game's inventory or skills menu, and it shows what the character can do:
     - **Reflex skills.** The reflexes are listed as the character's reflex skills.
     - **Cancel.** Cancel is listed as a skill the character has all the time.
+    - **Always there.** The skills panel stays on screen while the detail panel shows a running agent's view instead of the map.
+    - **Disabled skills.** An agent or application may disable one or more of these skills. The skills list shows a disabled skill as disabled for as long as it is.
 
-    The playing field to the right of the skills panel holds only the agent tree and the character on it. The reflexes, the global cancel and the words that go with them are not drawn in the playing field. Reason: the owner finds that the tree works well, but the reflexes and the global cancel, drawn as a plain list in the playing field, look bad and clutter it. Showing them as the character's skills makes them part of the game, and moving them to the side clears the playing field.
+    The playing field to the right of the skills panel holds only the agent tree and the character on it. The reflexes, the global cancel and the words that go with them are not drawn in the playing field. Reason: the owner finds that the tree works well, but the reflexes and the global cancel, drawn as a plain list in the playing field, look bad and clutter it. Showing them as the character's skills makes them part of the game, and moving them to the side clears the playing field. The reflexes and cancel are global commands, the outer layer that runs everything, and autobot is always listening for them. The panel that shows them is therefore there all the time, and shows honestly when one is off.
 
 ## Settled without asking
 
@@ -143,8 +149,9 @@ Revised 2026-11-28: the map's reflexes and global cancel move out of the playing
 
 ## Changes needed elsewhere
 
-- **docs/specs/active/wake-word-listener-SPEC.md.** Add two listener behaviours:
+- **docs/specs/active/wake-word-listener-SPEC.md.** Add three listener behaviours:
   - a `transcript` event on `run/listener.sock` (socket only, never the log). It carries the text of each transcription a `text_match` detector makes, with its stretch identifier, and is published before the stretch's score lines;
+  - the speech after a wake is transcribed and published as `transcript` events whatever the kind of the wake phrase, as the capture after a wake that WW-4 asks for (FS-15);
   - a control command by which a reader asks the listener to hold its ears for a stated time. The listener discards audio and resets the detectors, as it does during the acknowledgement (FS-12).
 - **docs/context/SCHEMA.md.** Add the `transcript` event's shape beside `WakeEvent` and `ScoreEvent`, and add the hold-your-ears request to the control hand-off.
 - **docs/context/ARCH.md.** Make these changes:
@@ -155,11 +162,8 @@ Revised 2026-11-28: the map's reflexes and global cancel move out of the playing
 - **docs/context/GLOSSARY.md.** Add "face", "experience", "reaction", "ticker", "echo", "TTS summary", "command", "Agent routing" and "skills panel". The **wake phrase** entry says hearing one selects which agent the capture is for, but on the face the command after it does (FS-10).
 - **docs/specs/active/rules-first-routing-SPEC.md.** Record the first form of a rule from FS-15. It is a `[[routes]]` entry in `config/autobot.toml` with a `command` and an `agent`. Rules are tried in file order, the first match wins, and a command matches by containment. When no rule matches, autobot keeps listening until its ten seconds are up, then says no command was heard. Also record the Agent routing screen. This answers that spec's questions on the form of a rule, where rules are stored, and what happens when none matches.
 - **docs/specs/active/agent-sessions-SPEC.md.** AS-4 says the response is "shown on the wall UI". It is shown on the face instead: the TTS summary in the summary panel, the rest in the detail panel (FS-8, FS-9).
-- **AGENTS.md.** The interface's screens gain the face and Agent routing. The main screen's list of what the interface does gains the echo, reached by its command. The face's map gains the skills panel on its left, holding the reflexes and cancel (FS-16).
+- **AGENTS.md.** The interface's screens gain the face and Agent routing. The main screen's list of what the interface does gains the echo, reached by its command. The face's map gains the skills panel on its left, holding the reflexes and cancel, which stays on screen while an agent runs and shows a disabled skill as disabled (FS-16).
 - **README.md.** "Running it" gains the face and the echo as the first thing to try once the listener runs: open Face, say "autobot", wait for "Yes?", then say "echo".
 - **CHANGELOG.md.** Record the face, the echo, command routing and the Agent routing screen under Unreleased. Record the move of the map's reflexes and cancel into the skills panel (FS-16).
 
 ## Open Questions
-
-- **Commands under a trained model.** The face hears a command only while a wake phrase is of the `text_match` kind. Once a trained `openwakeword` model is installed, the listener publishes no words, and no command can be routed. Should the listener transcribe the speech after a wake whatever the phrase's kind? Recommended default: yes, as the capture after a wake that WW-4 already asks for. ADR 0006 is heading for an installed trained model, and routing would stop working the day it lands.
-- **The skills panel while an agent runs.** FS-16 places the skills panel beside the map. Nothing says whether it stays on screen while the detail panel shows a running agent's view instead of the map. Recommended default: yes, it stays. Cancel is a skill the character has all the time, so the panel that shows it should be there all the time too.

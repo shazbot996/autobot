@@ -8,6 +8,7 @@
     logs       print the end of the log (`--follow` keeps following it)
     snapshot   have the running listener write audio it holds to run/snapshot.wav
     hold       have the running listener stop listening for a few seconds
+    session    keep the running listener's session open, or close it
     install   install the systemd user unit (does not start or enable it)
     uninstall  stop, disable and remove the unit
     enable     start the unit at boot: enable it and turn lingering on
@@ -54,12 +55,26 @@ the next, so read it before asking again.
     hold --seconds S        drop the microphone's audio for S seconds (more
                             than 0, at most 60), plus the acknowledgement's tail
 
-It works the same in both modes. It writes S to `run/hold.request`, sends the
-listener `SIGUSR2` and waits up to five seconds for the listener to take the
-request, which it does by removing the file. On success it prints `listener
-holding for S s` and exits 0. Otherwise it exits 1 with one line on stderr:
-the listener is not running, or it did not take the hold within the five
-seconds. A hold asked for while one runs extends it and never shortens it.
+`session` is how the face keeps the session the listener opened on its wake
+(edge control plane spec EC-14):
+
+    session keep --stt ready|off
+                            renew the session's 30-second lease, and say
+                            whether the inference server's speech-to-text
+                            is ready
+    session close           close the session: nothing more is sent
+
+Both work the same in both modes, through the request directory
+`run/listener.requests/` (`autobot.listener.service`, "Requests"): the request
+is written there as a file of its own, through a temporary name, the listener
+is sent `SIGUSR2`, and the command waits up to five seconds for the listener
+to take the request, which it does by removing the file. On success `hold`
+prints `listener holding for S s`, `session keep` and `session close` a line
+saying what the listener was told, and each exits 0. Otherwise each exits 1
+with one line on stderr: the listener is not running, or it did not take the
+request within the five seconds. A hold asked for while one runs extends it
+and never shortens it. A `session keep` while no session is open changes
+nothing: the listener logs it.
 """
 
 from __future__ import annotations
@@ -82,11 +97,17 @@ from autobot.listener.events import SOCKET_PATH
 from autobot.listener.service import (
     MAX_HOLD_SECONDS,
     READY_MESSAGE,
+    REQUEST_HOLD,
+    REQUEST_SESSION,
+    REQUESTS_DIR,
+    SESSION_CLOSE,
+    SESSION_KEEP,
     SNAPSHOT_BUFFER,
     SNAPSHOT_FILE,
-    hold_path,
     snapshot_paths,
+    write_request,
 )
+from autobot.listener.session import LEASE_SECONDS, STT_STATES
 
 UNIT_NAME = "autobot-listener.service"
 UNIT_TEMPLATE = Path("deploy") / UNIT_NAME
@@ -101,7 +122,7 @@ STOP_TIMEOUT_SECONDS = 10.0
 DEFAULT_LOG_LINES = 40
 DEFAULT_SAMPLE_SECONDS = 1.0
 SNAPSHOT_TIMEOUT_SECONDS = 5.0
-HOLD_TIMEOUT_SECONDS = 5.0
+REQUEST_TIMEOUT_SECONDS = 5.0
 
 
 class ControlError(Exception):
@@ -538,40 +559,59 @@ def _stretch_identifier(text: str) -> int:
     return identifier
 
 
-def cmd_hold(args: argparse.Namespace) -> int:
+def _send_request(request: str, what: str) -> None:
+    """Hand `request` to the running listener and wait until it has taken it.
+
+    `what` names the request in the messages ("the hold"). Raises
+    `ControlError` when the listener is not running or does not take it in
+    time; a request it did not take is removed.
+    """
     pid = listener_pid()
     # No socket yet means it is still starting, and hears nothing yet.
     if pid is None or not resolve_repo_path(SOCKET_PATH).exists():
         raise ControlError("the listener is not running")
-    seconds: float = args.seconds
-    request_path = hold_path(resolve_repo_path(RUN_DIR))
     try:
-        temporary = request_path.with_name(request_path.name + ".tmp")
-        temporary.write_text(f"{seconds}\n")
-        os.replace(temporary, request_path)
+        request_path = write_request(resolve_repo_path(RUN_DIR), request)
     except OSError as error:
         raise ControlError(
-            f"cannot write the hold request in {RUN_DIR}: {error.strerror}"
+            f"cannot write {what} request in {REQUESTS_DIR}: {error.strerror}"
         ) from None
     try:
         os.kill(pid, signal.SIGUSR2)
     except ProcessLookupError:
         request_path.unlink(missing_ok=True)
         raise ControlError("the listener is not running") from None
-    deadline = time.monotonic() + HOLD_TIMEOUT_SECONDS
+    deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
-        # The listener removes the request once it has taken the hold.
+        # The listener removes the request once it has taken it.
         if not request_path.exists():
-            print(f"listener holding for {seconds:g} s")
-            return 0
+            return
         if not is_listener(pid):
             request_path.unlink(missing_ok=True)
             raise ControlError("the listener is not running")
         time.sleep(0.05)
     request_path.unlink(missing_ok=True)
     raise ControlError(
-        f"the listener did not take the hold within {HOLD_TIMEOUT_SECONDS:g} s"
+        f"the listener did not take {what} within {REQUEST_TIMEOUT_SECONDS:g} s"
     )
+
+
+def cmd_hold(args: argparse.Namespace) -> int:
+    seconds: float = args.seconds
+    _send_request(f"{REQUEST_HOLD} {seconds}", "the hold")
+    print(f"listener holding for {seconds:g} s")
+    return 0
+
+
+def cmd_session(args: argparse.Namespace) -> int:
+    if args.action == SESSION_KEEP:
+        stt: str = args.stt
+        _send_request(f"{REQUEST_SESSION} {SESSION_KEEP} {stt}", "the session keep")
+        print(f"listener told to keep its session open (stt {stt})")
+        return 0
+    _send_request(f"{REQUEST_SESSION} {SESSION_CLOSE}", "the session close")
+    print("listener told to close its session")
+    return 0
 
 
 def _hold_seconds(text: str) -> float:
@@ -736,6 +776,22 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     hold.set_defaults(run=cmd_hold)
+    session = commands.add_parser(
+        "session", help="keep the running listener's session open, or close it"
+    )
+    actions = session.add_subparsers(dest="action", required=True, metavar="action")
+    keep = actions.add_parser(
+        SESSION_KEEP,
+        help=f"renew the session's lease of {LEASE_SECONDS:g} s",
+    )
+    keep.add_argument(
+        "--stt",
+        choices=STT_STATES,
+        required=True,
+        help="whether the inference server's speech-to-text is ready",
+    )
+    actions.add_parser(SESSION_CLOSE, help="close the session")
+    session.set_defaults(run=cmd_session)
     commands.add_parser("install", help="install the systemd user unit").set_defaults(
         run=cmd_install
     )

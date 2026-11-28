@@ -26,6 +26,7 @@ from autobot.tui.audio import BlockHandler, Clip, InputStream, Samples
 from autobot.tui.config_edit import ConfigStore
 from autobot.tui.pipewire import PipeWire
 from autobot.tui.runner import (
+    LISTENER_SESSION_TIMEOUT,
     LISTENER_STATUS_TIMEOUT,
     BackgroundJob,
     CommandResult,
@@ -335,6 +336,10 @@ class FakeRunner:
     when set, sees each of those first: what it returns is the result, and
     None leaves it to `result` (a test's stand-in for a command that writes
     a file, as `control snapshot` does).
+
+    The router's `control session keep` and `session close` (asked with a
+    timeout of their own) are kept apart in `sessions` the same way and
+    answered with `session`.
     """
 
     result: CommandResult = field(default_factory=lambda: CommandResult(0, "ok\n"))
@@ -346,6 +351,8 @@ class FakeRunner:
     )
     polls: list[list[str]] = field(default_factory=list)
     answer: Callable[[list[str]], CommandResult | None] | None = None
+    session: CommandResult = field(default_factory=lambda: CommandResult(0, "ok\n"))
+    sessions: list[list[str]] = field(default_factory=list)
 
     def start(
         self, argv: Sequence[str], *, cwd: Path | None = None, timeout: float = 60.0
@@ -353,6 +360,9 @@ class FakeRunner:
         if timeout == LISTENER_STATUS_TIMEOUT and "status" in argv:
             self.polls.append(list(argv))
             return DoneTask(self.status)
+        if timeout == LISTENER_SESSION_TIMEOUT and "session" in argv:
+            self.sessions.append(list(argv))
+            return DoneTask(self.session)
         self.calls.append(list(argv))
         answered = self.answer(list(argv)) if self.answer else None
         return DoneTask(self.result if answered is None else answered)

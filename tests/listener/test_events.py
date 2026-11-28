@@ -14,6 +14,7 @@ from autobot.listener.detector import WakeEvent
 from autobot.listener.events import (
     AlreadyRunningError,
     EventPublisher,
+    ReflexEvent,
     ScoreEvent,
     TranscriptEvent,
     to_json_line,
@@ -144,6 +145,53 @@ def test_a_transcript_event_goes_to_the_socket_and_not_to_the_log(
                 assert json.loads(stream.readline()) == EXPECTED_TRANSCRIPT
                 assert json.loads(stream.readline()) == EXPECTED_SCORE
                 assert json.loads(stream.readline()) == EXPECTED
+        finally:
+            reader.close()
+    # Only the wake reached the log.
+    assert [json.loads(line) for line in log.getvalue().splitlines()] == [EXPECTED]
+
+
+REFLEX = ReflexEvent(
+    stretch=7, phrase="stop talking", action="quiet", latency_ms=612, at=FIXED_TIME
+)
+EXPECTED_REFLEX = {
+    "event": "reflex",
+    "stretch": 7,
+    "phrase": "stop talking",
+    "action": "quiet",
+    "latency_ms": 612,
+    "at": "2026-11-25T21:30:00.500+00:00",
+}
+
+
+def test_the_json_line_of_a_reflex_event_carries_its_action_and_latency() -> None:
+    line = to_json_line(REFLEX)
+    assert "\n" not in line
+    assert json.loads(line) == EXPECTED_REFLEX
+    # The field order is part of the documented line.
+    assert list(json.loads(line)) == [
+        "event",
+        "stretch",
+        "phrase",
+        "action",
+        "latency_ms",
+        "at",
+    ]
+
+
+def test_a_reflex_event_goes_to_the_socket_and_not_to_the_log(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "listener.sock"
+    log = io.StringIO()
+    with EventPublisher(path, log) as publisher:
+        reader = connect(path)
+        try:
+            publisher.publish(EVENT)
+            publisher.publish(REFLEX)
+            with reader.makefile() as stream:
+                assert json.loads(stream.readline()) == EXPECTED
+                assert json.loads(stream.readline()) == EXPECTED_REFLEX
         finally:
             reader.close()
     # Only the wake reached the log.

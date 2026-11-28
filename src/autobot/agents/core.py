@@ -19,8 +19,10 @@ the model's context, `[server] llm_context` less a margin for the reply.
 2. The answer is streamed. Its summary is cut into sentences as it comes,
    at `.`, `?` or `!` followed by a space or the end, and each sentence is
    spoken by a `Speaker` of its own in the local voice, so autobot starts
-   speaking at the first full sentence and not at the last token. The
-   detail panel shows the time to the first token. A model that fails
+   speaking at the first full sentence and not at the last token. A
+   sentence that ends in a wake phrase waits for the next one and is said
+   with it, so the voice's scrub can drop that wake phrase when a reflex
+   phrase follows (EC-15). The detail panel shows the time to the first token. A model that fails
    before its first token is passed over for the next of the chain; when
    the chain ends in its spoken line, the agent says it and the session
    ends.
@@ -38,6 +40,22 @@ the model's context, `[server] llm_context` less a margin for the reply.
    core_listen_seconds`. What the listener transcribes meanwhile is gathered
    until the owner has paused, and is the next turn. When that time passes
    with nothing said, the session ends. `cancel` ends it at once (AG-14).
+   The wait is measured on the session's clock (`FaceContext.session_clock`),
+   as the router's and every confirmation's are (EC-9).
+
+**Quiet.** The `quiet` reflex drops the sentences still to be said of the
+answer under way, and the agent listens when it has ended (EC-8).
+
+**Progress.** `stage` and `waiting_on` are what the `progress` reflex reads
+through the router (EC-12): the stage, and whether it waits on the home
+model, Gemini, a tool or the owner. Reading them changes nothing.
+
+**A cancel drops what is on its way.** Every turn has a generation number,
+which `cancel` moves on. Each worker checks it: a token, an answer or a
+Gemini reply that arrives after a cancel is dropped. It is never spoken,
+never added to `messages`, and no other model is asked in its place. A
+stream still arriving is closed, and a request the owner's cancel closed
+(`autobot.agents.local_model.Cancelled`) ends the chain (EC-10).
 
 What the agent reads is the listener's own transcript, and what it speaks is
 the local voice (`CN-1`, `CN-2`): only text goes to the inference server on
@@ -56,7 +74,8 @@ from typing import Any, Literal
 
 from autobot.agents.base import Launch
 from autobot.agents.confirm import Confirmation
-from autobot.agents.gemini import ChatAnswer, ModelError, Token
+from autobot.agents.gemini import ChatAnswer, Model, ModelError, Token
+from autobot.agents.local_model import Cancelled
 from autobot.agents.models import (
     KIND_LINE,
     KIND_NOTHING,
@@ -67,7 +86,8 @@ from autobot.agents.models import (
 )
 from autobot.agents.response import Response, layout, parse_model_response
 from autobot.agents.speech import Reply, Speaker
-from autobot.config import AGENT_CORE, MODEL_GEMINI, AgentConfig, Config
+from autobot.config import AGENT_CORE, MODEL_GEMINI, MODEL_LOCAL, AgentConfig, Config
+from autobot.reflexes import ends_with_wake
 from autobot.server.contract import (
     ROLE_ASSISTANT,
     ROLE_TOOL,
@@ -98,6 +118,15 @@ NO_TOOL = "error: there is no tool named {name}"
 TOOL_FAILED = "error: {reason}"
 TOOL_RAN = "tool {name}: {result}"
 ENDED = "Talk to you later."
+
+# What each stage waits on, as `check progress` says it (EC-12).
+WAITING_ON: Mapping[str, str] = {
+    MODEL_LOCAL: "the home model",
+    MODEL_GEMINI: "Gemini",
+}
+WAITING_TOOL = "a tool"
+WAITING_ANSWER = "your answer"
+WAITING_OWNER = "you"
 
 # How long the owner must have paused before what was heard is taken as the
 # turn, in seconds: the listener transcribes speech a piece at a time.
@@ -182,12 +211,21 @@ def summary_so_far(raw: str) -> str:
 
 
 class SummaryStream:
-    """Cuts the summary of an answer that is still arriving into its sentences."""
+    """Cuts the summary of an answer that is still arriving into its sentences.
 
-    def __init__(self) -> None:
+    A sentence that ends in a wake phrase is held back until the next one is
+    cut, and the two are given out as one, so the scrub of the speech path
+    sees a wake phrase and the reflex phrase that may follow it together
+    (`autobot.reflexes.ends_with_wake`, edge control plane spec EC-15).
+    """
+
+    def __init__(self, wake_phrases: Sequence[str] = ()) -> None:
         self._raw = ""
-        # How much of the summary has been given out as sentences.
+        # How much of the summary has been cut into sentences.
         self._given = 0
+        self._wake_phrases = tuple(wake_phrases)
+        # The sentence held back because it ends in a wake phrase; empty when none is.
+        self._held = ""
 
     @property
     def raw(self) -> str:
@@ -219,13 +257,25 @@ class SummaryStream:
             sentence = " ".join(text[self._given : found.end()].split())
             self._given = found.end()
             if sentence:
-                sentences.append(sentence)
+                self._give(sentence, sentences)
         if final:
             rest = " ".join(text[self._given :].split())
             self._given = len(text)
-            if rest:
-                sentences.append(rest)
+            last = " ".join(part for part in (self._held, rest) if part)
+            self._held = ""
+            if last:
+                sentences.append(last)
         return sentences
+
+    def _give(self, sentence: str, sentences: list[str]) -> None:
+        """Give `sentence` out, joined to the one held back; or hold it back in turn."""
+        if self._held:
+            sentence = f"{self._held} {sentence}"
+            self._held = ""
+        if ends_with_wake(sentence, self._wake_phrases):
+            self._held = sentence
+            return
+        sentences.append(sentence)
 
 
 @dataclass(frozen=True)
@@ -238,6 +288,13 @@ class _End:
     error: str = ""
     # Why the models before this one were passed over or failed.
     troubles: tuple[str, ...] = ()
+
+
+def _close(answer: object) -> None:
+    """Close a stream that is no longer read, so its request is closed too."""
+    closer = getattr(answer, "close", None)
+    if callable(closer):
+        closer()
 
 
 def response_schema(handoff_agents: Sequence[str]) -> dict[str, Any]:
@@ -371,6 +428,13 @@ class Core:
         self._turn: list[str] = []
         self._turn_at = 0.0
         self._listen_until = 0.0
+        # Moved on by `cancel`: a worker of an older generation hands nothing on.
+        self._generation = 0
+        # True once `quiet` came during this answer: the rest is not spoken.
+        self._quiet = False
+        # The kind of the model the worker is asking, `local` or `gemini`:
+        # written by the worker of the current generation, read by the frame.
+        self._asking = ""
 
     @property
     def reactions(self) -> ReactionSet | None:
@@ -379,6 +443,26 @@ class Core:
     @property
     def done(self) -> bool:
         return self._done
+
+    @property
+    def waiting_on(self) -> str:
+        """What the stage waits on: the home model, Gemini, a tool or the owner (EC-12).
+
+        Empty while the answer that has come is being spoken.
+        """
+        if self.stage == "thinking":
+            return "" if self._end is not None else WAITING_ON.get(self._asking, "")
+        if self.stage == "tools":
+            return WAITING_TOOL
+        if self.stage == "confirming":
+            return WAITING_ANSWER
+        if self.stage == "handoff":
+            if self._reply is not None or self._handoff is None:
+                return ""
+            return WAITING_ON.get(self._handoff[0].model, "")
+        if self.stage == "listening":
+            return WAITING_OWNER
+        return ""
 
     def start(self, face: FaceContext) -> None:
         self._user(face, self._first)
@@ -401,10 +485,22 @@ class Core:
 
     def cancel(self) -> None:
         """The owner said `cancel`: the session ends, and an answer on its way is dropped."""
+        self._generation += 1
         self._task = None
         self._waiting.clear()
         self._speaking = None
         self._done = True
+
+    def quiet(self) -> None:
+        """The owner had autobot stop talking (EC-8): what is left of this answer is not said.
+
+        The sentences waiting are dropped, and those of the answer still
+        arriving are not spoken. The turn goes on, and the agent listens for
+        the next one when the answer has ended.
+        """
+        self._waiting.clear()
+        self._speaking = None
+        self._quiet = True
 
     # --- a turn ---------------------------------------------------------------------
 
@@ -414,6 +510,10 @@ class Core:
         self._rounds = 0
         face.detail.append(HEARD.format(text=said))
         self._ask(face)
+
+    def _current(self, generation: int) -> Callable[[], bool]:
+        """Whether no cancel has come since `generation`; asked from a worker thread."""
+        return lambda: self._generation == generation
 
     def request(self, config: Config) -> ChatRequest:
         """The next request: the conversation, trimmed to the context, as a stream."""
@@ -443,24 +543,35 @@ class Core:
         config, repo = face.config, face.repo
         request = self.request(config)
         pieces: queue.SimpleQueue[Token | _End] = queue.SimpleQueue()
+        current = self._current(self._generation)
 
         def run() -> None:
             """Ask each model of the chain in turn; hand its tokens to the frame."""
             troubles: list[str] = []
             for choice in choices(definition, seams, config, repo):
+                if not current():
+                    return
                 model = choice.model
                 if model is None:
                     pieces.put(_End(choice, troubles=(*choice.passed, *troubles)))
                     return
+                self._asking = choice.kind
                 text: list[str] = []
                 try:
                     answer = model.chat(request)
+                    if not current():
+                        _close(answer)
+                        return
                     if isinstance(answer, ChatAnswer):
                         if answer.content:
                             pieces.put(Token(answer.content))
                         pieces.put(_End(choice, answer))
                         return
                     for token in answer:
+                        if not current():
+                            # Cancelled: the rest of the answer is not read.
+                            _close(answer)
+                            return
                         if token.final is not None:
                             pieces.put(_End(choice, token.final))
                             return
@@ -469,7 +580,12 @@ class Core:
                             pieces.put(token)
                     pieces.put(_End(choice, ChatAnswer("".join(text))))
                     return
+                except Cancelled:
+                    # The owner's cancel closed the request: nothing is asked again.
+                    return
                 except ModelError as error:
+                    if not current():
+                        return
                     if text:
                         # Part of the answer was spoken: it is not asked again.
                         pieces.put(_End(choice, error=str(error)))
@@ -478,8 +594,10 @@ class Core:
                     troubles.append(str(error))
 
         self.stage = "thinking"
+        self._quiet = False
+        self._asking = ""
         self._pieces = pieces
-        self._stream = SummaryStream()
+        self._stream = SummaryStream([wake.phrase for wake in face.config.wake_phrases])
         self._end = None
         self.first_token_seconds = None
         self._asked_at = face.clock()
@@ -515,6 +633,8 @@ class Core:
             self._finished(face, self._end)
 
     def _queue(self, sentences: Sequence[str]) -> None:
+        if self._quiet:
+            return
         self._waiting.extend(Speaker(sentence) for sentence in sentences)
 
     def _speak(self, face: FaceContext) -> bool:
@@ -587,6 +707,7 @@ class Core:
         self, face: FaceContext, response: Response, choice: Choice, final: ChatAnswer
     ) -> None:
         """Lay the answer's detail out, with which model gave it and how fast."""
+        face.last_summary = response.summary
         face.detail.clear()
         for line in layout(response, face.detail.page, face.detail.cols):
             face.detail.append(line)
@@ -606,10 +727,14 @@ class Core:
             self._listen(face)
             return
         tools = face.seams.tools
+        current = self._current(self._generation)
 
         def run() -> list[Message]:
             results: list[Message] = []
             for call in calls:
+                if not current():
+                    # Cancelled: no further tool is run.
+                    break
                 tool = tools.get(call.name)
                 if tool is None:
                     result = NO_TOOL.format(name=call.name)
@@ -684,16 +809,17 @@ class Core:
         assert self._handoff is not None
         target, query = self._handoff
         seams, config, repo = face.seams, face.config, face.repo
+        current = self._current(self._generation)
+
+        def asking(model: Model) -> str:
+            if not current():
+                # Cancelled before this model was asked: none is.
+                raise Cancelled("cancelled")
+            return model.ask(target.prompt, query)
 
         def ask() -> Answered:
             # That agent's own chain, asked from the NUC (IS-20).
-            return first_answer(
-                target,
-                seams,
-                config,
-                repo,
-                lambda model: model.ask(target.prompt, query),
-            )
+            return first_answer(target, seams, config, repo, asking)
 
         self.stage = "handoff"
         self._reply = None
@@ -741,12 +867,13 @@ class Core:
         # What was heard while autobot thought and spoke is not a turn.
         face.heard.clear()
         self._turn = []
-        self._listen_until = face.clock() + face.config.server.core_listen_seconds
+        listen = face.config.server.core_listen_seconds
+        self._listen_until = face.session_clock() + listen
         face.summary.add(LISTENING)
         face.react("listening")
 
     def _listening(self, face: FaceContext) -> None:
-        now = face.clock()
+        now = face.session_clock()
         while face.heard:
             text = " ".join(face.heard.popleft().split())
             if text:

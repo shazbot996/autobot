@@ -22,6 +22,12 @@ provenance:
   - written: schiele/gpu-inference-server-plan-steps-5-to-12
     at: 2026-11-27T23:04:42Z
     mode: revise
+  - written: schiele/edge-control-plane-step-3-and-leftovers
+    at: 2026-11-28T18:33:53Z
+    mode: revise
+  - written: schiele/echo-canceller-reference-delay
+    at: 2026-11-28T19:14:20Z
+    mode: revise
 ---
 
 # Changelog — autobot
@@ -91,8 +97,11 @@ Unlike the other starter documents, the entry below is not tutorial text to swee
 - Agents name their model (`none`, `local` or `gemini`) and an ordered `fallback` that may end in a line to say (`autobot.agents.models`). The local model (`autobot.agents.local_model`) is a second implementation of the model seam beside Gemini; a model that fails is passed over for the next without a second try. The `question` agent asks through this chain and is `gemini` as before. The Agent editor shows each agent's Model, Fallback, Parameters and Tools, and edits the first two.
 - The `core` agent (`autobot.agents.core`): autobot himself, on the local model. He keeps the session's conversation on the NUC, in memory, and sends it whole with each turn, trimmed to the model's context. His answer is streamed and spoken a sentence at a time. After a reply he listens for `[server] core_listen_seconds` (10) for the next turn, and `cancel` ends the session. He can hand a question to an agent whose model is `gemini`, after that agent's own before-a-request confirmation, asked from the NUC; and he runs the tools his definition lists for at most `[server] tool_rounds` rounds. No tool ships. He is the last box of the agent tree, under an edge labelled `(anything else)`.
 - A transcript says which model heard it (`local:tiny.en` or `server:<model>`), shown under the line that quotes a question.
+- The echo canceller of the edge control plane (2026-11-28, step 3 of `docs/plans/active/edge-control-plane-PLAN.md`, which an earlier run had stopped on without building). autobot reads the microphone through PipeWire's echo-cancel module with the WebRTC backend, so that it does not hear itself: `deploy/pipewire/autobot-echo-cancel.conf` makes the nodes `autobot_ec_source` and `autobot_ec_sink`, and `deploy/alsa/autobot-echo-cancel.conf` gives each an ALSA device of the same name, so every place that opens a device by name finds it and none had to change. `make echo-cancel-install` installs both and restarts PipeWire, taking its change back when the nodes do not appear; `make echo-cancel-uninstall` removes them; `make echo-cancel-status` says what is there. The listener checks for both nodes before it opens the microphone and exits with status 1, naming the missing one, when either is absent: it never falls back to the raw microphone. The main screen's *listener down* now carries the last line of the listener's log as its reason. Tried on the NUC with the module loaded by hand and nothing installed: the listener ran on `autobot_ec_source` with no frame dropped. Installed on the NUC on 2026-11-28. As first installed it cancelled nothing (1 dB, and autobot heard itself in ten plays of ten): the microphone hears the speaker about 130 ms late, which this build's canceller does not find by itself. The drop-in now delays the reference by 135 ms (`buffer.play_delay`) and turns the canceller's gain control off, which measured 17.6 and 21.3 dB in two runs, near EC-4's 20 dB and not reliably past it.
 
 ### Changed
+
+- `[audio] input_device` and `output_device` in `config/autobot.toml` are now `autobot_ec_source` and `autobot_ec_sink`, and `raw_input_device` is `autobot_raw_source`. Until `make echo-cancel-install` has been run on the NUC the listener, the face's speech and `make audio-check` refuse, each naming the device that is missing.
 
 - `[server] stt_enabled`, a new setting that ships `false`: while it is off, what is said inside a session is transcribed on the NUC as before and never sent to the server, because `CONSTRAINTS.md` `CN-1` still says speech-to-text runs on the local machine. The server-backed hearing (`ServerHearing`) is built and tested, and is used only once the owner amends `CN-1` and turns the setting on. The wake word is never sent either way.
 - The router's detail line for a keyword rule now names its tier: `tier 1: rule 1: "echo" -> echo agent, heard "..."`.

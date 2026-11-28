@@ -96,6 +96,39 @@ logs: venv-check ## Print the end of the listener log (FOLLOW=1 keeps following 
 audio-check: venv-check ## Check the NUC's audio hardware: list devices, record 2 s, play it back (NUC only)
 	@$(PYTHON) -m autobot.audio_check
 
+# --- echo-check -------------------------------------------------------------
+# Plays tests/fixtures/audio/echo-check.wav ten times and measures the echo
+# canceller (edge control plane spec EC-4): how far the cancelled input is
+# below the raw one ([audio] raw_input_device), and whether tiny.en hears a
+# wake or a reflex in it. `make echo-check TALK=1` adds ten double-talk tries,
+# a reflex said over the playback. It refuses while the listener runs, and
+# keeps the recordings in memory only.
+.PHONY: echo-check
+echo-check: venv-check ## Measure the echo canceller on the NUC: attenuation, self-triggers, double-talk (TALK=1; NUC only)
+	@$(PYTHON) -m autobot.echo_check $(if $(TALK),--talk)
+
+# --- echo-cancel-install ----------------------------------------------------
+# The echo canceller the listener needs (edge control plane spec EC-3):
+# PipeWire's echo-cancel module with the WebRTC backend, as the two nodes
+# [audio] input_device and output_device name. It copies
+# deploy/pipewire/autobot-echo-cancel.conf to ~/.config/pipewire/pipewire.conf.d/
+# and deploy/alsa/autobot-echo-cancel.conf to ~/.config/alsa/, and restarts
+# PipeWire, which interrupts whatever is playing. It refuses while the
+# listener runs, and takes its change back when the nodes do not appear.
+.PHONY: echo-cancel-install
+echo-cancel-install: venv-check ## Install the echo canceller's PipeWire and ALSA drop-ins and restart PipeWire (NUC only)
+	@$(PYTHON) -m autobot.listener.echo_cancel install
+
+# --- echo-cancel-uninstall --------------------------------------------------
+.PHONY: echo-cancel-uninstall
+echo-cancel-uninstall: venv-check ## Remove the echo canceller's drop-ins and restart PipeWire (NUC only)
+	@$(PYTHON) -m autobot.listener.echo_cancel uninstall
+
+# --- echo-cancel-status -----------------------------------------------------
+.PHONY: echo-cancel-status
+echo-cancel-status: venv-check ## Say whether the echo canceller's nodes and audio devices are there (NUC only)
+	@$(PYTHON) -m autobot.listener.echo_cancel status
+
 # --- launch -----------------------------------------------------------------
 .PHONY: launch
 launch: venv-check ## Open the application: the wake-word training studio and the settings screens

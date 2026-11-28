@@ -3,7 +3,9 @@
 `FakeTransport` stands in for the one place the client opens a socket. It
 answers each path with what the test scripted (the contract's examples
 unless told otherwise), raises what the test tells it to, and keeps every
-request. `FakeWatch` is a watcher that reads what the test says. The token
+request. Each request hands the client a `FakeConnection`, which a test can
+see shut down by `InFlight.close_all`, and which then fails the request as
+a real socket would. `FakeWatch` is a watcher that reads what the test says. The token
 is a stand-in written in a temporary directory at mode `0600`.
 """
 
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from autobot.config import Config, ServerConfig, parse_config
-from autobot.server.client import ServerClient
+from autobot.server.client import Opened, ServerClient
 from autobot.server.contract import Health, contract_dir
 from autobot.server.watch import DOWN, JOBS, UP, ServerWatch
 from autobot.tui.runner import FunctionTask
@@ -96,19 +98,39 @@ class Sent:
     timeout: float
 
 
+class FakeConnection:
+    """A request's connection: `shut` once `InFlight.close_all` has shut it down."""
+
+    def __init__(self) -> None:
+        self.shut = False
+
+    def shutdown(self) -> None:
+        self.shut = True
+
+
 class FakeLines:
-    """A streamed answer's lines; `error` is raised after `error_after` of them."""
+    """A streamed answer's lines; `error` is raised after `error_after` of them.
+
+    Once `connection` is shut, the next line fails as a real socket's would.
+    """
 
     def __init__(
-        self, lines: list[str], error: Exception | None = None, error_after: int = 0
+        self,
+        lines: list[str],
+        error: Exception | None = None,
+        error_after: int = 0,
+        connection: FakeConnection | None = None,
     ) -> None:
         self.lines = lines
         self.error = error
         self.error_after = error_after
+        self.connection = connection
         self.closed = False
 
     def __iter__(self) -> Iterator[str]:
         for number, line in enumerate(self.lines):
+            if self.connection is not None and self.connection.shut:
+                raise ConnectionResetError(104, "Connection reset by peer")
             if self.error is not None and number == self.error_after:
                 raise self.error
             yield line
@@ -135,7 +157,8 @@ class FakeTransport:
     `answers` maps a path to its status and JSON body; a path not in it is
     answered with the contract's example for it. `error` is raised by every
     request while it is set. `on_send` runs with each request before it is
-    answered, so a test can move its clock.
+    answered, so a test can move its clock or close what is in flight. A
+    request whose connection was shut by then fails as a real one would.
     """
 
     answers: dict[str, tuple[int, Any]] = field(default_factory=dict)
@@ -145,7 +168,9 @@ class FakeTransport:
     stream_error: Exception | None = None
     stream_error_after: int = 0
     streams: list[FakeLines] = field(default_factory=list)
-    on_send: Callable[[Sent], None] | None = None
+    on_send: Callable[[Sent], object] | None = None
+    # Each request's connection, in order.
+    connections: list[FakeConnection] = field(default_factory=list)
 
     def _record(
         self,
@@ -154,17 +179,23 @@ class FakeTransport:
         headers: Mapping[str, str],
         body: bytes | None,
         timeout: float,
-    ) -> str:
+        opened: Opened,
+    ) -> tuple[str, FakeConnection]:
         path = "/" + url.split("/", 3)[3]
         sent = Sent(
             method, path, dict(headers), json.loads(body) if body else None, timeout
         )
         self.sent.append(sent)
+        connection = FakeConnection()
+        self.connections.append(connection)
+        opened(connection)
         if self.on_send is not None:
             self.on_send(sent)
         if self.error is not None:
             raise self.error
-        return path
+        if connection.shut:
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return path, connection
 
     def send(
         self,
@@ -173,8 +204,10 @@ class FakeTransport:
         headers: Mapping[str, str],
         body: bytes | None,
         timeout: float,
+        *,
+        opened: Opened,
     ) -> tuple[int, bytes]:
-        path = self._record(method, url, headers, body, timeout)
+        path, _connection = self._record(method, url, headers, body, timeout, opened)
         if path in self.answers:
             status, data = self.answers[path]
         else:
@@ -189,8 +222,10 @@ class FakeTransport:
         headers: Mapping[str, str],
         body: bytes | None,
         timeout: float,
+        *,
+        opened: Opened,
     ) -> tuple[int, FakeLines]:
-        path = self._record(method, url, headers, body, timeout)
+        path, connection = self._record(method, url, headers, body, timeout, opened)
         if path in self.answers:
             status, data = self.answers[path]
             lines = FakeLines(json.dumps(data).splitlines())
@@ -205,6 +240,7 @@ class FakeTransport:
                 text.splitlines(keepends=True),
                 self.stream_error,
                 self.stream_error_after,
+                connection,
             )
         self.streams.append(lines)
         return status, lines

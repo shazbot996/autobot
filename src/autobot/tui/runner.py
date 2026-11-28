@@ -40,6 +40,10 @@ TRAIN_TARGET = "train-wakeword"
 # Service screen's Status.
 LISTENER_STATUS_SAMPLE = 0.1
 LISTENER_STATUS_TIMEOUT = 10.0
+# `control session` waits five seconds for the listener itself. The timeout
+# is the face's own, which is also how the test fakes tell these commands
+# from the ones a screen runs because the owner asked.
+LISTENER_SESSION_TIMEOUT = 14.0
 # Where `control snapshot` has the listener write the audio asked for,
 # relative to the repository root: the line the command prints on success.
 SNAPSHOT_FILE = Path("run/snapshot.wav")
@@ -317,6 +321,18 @@ def listener_snapshot_argv(stretch: int | None) -> list[str]:
 def listener_hold_argv(seconds: float) -> list[str]:
     """`control hold`: the listener drops what it hears for `seconds`."""
     return listener_control_argv("hold", "--seconds", f"{seconds:.2f}")
+
+
+def listener_session_keep_argv(stt_ready: bool) -> list[str]:
+    """`control session keep`: renew the listener's session, saying whether `stt` is ready."""
+    return listener_control_argv(
+        "session", "keep", "--stt", "ready" if stt_ready else "off"
+    )
+
+
+def listener_session_close_argv() -> list[str]:
+    """`control session close`: the listener closes its session."""
+    return listener_control_argv("session", "close")
 
 
 def listener_status_argv() -> list[str]:

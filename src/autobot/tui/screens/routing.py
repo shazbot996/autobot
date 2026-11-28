@@ -21,7 +21,6 @@ from autobot.routing import AGENT_NOTES, commands_text, match_route, normalise
 from autobot.tui.app import MenuView
 from autobot.tui.config_edit import Change
 from autobot.tui.menu import MenuItem
-from autobot.tui.router import LISTEN_SECONDS
 from autobot.tui.ui import Canvas, Rect, fit
 
 TABLE = "routes"
@@ -133,7 +132,11 @@ class RoutingScreen(MenuView):
         return [
             ("Wake phrase", f"{phrases}: wakes autobot, then it listens", "value"),
             ("Commands", commands_text(config.routes) or "(none)", "value"),
-            ("Listens for", f"{LISTEN_SECONDS:g} s after the wake", "value"),
+            (
+                "Listens for",
+                f"{config.session.idle_seconds:g} s after the wake",
+                "value",
+            ),
             (
                 "Words from",
                 "the listener's text_match transcripts"

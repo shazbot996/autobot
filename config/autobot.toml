@@ -23,8 +23,19 @@ nuc_hostname = "branch"
 # "HDA Intel PCH: ALC256 Analog (hw:0,0)") do not work here: they reject
 # 16 kHz ("Invalid sample rate"; the AIRHUG captures at 48 kHz only) and
 # PipeWire holds them open. PipeWire resamples to 16 kHz for us.
-input_device = "pipewire"
-output_device = "pipewire"
+#
+# autobot reads the microphone through an echo canceller, so that it does
+# not hear itself (edge control plane spec EC-3). `input_device` is the
+# echo-cancelled source and `output_device` the canceller's sink: two
+# PipeWire nodes, each with an ALSA device of the same name, which
+# `make echo-cancel-install` sets up from deploy/pipewire/ and deploy/alsa/.
+# The listener refuses to start while either node is missing, and never
+# falls back to the raw microphone. `make echo-check` measures the canceller.
+input_device = "autobot_ec_source"
+output_device = "autobot_ec_sink"
+# The microphone before cancellation: the AIRHUG 21's own PipeWire node.
+# Only `make echo-check` reads it, to measure the canceller against.
+raw_input_device = "autobot_raw_source"
 sample_rate = 16000
 frame_ms = 80
 
@@ -107,6 +118,57 @@ agent = "echo"
 yes = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "affirmative", "go ahead", "you bet", "you betcha", "do it", "absolutely", "please do"]
 no = ["no", "nope", "nah", "no way", "negative", "stop", "don't", "never mind"]
 actions = ["cancel"]
+
+# The shared timings of a session, in seconds, each above 0 and at most 60.
+# Every confirmation (a reflex's, a route's, an agent's) waits the same
+# `confirm_seconds` for its answer, counted from when its question has been
+# spoken; a change here changes them all at once. `idle_seconds` is how long
+# the session listens for a command before it ends, tuned apart from the
+# confirmation window.
+[session]
+confirm_seconds = 5.0
+idle_seconds = 5.0
+
+# The reflexes: the wake phrase followed by a reflex's `phrase`, said alone
+# with nothing before or after, runs the reflex's `action` at once, whatever
+# else is running. Reflexes are heard on the NUC only, are checked before the
+# action keywords and the routing rules, and work with the server off. The
+# actions are built in: "cancel" (end the session and everything in flight),
+# "progress" (say what the session is doing), "quiet" (stop speaking and drop
+# what was queued; the session goes on listening), "repeat" (say the last
+# spoken summary again) and "server" (say the inference server's state). With
+# `confirm` on, the reflex first asks its `confirm_question`, answered by the
+# [words] yes and no words within [session] confirm_seconds. A phrase stands
+# once only and may not be a [[routes]] command.
+[[reflexes]]
+phrase = "cancel"
+action = "cancel"
+confirm = true
+confirm_question = "Cancel everything?"
+
+[[reflexes]]
+phrase = "check progress"
+action = "progress"
+confirm = true
+confirm_question = "Check progress?"
+
+[[reflexes]]
+phrase = "stop talking"
+action = "quiet"
+confirm = true
+confirm_question = "Stop talking?"
+
+[[reflexes]]
+phrase = "repeat that"
+action = "repeat"
+confirm = true
+confirm_question = "Repeat that?"
+
+[[reflexes]]
+phrase = "server status"
+action = "server"
+confirm = true
+confirm_question = "Check the server?"
 
 # The agents' definitions, one [[agents]] table each. A definition is data:
 # the agent's code is not in it. Every agent has a `name`, a `description`,

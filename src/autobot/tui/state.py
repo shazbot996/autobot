@@ -21,6 +21,7 @@ is kept.
 from __future__ import annotations
 
 import enum
+import re
 from pathlib import Path
 
 from autobot.config import KIND_OPENWAKEWORD, Config
@@ -31,6 +32,10 @@ MODELS_DIR = Path("models/wakeword")
 DEFAULT_MODEL = MODELS_DIR / "autobot.onnx"
 # What every training run writes, for the owner to compare and install.
 CANDIDATE_MODEL = MODELS_DIR / "candidate.onnx"
+# The listener's log, whose last line says why a listener that is down is down.
+LISTENER_LOG = Path("run/listener.log")
+# The start of a line the listener logged itself: its timestamp and its name.
+_LOG_STAMP = re.compile(r"^\S+ listener: ")
 
 
 class State(enum.Enum):
@@ -124,9 +129,30 @@ def listener_state(
     return State.UNTRAINED
 
 
-def explain(state: State, leftover: Path | str | None = None) -> str:
-    """What `state` means, in a sentence; `describe` without the state's name."""
+def down_reason(repo: Path) -> str:
+    """Why the listener is down: the last line of its log, without its timestamp.
+
+    Empty when there is no log or its last line says the listener stopped as
+    asked. A listener that refused to start says why in one line there, as
+    when the echo-cancel source is missing (EC-17).
+    """
+    try:
+        lines = (repo / LISTENER_LOG).read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    last = next((line.strip() for line in reversed(lines) if line.strip()), "")
+    reason = _LOG_STAMP.sub("", last)
+    return "" if reason in ("", "stopped") else reason
+
+
+def explain(state: State, leftover: Path | str | None = None, reason: str = "") -> str:
+    """What `state` means, in a sentence; `describe` without the state's name.
+
+    `reason` is why the listener is down, and is shown with that state only.
+    """
     text = _SENTENCES[state]
+    if reason and state is State.LISTENER_DOWN:
+        text = f"{reason}. {text}"
     if leftover is not None:
         text += f" {leftover} is kept, not counted as installed."
     return text

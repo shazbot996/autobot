@@ -1,7 +1,7 @@
-"""Publish the listener's events as JSON lines: wakes, scores and transcripts.
+"""Publish the listener's events as JSON lines: wakes, scores, transcripts, levels, reflexes, turns.
 
 Every event is one JSON object on one line, UTF-8, ending in a newline. `at`
-is ISO 8601 in UTC with milliseconds. There are three events.
+is ISO 8601 in UTC with milliseconds. There are six events.
 
 **`wake`**: a wake phrase was heard (`WakeEvent`). It goes to the log and to
 the socket. It is the hand-off seam to the routing layer:
@@ -41,6 +41,11 @@ ticker reads it:
   whose transcription it is. Only a detector that transcribes speech
   (`text_match`) yields any; a detector makes one per transcription, so a
   long stretch can yield several.
+- `kind` is `reflex` for the reflex listener's transcript of a stretch
+  (`autobot.listener.reflex`): one per stretch, whatever the wake kind, with
+  `phrase` the first configured wake phrase. Under `text_match` it is the
+  detector's own transcript of the stretch, published again under this kind
+  just after the detector's line, with the same text.
 - `text` is what the detector's speech-to-text wrote, as it wrote it. A
   transcription with no text is not published.
 - `stretch` is the identifier of the stretch the transcribed speech belongs
@@ -56,7 +61,63 @@ detector fires inside it, at that moment, just before the first `wake` (the
 `score` of the detector that fired is then the score it fired at). A
 transcription made in a stretch after it was scored early is published after
 that stretch's `score` and `wake` lines, with the same `stretch`. See
-`autobot.listener.service` for which audio a stretch is.
+`autobot.listener.service` for which audio a stretch is. The reflex
+listener's lines are published when they are ready. Its `transcript` of a
+stretch a detector transcribed whole comes just after that detector's line.
+Any other, and every `reflex`, comes once its own thread has transcribed the
+stretch: after the `wake` lines of the frame that ended its stretch, and,
+under wider margins than its own (`openwakeword`), possibly before the
+stretch's `score` lines.
+
+**`reflex`**: a stretch was a reflex: the wake phrase and a `[[reflexes]]`
+phrase, said alone (`ReflexEvent`; edge control plane spec EC-7). It goes to
+the socket only, never to the log. The face acts on it:
+
+    {"event": "reflex", "stretch": 7, "phrase": "stop talking", "action": "quiet", "latency_ms": 612, "at": "2026-11-26T18:02:11.480+00:00"}
+
+- `stretch` is the identifier of the stretch the reflex was said in: the
+  same as its `score` and `transcript` lines.
+- `phrase` and `action` are the reflex's, as `[[reflexes]]` configures them.
+- `latency_ms` is the time from the stretch's last voiced frame to the
+  publish, in whole milliseconds (EC-16 budgets it at 900).
+- `at` is when the line was published.
+
+**`turn`**: what the owner said in one stretch of a session (`TurnEvent`;
+edge control plane spec EC-14). It goes to the socket only, never to the
+log. The face routes it and hands it to the running agent:
+
+    {"event": "turn", "stretch": 9, "text": "Echo that.", "source": "server:large-v3-turbo", "at": "2026-11-26T18:02:13.020+00:00"}
+
+- A session is open from the listener's own wake until the face closes it
+  or stops renewing it (`autobot.listener.session`). A stretch that ends in
+  it is a turn unless it was a reflex, a wake fired in it, or any of it was
+  heard while the speaking gate was closed. The stretch that woke the
+  listener is never a turn.
+- `text` is the transcript. A stretch that transcribes to nothing is not
+  published.
+- `source` says who transcribed it (IS-15): `server:<model>`, the inference
+  server's `/v1/stt`, or `local:tiny.en`, the reflex listener's own
+  transcript of the stretch, when the server's speech-to-text is not ready,
+  is switched off, or failed.
+- `stretch` is the identifier of the stretch: the same as its `transcript`
+  lines of kind `reflex`.
+- `at` is when the line was published. A turn the server transcribes comes
+  after it answers; turns are published in the order of their stretches.
+
+**`level`**: the level of the microphone as the listener captures it
+(`LevelEvent`). It goes to the socket only, never to the log. A meter reads
+it, so that nothing but the listener opens the microphone:
+
+    {"event": "level", "dbfs": -31.4, "peak_dbfs": -24.9, "at": "2026-11-26T18:02:11.480+00:00"}
+
+- `dbfs` is the peak sample of the latest frame, in dB relative to int16 full
+  scale, rounded to one decimal; `null` for a frame of digital silence.
+- `peak_dbfs` is the held peak in the same unit: the highest frame peak,
+  decaying by a tenth per frame (as the Audio screen's meter holds it).
+- One line per frame at most, so at most one every 80 ms. When the listener
+  takes several frames at once it publishes one line, for the latest, with
+  the peak held over all of them. `level` lines belong to no stretch, and are
+  published whatever the stretches do, a hold included.
 
 Socket semantics (`run/listener.sock`):
 
@@ -130,11 +191,84 @@ class TranscriptEvent:
     at: datetime
 
 
-type Event = WakeEvent | ScoreEvent | TranscriptEvent
+@dataclass(frozen=True)
+class TurnEvent:
+    """What the owner said in one stretch of a session, and who transcribed it."""
+
+    # The identifier of the stretch the turn was said in.
+    stretch: int
+    # What was said; never empty.
+    text: str
+    # Where the transcript came from: `server:<model>` or `local:tiny.en`.
+    source: str
+    # When the turn was published: timezone-aware, UTC.
+    at: datetime
+
+
+@dataclass(frozen=True)
+class LevelEvent:
+    """The level of the microphone at the latest frame the listener took."""
+
+    # The frame's peak in dBFS, rounded to one decimal; None for silence.
+    dbfs: float | None
+    # The held peak in dBFS, rounded to one decimal; None for silence.
+    peak_dbfs: float | None
+    # When the level was published: timezone-aware, UTC.
+    at: datetime
+
+
+@dataclass(frozen=True)
+class ReflexEvent:
+    """A stretch was a reflex: the wake phrase and a reflex's phrase, alone."""
+
+    # The identifier of the stretch the reflex was said in.
+    stretch: int
+    # The reflex's phrase and action, as `[[reflexes]]` configures them.
+    phrase: str
+    action: str
+    # From the stretch's last voiced frame to the publish, in milliseconds.
+    latency_ms: int
+    # When the reflex was published: timezone-aware, UTC.
+    at: datetime
+
+
+type Event = (
+    WakeEvent | ScoreEvent | TranscriptEvent | LevelEvent | ReflexEvent | TurnEvent
+)
 
 
 def to_json_line(event: Event) -> str:
     """The event as its one JSON line, without the newline."""
+    if isinstance(event, TurnEvent):
+        return json.dumps(
+            {
+                "event": "turn",
+                "stretch": event.stretch,
+                "text": event.text,
+                "source": event.source,
+                "at": event.at.isoformat(timespec="milliseconds"),
+            }
+        )
+    if isinstance(event, ReflexEvent):
+        return json.dumps(
+            {
+                "event": "reflex",
+                "stretch": event.stretch,
+                "phrase": event.phrase,
+                "action": event.action,
+                "latency_ms": event.latency_ms,
+                "at": event.at.isoformat(timespec="milliseconds"),
+            }
+        )
+    if isinstance(event, LevelEvent):
+        return json.dumps(
+            {
+                "event": "level",
+                "dbfs": event.dbfs,
+                "peak_dbfs": event.peak_dbfs,
+                "at": event.at.isoformat(timespec="milliseconds"),
+            }
+        )
     if isinstance(event, TranscriptEvent):
         return json.dumps(
             {
@@ -246,8 +380,8 @@ class EventPublisher:
     def publish(self, event: Event) -> str:
         """Write the event's line to every reader; return the line.
 
-        A wake event goes to the log as well. A score or transcript event
-        does not.
+        A wake event goes to the log as well. A score, transcript, level,
+        reflex or turn event does not.
         """
         line = to_json_line(event)
         if isinstance(event, WakeEvent):

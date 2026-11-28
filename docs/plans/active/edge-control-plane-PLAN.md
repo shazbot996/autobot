@@ -4,6 +4,26 @@ type: plan
 title: Edge control plane
 authority: prescriptive
 status: active
+steps:
+  total: 15
+  completed: [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15]
+  current: 9
+  status:
+    1: { state: "completed", run: "schiele/0174", at: "2026-11-28T15:24:27.472Z" }
+    2: { state: "completed", run: "schiele/0176", at: "2026-11-28T15:32:27.751Z" }
+    3: { state: "completed", written: "schiele/edge-control-plane-step-3-and-leftovers", at: "2026-11-28T18:33:53Z" }
+    4: { state: "completed", run: "schiele/0180", at: "2026-11-28T15:47:31.034Z" }
+    5: { state: "completed", run: "schiele/0182", at: "2026-11-28T16:03:34.599Z" }
+    6: { state: "completed", run: "schiele/0184", at: "2026-11-28T16:14:36.385Z" }
+    7: { state: "completed", run: "schiele/0186", at: "2026-11-28T16:27:54.542Z" }
+    8: { state: "completed", run: "schiele/0188", at: "2026-11-28T16:55:32.618Z" }
+    9: { state: "failed", written: "schiele/edge-control-plane-step-3-and-leftovers", at: "2026-11-28T18:33:53Z" }
+    10: { state: "completed", run: "schiele/0192", at: "2026-11-28T17:10:17.934Z" }
+    11: { state: "completed", run: "schiele/0194", at: "2026-11-28T17:27:28.646Z" }
+    12: { state: "completed", run: "schiele/0196", at: "2026-11-28T17:42:48.890Z" }
+    13: { state: "completed", run: "schiele/0198", at: "2026-11-28T17:53:58.038Z" }
+    14: { state: "completed", run: "schiele/0200", at: "2026-11-28T18:00:42.539Z" }
+    15: { state: "completed", run: "schiele/0202", at: "2026-11-28T18:08:51.340Z" }
 describes:
   - config/autobot.toml
   - src/autobot/config.py
@@ -67,6 +87,9 @@ provenance:
   - run: schiele/0171
     at: 2026-11-28T15:21:27.801Z
     mode: revise
+  - written: schiele/edge-control-plane-step-3-and-leftovers
+    at: 2026-11-28T18:33:53Z
+    mode: apply
 ---
 
 # Edge Control Plane — Implementation Plan

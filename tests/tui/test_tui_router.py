@@ -11,7 +11,7 @@ from tui_fakes import CONFIG_TEXT, FakeAudio, FakeRunner, FakeVoice
 from agents.agent_fakes import FakeEmbedder
 from autobot.agents.base import Launch
 from autobot.agents.registry import AGENTS
-from autobot.config import parse_config
+from autobot.config import SessionConfig, parse_config
 from autobot.server.watch import DEGRADED as SERVER_DEGRADED
 from autobot.server.watch import DOWN as SERVER_DOWN
 from autobot.tui.echo import Echo
@@ -20,24 +20,32 @@ from autobot.tui.face_reactions import ReactionSet, reaction_set
 from autobot.tui.router import (
     CANCELLED,
     DID_NOT_CATCH,
-    LISTEN_SECONDS,
+    KEEP_FAILED,
+    KEEP_SECONDS,
     LISTENING,
     NO_ANSWER,
     NO_MATCH,
     NO_RULES,
-    NO_WORDS,
     NOT_CONFIRMED,
     NOTHING_HEARD,
     ROUTED,
     WAITING,
     Router,
 )
-from autobot.tui.runner import FunctionTask
+from autobot.tui.runner import (
+    CommandResult,
+    FunctionTask,
+    listener_session_close_argv,
+    listener_session_keep_argv,
+)
 from autobot.tui.tree_game import Position
 from server.server_fakes import FakeTransport, FakeWatch, client_on
 
 AT = "2026-11-27T07:00:00.000+00:00"
 FRAME = 0.1
+# The session's timings when the file has no `[session]` table (EC-9).
+IDLE_SECONDS = SessionConfig().idle_seconds
+CONFIRM_SECONDS = SessionConfig().confirm_seconds
 # The one rule most tests route by: "echo" runs the echo.
 ECHO_ONLY = """
 [[routes]]
@@ -108,6 +116,17 @@ def transcript(text: str, stretch: int) -> dict[str, Any]:
         "kind": "text_match",
         "text": text,
         "stretch": stretch,
+        "at": AT,
+    }
+
+
+def turn(text: str, stretch: int, source: str = "local:tiny.en") -> dict[str, Any]:
+    """What the listener publishes for a stretch said in its session."""
+    return {
+        "event": "turn",
+        "stretch": stretch,
+        "text": text,
+        "source": source,
         "at": AT,
     }
 
@@ -212,7 +231,7 @@ def test_the_agent_is_launched_with_its_definition_and_the_transcript(
 ) -> None:
     rig = Rig(tmp_path)
     rig.model.feed(woke("hey autobot", 1))
-    rig.model.feed([transcript("please echo that", 2), score(2)])
+    rig.model.feed([turn("please echo that", 2)])
     rig.model.tick()
     assert rig.echo.launches == [
         Launch(rig.model.context.config.agent("echo"), "", "please echo that")
@@ -229,14 +248,14 @@ def test_a_wake_alone_listens_for_a_command_and_starts_no_agent(
     assert rig.model.running
     assert rig.agents == []
     assert rig.summary == [LISTENING.format(commands='"echo"')]
-    assert rig.detail == [WAITING.format(seconds=LISTEN_SECONDS)]
+    assert rig.detail == [WAITING.format(seconds=IDLE_SECONDS)]
 
 
 def test_a_command_among_other_words_starts_its_agent(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     rig.model.feed(woke("hey autobot", 1))
     rig.frames(1.0)
-    rig.model.feed([transcript("Could you echo my voice?", 2), score(2)])
+    rig.model.feed([turn("Could you echo my voice?", 2)])
     rig.model.tick()
     assert len(rig.agents) == 1 and rig.agents[0].started
     assert rig.router.match is not None
@@ -278,12 +297,12 @@ def test_what_was_said_before_the_wake_does_not_count(tmp_path: Path) -> None:
 def test_words_no_rule_matches_are_a_detail_line(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     rig.model.feed(woke("hey autobot", 1))
-    rig.model.feed([transcript("what time is it", 2), score(2)])
+    rig.model.feed([turn("what time is it", 2)])
     rig.model.tick()
     assert rig.detail[-1] == NO_MATCH.format(text="what time is it")
     assert rig.model.running and rig.agents == []
     # It keeps listening: a later command still routes.
-    rig.model.feed([transcript("echo", 3), score(3)])
+    rig.model.feed([turn("echo", 3)])
     rig.model.tick()
     assert len(rig.agents) == 1
 
@@ -292,7 +311,7 @@ def test_the_first_rule_that_matches_wins(tmp_path: Path) -> None:
     rig = Rig(tmp_path, config_text=CONFIG_TEXT + ROUTES)
     rig.model.feed(woke("hey autobot", 1))
     assert rig.summary == [LISTENING.format(commands='"make a list" or "echo"')]
-    rig.model.feed([transcript("echo it and make a list", 2), score(2)])
+    rig.model.feed([turn("echo it and make a list", 2)])
     rig.model.tick()
     assert rig.router.match is not None
     assert rig.router.match.number == 1
@@ -301,14 +320,14 @@ def test_the_first_rule_that_matches_wins(tmp_path: Path) -> None:
 def test_no_command_in_time_ends_the_session(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     rig.model.feed(woke("hey autobot", 1))
-    rig.frames(LISTEN_SECONDS - 1.0)
+    rig.frames(IDLE_SECONDS - 1.0)
     assert rig.model.running
     rig.frames(1.5)
     assert not rig.model.running
     assert rig.summary[-1] == NOTHING_HEARD
     assert rig.model.eyes.name == "done"
     # A command now is too late: it needs a new wake.
-    rig.model.feed([transcript("echo", 2), score(2)])
+    rig.model.feed([turn("echo", 2)])
     rig.frames(0.5)
     assert rig.agents == []
     rig.model.feed(woke("autobot echo", 3))
@@ -329,7 +348,7 @@ def test_nothing_is_heard_while_the_face_holds_the_listener(tmp_path: Path) -> N
     rig = Rig(tmp_path)
     rig.model.feed(woke("hey autobot", 1))
     rig.model.ticker.muted = True
-    rig.model.feed([transcript("echo", 2), score(2)])
+    rig.model.feed([turn("echo", 2)])
     rig.model.tick()
     assert rig.agents == []
     assert list(rig.model.context.heard) == []
@@ -340,20 +359,90 @@ def test_the_agents_own_reactions_play_once_it_runs(tmp_path: Path) -> None:
     rig = Rig(tmp_path, reactions=own)
     rig.model.feed(woke("hey autobot", 1))
     assert rig.model.context.reactions is None
-    rig.model.feed([transcript("echo", 2), score(2)])
+    rig.model.feed([turn("echo", 2)])
     rig.model.tick()
     assert rig.router.reactions is own
     assert rig.model.context.reactions is own
 
 
-def test_without_a_text_match_phrase_no_command_can_be_heard(tmp_path: Path) -> None:
-    text = CONFIG_TEXT.replace('kind = "text_match"', 'kind = "sherpa_kws"')
-    rig = Rig(tmp_path, config_text=text)
-    rig.model.feed([score(1, "sherpa_kws"), wake("sherpa_kws")])
+def test_under_an_openwakeword_phrase_a_command_still_routes(tmp_path: Path) -> None:
+    # The wake word alone wakes; the command is the listener's next turn (WW-4).
+    text = CONFIG_TEXT.replace(
+        'kind = "text_match"\nmodel = ""',
+        'kind = "openwakeword"\nmodel = "models/wakeword/autobot.onnx"',
+    )
+    assert 'kind = "openwakeword"' in text
+    rig = Rig(tmp_path, config_text=text + ECHO_ONLY)
+    rig.model.feed([score(1, "openwakeword"), wake("openwakeword")])
+    assert rig.model.running
+    rig.frames(0.5)
+    rig.model.feed([turn("autobot, echo that", 2, "server:large-v3-turbo")])
+    rig.model.tick()
+    assert rig.echo.launches == [
+        Launch(rig.model.context.config.agent("echo"), "", "autobot, echo that")
+    ]
+
+
+def test_a_detector_transcript_after_the_wake_is_not_a_command(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.model.feed(woke("hey autobot", 1))
+    rig.model.feed([transcript("echo", 2), score(2)])
+    rig.model.tick()
+    assert rig.agents == []
+    assert list(rig.model.context.heard) == []
+
+
+def test_the_router_keeps_the_listeners_session_and_closes_it_at_the_end(
+    tmp_path: Path,
+) -> None:
+    watch = FakeWatch()
+    rig = Rig(tmp_path, seams=Seams(watch=watch))
+    runner = rig.model.context.runner
+    assert isinstance(runner, FakeRunner)
+    rig.model.feed(woke("hey autobot", 1))
+    assert runner.sessions == []
+    # The first frame renews it, saying `stt` is ready.
+    rig.frames(FRAME)
+    assert runner.sessions == [listener_session_keep_argv(True)]
+    # At once when the watcher's word on `stt` changes.
+    watch.set(SERVER_DEGRADED, stt="the model is loading")
+    rig.frames(FRAME)
+    assert runner.sessions[-1] == listener_session_keep_argv(False)
+    assert len(runner.sessions) == 2
+    # The session ends with nothing heard: the listener is told to close it, once.
+    rig.frames(IDLE_SECONDS)
     assert not rig.model.running
-    assert rig.model.summary.lines[-1].text == NO_WORDS
-    assert rig.model.summary.lines[-1].trouble
-    assert rig.model.eyes.name == "trouble"
+    assert runner.sessions[-1] == listener_session_close_argv()
+    assert runner.sessions.count(listener_session_close_argv()) == 1
+    # None of these are among the commands a screen ran.
+    assert runner.calls == []
+
+
+def test_the_router_renews_the_listeners_session_while_its_agent_runs(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    slow = SlowAgent()
+    rig.echo = FakeAgentDef("echo", lambda: slow)
+    runner = rig.model.context.runner
+    assert isinstance(runner, FakeRunner)
+    rig.model.feed(woke("hey autobot, echo", 1))
+    assert slow.started
+    rig.frames(KEEP_SECONDS * 3 + 0.5)
+    # The first frame, then every ten seconds; no server, so `stt` is off.
+    assert runner.sessions == [listener_session_keep_argv(False)] * 4
+    assert rig.model.running
+
+
+def test_a_session_keep_that_fails_is_one_detail_line(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    runner = rig.model.context.runner
+    assert isinstance(runner, FakeRunner)
+    runner.session = CommandResult(1, "the listener is not running\n")
+    rig.model.feed(woke("hey autobot", 1))
+    rig.frames(KEEP_SECONDS * 2 + FRAME * 2)
+    failed = KEEP_FAILED.format(reason="the listener is not running")
+    assert rig.detail.count(failed) == 1
 
 
 def test_a_rule_for_an_agent_not_built_is_trouble(tmp_path: Path) -> None:
@@ -478,7 +567,7 @@ class SessionRig:
 
     def say(self, text: str) -> None:
         self.stretch += 1
-        self.model.feed([transcript(text, self.stretch), score(self.stretch)])
+        self.model.feed([turn(text, self.stretch)])
         self.frames(FRAME)
 
     def frames(self, seconds: float) -> None:
@@ -530,8 +619,8 @@ def test_cancel_during_an_agent_ends_it_and_listens_again(tmp_path: Path) -> Non
     rig.frames(0.5)
     # The cancelled agent gets no more frames.
     assert agent.ticks == ticks
-    # A command still routes, with its ten seconds started again.
-    rig.frames(LISTEN_SECONDS - 1.0)
+    # A command still routes, with its idle wait started again.
+    rig.frames(IDLE_SECONDS - 1.0)
     rig.say("what time is it")
     assert len(rig.agents) == 2
     assert rig.place == ("agents", "time", "running")
@@ -601,7 +690,7 @@ def test_a_no_returns_to_the_agents_level(tmp_path: Path) -> None:
     assert rig.place == ("agents", "time", "running")
 
 
-def test_ten_seconds_without_an_answer_returns_to_the_agents_level(
+def test_the_confirmation_window_without_an_answer_returns_to_the_agents_level(
     tmp_path: Path,
 ) -> None:
     rig = SessionRig(tmp_path, CONFIRM_ENTRY)
@@ -610,13 +699,13 @@ def test_ten_seconds_without_an_answer_returns_to_the_agents_level(
     rig.frames(ASKED)
     rig.say("hmm, let me think")
     assert rig.place == ("agents", "weather", "confirming")
-    rig.frames(LISTEN_SECONDS + 3.0)
+    rig.frames(CONFIRM_SECONDS + 3.0)
     assert rig.agents == []
     assert rig.place == ("agents", "", "wake")
     assert NO_ANSWER.format(agent="weather") in rig.summary
     assert rig.model.running
-    # And ten more seconds with no command end the session.
-    rig.frames(LISTEN_SECONDS + 0.5)
+    # And the idle wait again with no command ends the session.
+    rig.frames(IDLE_SECONDS + 0.5)
     assert not rig.model.running
     assert rig.summary[-1] == NOTHING_HEARD
 
@@ -720,7 +809,7 @@ def cascade_rig(
 
 
 def say(rig: Rig, text: str, stretch: int = 2) -> None:
-    rig.model.feed([transcript(text, stretch), score(stretch)])
+    rig.model.feed([turn(text, stretch)])
     rig.model.tick()
 
 
@@ -874,8 +963,8 @@ def test_the_router_waits_for_a_decision_that_is_still_being_made(
     say(rig, OUTSIDE)
     assert len(tasks) == 1 and rig.defs["weather"].launches == []
     # What is heard meanwhile waits its turn, and the session does not time out.
-    rig.model.feed([transcript("echo", 3), score(3)])
-    rig.frames(LISTEN_SECONDS + 1.0)
+    rig.model.feed([turn("echo", 3)])
+    rig.frames(IDLE_SECONDS + 1.0)
     assert not rig.router.done and len(tasks) == 1
     tasks[0].finish()
     rig.model.tick()

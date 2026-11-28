@@ -285,7 +285,7 @@ class Services:
 
     def seams(self) -> Seams:
         """What the agents reach the world through, for the face (`face.Seams`)."""
-        return Seams(
+        seams = Seams(
             wall_clock=self.wall_clock,
             launch=self.launch,
             connect=self.gcp_connect,
@@ -296,6 +296,10 @@ class Services:
             server=self.server_client,
             embedder=self.embedder,
         )
+        if self.server_client is not None:
+            # The client's own registry, so that the face closes its requests.
+            seams.in_flight = self.server_client.in_flight
+        return seams
 
     def __post_init__(self) -> None:
         if self.launch is None:

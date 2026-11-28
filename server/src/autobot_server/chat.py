@@ -21,6 +21,7 @@ reads as the server having gone away (IS-4).
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Generator, Iterator
 
 from autobot_server.app import (
@@ -81,9 +82,21 @@ class EventStream:
         return next(self._events)
 
     def close(self) -> None:
-        """End the stream and give the job's place back."""
-        self._events.close()
-        _close(self._tokens)
+        """End the stream and give the job's place back, from any thread.
+
+        Called from another thread while the stream waits for the model's
+        next token, as when the NUC hangs up (EC-11), the generators that
+        wait cannot be closed there: the job's place is given back at once
+        all the same, and they are closed once the waiting thread lets the
+        stream go.
+        """
+        try:
+            with contextlib.suppress(ValueError):
+                # "generator already executing": it waits on another thread.
+                self._events.close()
+        finally:
+            with contextlib.suppress(ValueError):
+                _close(self._tokens)
 
 
 def _events(tokens: Iterator[Token], model: str) -> Generator[bytes]:

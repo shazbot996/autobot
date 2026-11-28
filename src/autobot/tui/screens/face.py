@@ -23,6 +23,14 @@ the detail it lays out. The view stays for a little while after the agent
 ends, or until the next wake, so that an answer can be read; then the
 protagonist walks back to the root.
 
+The control plane is on the game screen too (edge control plane spec
+EC-19). The map's foot lists the configured reflexes, each with its action
+and whether it asks first. Under them, and at the foot of an agent's
+running view, is the reflex heard last: which one, its recognition time,
+its open confirmation with the seconds left of its window, and one line
+for each row over its EC-16 budget. A barge-in, a cancel and an aside each
+set a mark over the protagonist's head, beside their line in the summary.
+
 The app's message line and key bar stay below the frame. Up, Down, PgUp,
 PgDn and End scroll an agent's running view, as on the Live monitor; on the
 map they do nothing. Tab or Esc returns to the main menu (AG-8).
@@ -54,7 +62,7 @@ from autobot.agents.tree import (
 )
 from autobot.tui.app import App, View
 from autobot.tui.echo import prepare
-from autobot.tui.face import FaceModel
+from autobot.tui.face import MARK_CANCELLED, FaceModel
 from autobot.tui.face_meters import Bar
 from autobot.tui.face_reactions import draw_eyes
 from autobot.tui.router import Router
@@ -82,6 +90,13 @@ MAP = "Map"
 # How long an agent's running view stays after the agent ends, in seconds,
 # unless a wake comes first: long enough to read an answer.
 LEVEL_LINGER_SECONDS = 20.0
+# How the map's foot lists the reflexes (EC-19).
+REFLEXES = "reflexes:"
+ENTRY_GAP = "   "
+PACK_INDENT = "    "
+# The rows of the map below its centre that the reflex lines leave free: the
+# rest of the protagonist's box and a confirmation's question under it.
+MAP_CENTRE_ROWS = 3
 # The upper band is a third of the body, and never fewer rows than this.
 BAND_MIN_ROWS = 6
 # The summary panel's share of the upper band's width, in fifths.
@@ -106,6 +121,24 @@ def draw_bar(canvas: Canvas, y: int, x: int, meter: Bar) -> None:
             canvas.put(y, x + start, glyphs.full * filled, attr)
     if meter.hold:
         canvas.put(y, x + meter.hold - 1, glyphs.hold, theme.value)
+
+
+def pack(entries: Sequence[str], width: int) -> list[str]:
+    """The reflexes' entries after `reflexes:`, as many whole entries a row as fit.
+
+    A row that follows is indented; an entry wider than a row is cut.
+    """
+    rows: list[str] = []
+    line = REFLEXES
+    for entry in entries:
+        joined = f"{line}{ENTRY_GAP}{entry}"
+        if len(joined) <= width:
+            line = joined
+        else:
+            rows.append(line)
+            line = f"{PACK_INDENT}{entry}"
+    rows.append(line)
+    return [fit(row, width) for row in rows]
 
 
 class FaceScreen(View):
@@ -172,8 +205,9 @@ class FaceScreen(View):
             self._level = position
             self._level_until = None
         elif self._level is not None:
-            if position.phase != PHASE_LISTENING:
-                # A wake, or `cancel`: back on the map at once.
+            if position.phase != PHASE_LISTENING or self.model.mark == MARK_CANCELLED:
+                # A wake, or `cancel`, the keyword or the reflex (EC-10): back
+                # on the map at once.
                 self._level = None
             elif self._level_until is None:
                 self._level_until = now + LEVEL_LINGER_SECONDS
@@ -339,6 +373,45 @@ class FaceScreen(View):
         detail.cols = max(1, inside.width)
         if inside.height > 0 and inside.width > 0:
             self.draw_map(canvas, inside, now)
+            # The reflexes and the reflex heard stand at the panel's foot, under
+            # the box he stands on and the question written under it (EC-19).
+            self.draw_reflexes(
+                canvas,
+                inside,
+                inside.height - inside.height // 2 - MAP_CENTRE_ROWS,
+                entries=True,
+            )
+
+    def draw_reflexes(
+        self, canvas: Canvas, inside: Rect, most: int, *, entries: bool
+    ) -> int:
+        """The reflex lines on the last `most` rows of `inside`; how many it took (EC-19).
+
+        On the map they are the configured reflexes, then the reflex heard
+        last: which one, its recognition time, its open confirmation with
+        the seconds left of its window, and each row over its EC-16 budget.
+        An agent's running view has only the reflex heard. Where the rows
+        are too few, the reflex heard is kept and the list is cut. Each row
+        is cleared across the panel first, so the map does not show through.
+        """
+        theme = canvas.theme
+        most = max(0, most)
+        status: list[tuple[str, int]] = []
+        for line in self.model.reflex_status():
+            attr = theme.warning if line.trouble else theme.accent
+            status += [(text, attr) for text in wrap([line.text], inside.width)]
+        status = status[len(status) - min(len(status), most) :]
+        listed: list[tuple[str, int]] = []
+        if entries:
+            packed = pack(self.model.reflex_entries(), inside.width)
+            listed = [(text, theme.dim) for text in packed]
+        rows = listed[: most - len(status)] + status
+        top = inside.height - len(rows)
+        for row, (text, attr) in enumerate(rows):
+            canvas.put_in(
+                inside, top + row, 0, fit(text, inside.width).ljust(inside.width), attr
+            )
+        return len(rows)
 
     def draw_level(self, canvas: Canvas, rect: Rect, agent: str) -> None:
         """An agent's running view: its lines; a view scrolled back says so in its edge."""
@@ -347,6 +420,19 @@ class FaceScreen(View):
         inside = canvas.panel(rect, title, title_attr=theme.heading)
         detail = self.model.detail
         detail.cols = max(1, inside.width)
+        # A barge-in or an aside while the agent runs: its mark in the edge,
+        # beside the title, as it stands over the protagonist on the map (EC-19).
+        mark = self.model.mark
+        if mark:
+            text = f" [{mark}] "
+            at = len(title) + 5
+            if at + len(text) <= rect.width - 2:
+                canvas.put_in(rect, 0, at, text, theme.warning)
+        if inside.height > 0 and inside.width > 0:
+            below = self.draw_reflexes(
+                canvas, inside, inside.height // 2, entries=False
+            )
+            inside = Rect(inside.y, inside.x, inside.height - below, inside.width)
         lines = detail.shown(inside.height)
         if not lines:
             canvas.put_in(inside, 0, 0, fit(DETAIL_EMPTY, inside.width), theme.dim)
@@ -414,6 +500,14 @@ class FaceScreen(View):
                     line,
                     theme.value,
                 )
+        # A barge-in, a cancel or an aside: its mark over his head (EC-19).
+        mark = self.model.mark
+        row = centre_row - 2 - PROTAGONIST_ROWS
+        if mark and 0 <= row < inside.height:
+            text = fit(f"[{mark}]", inside.width)
+            canvas.put_in(
+                inside, row, max(0, centre_col - len(text) // 2), text, theme.warning
+            )
 
     def target(self, position: Position) -> Node | None:
         """The node the protagonist is at or heading for; None between the levels."""

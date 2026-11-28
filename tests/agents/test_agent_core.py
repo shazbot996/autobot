@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -40,14 +40,16 @@ from autobot.agents.core import (
     system_prompt,
     trim,
 )
-from autobot.agents.gemini import ChatAnswer, ModelError
+from autobot.agents.gemini import ChatAnswer, ModelError, Token
+from autobot.agents.local_model import Cancelled, ServerModel
+from autobot.agents.models import first_answer
 from autobot.agents.registry import AGENTS
 from autobot.config import AGENT_CORE, CORE_PROMPT, QUESTION_PROMPT
-from autobot.server.contract import Message, ToolCall
+from autobot.server.contract import ChatRequest, Message, ToolCall
 from autobot.server.watch import DOWN
 from autobot.tui.face import Seams
 from autobot.tui.runner import FunctionTask
-from server.server_fakes import FakeWatch, example
+from server.server_fakes import FakeTransport, FakeWatch, client_on, example
 
 SAID = "how are you today"
 
@@ -229,6 +231,134 @@ def test_cancel_ends_the_session_at_once(tmp_path: Path) -> None:
     until(rig, agent, "listening")
     agent.cancel()
     assert agent.done
+
+
+def worker_tasks(rig: AgentRig) -> list[FunctionTask]:
+    """Run the agent's workers on real threads, and keep each task to wait on."""
+    tasks: list[FunctionTask] = []
+
+    def spawn(function: Callable[[], object]) -> FunctionTask:
+        task = FunctionTask(function)
+        tasks.append(task)
+        return task
+
+    rig.face.spawn = spawn
+    return tasks
+
+
+def wait_done(task: FunctionTask) -> None:
+    deadline = time.monotonic() + 10.0
+    while task.poll() is None:
+        assert time.monotonic() < deadline, "the worker did not end"
+        time.sleep(0.002)
+
+
+def test_a_cancel_mid_stream_adds_nothing_and_says_nothing(tmp_path: Path) -> None:
+    release = threading.Event()
+    reached = threading.Event()
+    seen: list[int] = []
+
+    def gate(number: int) -> None:
+        seen.append(number)
+        # Two tokens in, before any sentence is whole: hold the stream there.
+        if number == 1:
+            reached.set()
+            assert release.wait(timeout=10.0)
+
+    local = FakeModel(replies=[reply("It is three. Anything else?")], on_token=gate)
+    gemini = FakeModel(replies=[ChatAnswer('{"summary": "Gemini here."}')])
+    rig = rig_with(tmp_path, local=local, gemini=gemini)
+    tasks = worker_tasks(rig)
+    agent = start(rig)
+    assert reached.wait(timeout=10.0)
+    rig.frames(FRAME)
+    agent.cancel()
+    assert agent.done
+    release.set()
+    wait_done(tasks[0])
+    rig.frames(1.0)
+    # The rest of the answer came after the cancel: none of it is kept or said.
+    assert agent.messages == [Message(role="user", content=SAID)]
+    assert rig.voice.said == [] and not rig.face.speech
+    assert "It is three." not in rig.summary
+    # The stream was closed, not read on, and no other model was asked.
+    assert seen == [0, 1]
+    assert len(local.chats) == 1 and gemini.chats == []
+
+
+class HeldModel(FakeModel):
+    """A local model whose request is held until released, then fails as told."""
+
+    def __init__(self, failure: ModelError) -> None:
+        super().__init__()
+        self.failure = failure
+        self.asked = threading.Event()
+        self.release = threading.Event()
+
+    def chat(self, request: ChatRequest) -> ChatAnswer | Iterator[Token]:
+        self.chats.append(request)
+        self.asked.set()
+        assert self.release.wait(timeout=10.0)
+        raise self.failure
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [Cancelled("cancelled"), ModelError("the server is away: timed out")],
+)
+def test_a_request_that_fails_after_a_cancel_is_not_asked_of_another_model(
+    tmp_path: Path, failure: ModelError
+) -> None:
+    local = HeldModel(failure)
+    gemini = FakeModel(replies=[ChatAnswer('{"summary": "Gemini here."}')])
+    rig = rig_with(tmp_path, local=local, gemini=gemini)
+    tasks = worker_tasks(rig)
+    agent = start(rig)
+    assert local.asked.wait(timeout=10.0)
+    agent.cancel()
+    local.release.set()
+    wait_done(tasks[0])
+    rig.frames(1.0)
+    assert gemini.chats == [] and gemini.calls == []
+    assert agent.messages == [Message(role="user", content=SAID)]
+    assert rig.voice.said == [] and rig.troubles == []
+
+
+def test_a_request_closed_by_close_all_is_cancelled_and_ends_the_chain(
+    tmp_path: Path,
+) -> None:
+    transport = FakeTransport()
+    client = client_on(tmp_path, transport)
+    transport.on_send = lambda sent: client.in_flight.close_all()
+    model = ServerModel(client)
+    with pytest.raises(Cancelled, match="cancelled"):
+        list(model.chat(chat_request()))  # type: ignore[arg-type]
+    with pytest.raises(Cancelled):
+        model.ask("You are autobot.", "hello")
+    # A cancelled request ends the chain: the fallback is not asked.
+    gemini = FakeModel()
+    rig = rig_with(tmp_path, gemini=gemini)
+    rig.face.seams.models = {
+        **rig.face.seams.models,
+        "local": lambda config, repo: model,
+    }
+    answered = first_answer(
+        rig.config.agent(AGENT_CORE),
+        rig.face.seams,
+        rig.config,
+        rig.repo,
+        lambda chosen: chosen.ask("prompt", "query"),
+    )
+    assert answered.text == "" and answered.troubles[-1] == "cancelled"
+    assert gemini.calls == []
+
+
+def chat_request() -> ChatRequest:
+    return ChatRequest(
+        system="You are autobot.",
+        messages=(Message(role="user", content="hello"),),
+        stream=True,
+    )
 
 
 def test_old_turns_are_dropped_until_the_conversation_fits_the_context() -> None:
@@ -533,6 +663,35 @@ def test_a_sentence_ends_at_punctuation_followed_by_a_space() -> None:
     assert stream.feed("Really?! Yes. ") == ["Really?!", "Yes."]
     assert stream.feed('He said "go." Then') == ['He said "go."']
     assert stream.finish() == ["Then"]
+
+
+def test_a_sentence_ending_in_a_wake_phrase_waits_for_the_next() -> None:
+    stream = SummaryStream(["autobot"])
+    assert stream.feed('{"summary": "Say autobot. ') == []
+    assert stream.feed("Cancel to stop. Then") == ["Say autobot. Cancel to stop."]
+    assert stream.finish() == ["Then"]
+    # One held back when the stream ends is given out with what is left.
+    stream = SummaryStream(["autobot"])
+    assert stream.feed("Hello, auto bot! ") == []
+    assert stream.finish() == ["Hello, auto bot!"]
+    # Without wake phrases nothing is held back.
+    assert SummaryStream().feed("Say autobot. Cancel to stop. ") == [
+        "Say autobot.",
+        "Cancel to stop.",
+    ]
+
+
+def test_a_wake_phrase_before_a_reflex_phrase_is_shown_but_not_said(
+    tmp_path: Path,
+) -> None:
+    local = FakeModel(replies=[reply("Say autobot. Cancel to stop.")])
+    rig = rig_with(tmp_path, local=local)
+    agent = start(rig)
+    until(rig, agent, "listening")
+    # The pair is cut as one sentence, and the render is asked for it scrubbed.
+    assert rig.voice.said == ["Say. Cancel to stop."]
+    assert "Say autobot. Cancel to stop." in rig.summary
+    assert "Say. Cancel to stop." not in rig.summary
 
 
 def test_an_answer_that_could_not_be_read_as_it_came_is_said_whole_at_the_end() -> None:

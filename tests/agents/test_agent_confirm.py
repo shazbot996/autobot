@@ -1,7 +1,7 @@
 """`autobot.agents.confirm`: a question asked aloud, answered yes, no or not at all."""
 
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -9,21 +9,20 @@ import numpy as np
 
 from autobot.agents.confirm import NEITHER, Answer, Confirmation, answer
 from autobot.audio_check import DeviceKind
-from autobot.config import WordsConfig, parse_config
+from autobot.config import REFLEX_CANCEL, Config, WordsConfig, parse_config
 from autobot.tui.audio import BlockHandler, Clip, InputStream
-from autobot.tui.face import FaceContext, FaceModel
+from autobot.tui.face import Experience, FaceContext, FaceModel
 from autobot.tui.face_reactions import ReactionSet
-from autobot.tui.router import LISTEN_SECONDS
+from autobot.tui.router import Router
 from autobot.tui.runner import CommandResult, FunctionTask, Task, listener_hold_argv
+from autobot.tui.tree_game import PHASE_CONFIRMING
 
 AT = "2026-11-27T07:00:00.000+00:00"
 FRAME = 0.1
 QUESTION = "This may cost a few dollars. Are you sure you want to run this?"
 # The clip the fake voice says the question in.
 SPOKEN = Clip(np.zeros(16000, dtype=np.int16), 16000)
-CONFIG = parse_config(
-    tomllib.loads(
-        """
+CONFIG_TEXT = """
 [host]
 nuc_hostname = "nuc"
 
@@ -36,9 +35,26 @@ phrase = "autobot"
 kind = "text_match"
 target = "ack"
 """
-    )
-)
+CONFIG = parse_config(tomllib.loads(CONFIG_TEXT))
 WORDS = CONFIG.words
+# Confirmations that wait three seconds.
+THREE_SECONDS = """
+[session]
+confirm_seconds = 3
+"""
+# A weather agent that asks a confirmation on the way in, so that the router
+# asks one too.
+WEATHER_ASKS = """
+[[routes]]
+command = "weather"
+agent = "weather"
+
+[[agents]]
+name = "weather"
+confirm_entry = true
+"""
+SHORT = parse_config(tomllib.loads(CONFIG_TEXT + THREE_SECONDS + WEATHER_ASKS))
+FIVE = parse_config(tomllib.loads(CONFIG_TEXT + WEATHER_ASKS))
 
 
 class FakeClock:
@@ -95,10 +111,10 @@ class FakeRunner:
 
 
 class Asks:
-    """An experience that only asks `QUESTION` and ends with its outcome."""
+    """An experience that only asks `question` and ends with its outcome."""
 
-    def __init__(self, words: WordsConfig) -> None:
-        self.confirmation = Confirmation(QUESTION, words)
+    def __init__(self, words: WordsConfig, question: str = QUESTION) -> None:
+        self.confirmation = Confirmation(question, words)
 
     @property
     def reactions(self) -> ReactionSet | None:
@@ -115,15 +131,51 @@ class Asks:
         self.confirmation.tick(face)
 
 
-class Rig:
-    """`FaceModel` running one confirmation on fakes and a fake clock."""
+class AgentAsks:
+    """An agent's experience that asks `QUESTION` through the face, as an agent does."""
 
-    def __init__(self, tmp_path: Path, *, error: Exception | None = None) -> None:
+    def __init__(self) -> None:
+        self._confirmation: Confirmation | None = None
+
+    @property
+    def confirmation(self) -> Confirmation:
+        assert self._confirmation is not None
+        return self._confirmation
+
+    @property
+    def reactions(self) -> ReactionSet | None:
+        return None
+
+    @property
+    def done(self) -> bool:
+        return self._confirmation is not None and self._confirmation.done
+
+    def start(self, face: FaceContext) -> None:
+        self._confirmation = face.confirm(QUESTION)
+
+    def tick(self, face: FaceContext) -> None:
+        self.confirmation.tick(face)
+
+
+class Rig:
+    """`FaceModel` running one confirmation on fakes and a fake clock.
+
+    `experience` makes what the face runs on a wake; by default an `Asks`.
+    """
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        error: Exception | None = None,
+        config: Config = CONFIG,
+        experience: Callable[[], Experience] | None = None,
+    ) -> None:
         self.clock = FakeClock()
         self.audio = FakeAudio()
         self.runner = FakeRunner()
         self.renders: list[str] = []
-        self.asks: list[Asks] = []
+        self.asks: list[Experience] = []
         self.stretch = 0
 
         def render(text: str, voice: str, models_root: Path) -> Clip:
@@ -132,13 +184,13 @@ class Rig:
                 raise error
             return SPOKEN
 
-        def make() -> Asks:
-            made = Asks(WORDS)
+        def make() -> Experience:
+            made = Asks(WORDS) if experience is None else experience()
             self.asks.append(made)
             return made
 
         self.model = FaceModel(
-            CONFIG,
+            config,
             experience=make,
             audio=self.audio,
             runner=self.runner,
@@ -152,7 +204,9 @@ class Rig:
 
     @property
     def confirmation(self) -> Confirmation:
-        return self.asks[-1].confirmation
+        made = self.asks[-1]
+        assert isinstance(made, Asks | AgentAsks)
+        return made.confirmation
 
     def wake(self) -> None:
         self.model.feed(
@@ -173,11 +227,10 @@ class Rig:
         self.model.feed(
             [
                 {
-                    "event": "transcript",
-                    "phrase": "autobot",
-                    "kind": "text_match",
-                    "text": text,
+                    "event": "turn",
                     "stretch": self.stretch,
+                    "text": text,
+                    "source": "local:tiny.en",
                     "at": AT,
                 }
             ]
@@ -265,15 +318,69 @@ def test_a_word_that_is_neither_counts_for_nothing(tmp_path: Path) -> None:
     assert rig.confirmation.outcome == "yes"
 
 
-def test_ten_silent_seconds_time_it_out(tmp_path: Path) -> None:
+def test_five_silent_seconds_time_it_out(tmp_path: Path) -> None:
+    assert CONFIG.session.confirm_seconds == 5.0
     rig = Rig(tmp_path)
     rig.asked()
-    rig.frames(LISTEN_SECONDS - 0.5)
+    rig.frames(5.0 - 0.5)
     assert not rig.confirmation.done
-    # Ten seconds, and one frame for the sums of a tenth that fall just short.
-    rig.frames(0.5 + FRAME)
+    rig.frames(0.5 - FRAME)
+    assert not rig.confirmation.done
+    # Five seconds, and one frame for the sums of a tenth that fall just short.
+    rig.frames(2 * FRAME)
     assert rig.confirmation.outcome == "timed out"
     assert not rig.model.running
+
+
+def silent_seconds(rig: Rig) -> float:
+    """The seconds from the question being spoken to the confirmation timing out."""
+    rig.asked()
+    waited = 0.0
+    while not rig.confirmation.done:
+        assert waited < 60.0, "the confirmation never timed out"
+        rig.frames(FRAME)
+        waited += FRAME
+    assert rig.confirmation.outcome == "timed out"
+    return waited
+
+
+def router_confirming_seconds(tmp_path: Path, config: Config) -> float:
+    """The seconds the router's confirmation on the way in stands with no answer."""
+    rig = Rig(tmp_path, config=config, experience=Router)
+    rig.wake()
+    rig.frames(FRAME)
+    rig.say("weather")
+    rig.frames(FRAME)
+    waited = FRAME
+    assert rig.model.position.phase == PHASE_CONFIRMING
+    while rig.model.position.phase == PHASE_CONFIRMING:
+        assert waited < 60.0, "the router's confirmation never timed out"
+        rig.frames(FRAME)
+        waited += FRAME
+    return waited
+
+
+def test_confirm_seconds_sets_the_routers_an_agents_and_a_reflexs_window(
+    tmp_path: Path,
+) -> None:
+    assert SHORT.session.confirm_seconds == 3.0
+    # An agent's, through `FaceContext.confirm`.
+    agent = silent_seconds(Rig(tmp_path, config=SHORT, experience=AgentAsks))
+    assert abs(agent - 3.0) <= 1.5 * FRAME
+    # A reflex's, asking its own question with the shared words.
+    reflex = next(r for r in SHORT.reflexes if r.action == REFLEX_CANCEL)
+    asks = Rig(
+        tmp_path,
+        config=SHORT,
+        experience=lambda: Asks(SHORT.words, reflex.confirm_question),
+    )
+    assert abs(silent_seconds(asks) - 3.0) <= 1.5 * FRAME
+    # The router's, on the way in to an agent: two seconds shorter than with
+    # the default five, the time taken to speak the question being the same.
+    assert FIVE.session.confirm_seconds == 5.0
+    shorter = router_confirming_seconds(tmp_path, SHORT)
+    longer = router_confirming_seconds(tmp_path, FIVE)
+    assert abs(longer - shorter - 2.0) <= 1.5 * FRAME
 
 
 def test_what_was_heard_before_the_question_was_spoken_does_not_answer(

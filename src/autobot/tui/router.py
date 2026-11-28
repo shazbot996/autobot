@@ -7,8 +7,8 @@ a `Position` each frame, which the game screen follows (AG-3):
 1. **The agents' level.** The summary says which commands autobot knows,
    and the eyes play *listening*. The words said after the wake phrase in
    the transcript that woke the listener count, so "autobot, echo" routes
-   at once; otherwise each transcript the listener publishes is tried in
-   turn (`FaceContext.heard`). A global action keyword is tried before the
+   at once; otherwise each turn the listener publishes is tried in order
+   (`FaceContext.heard`). A global action keyword is tried before the
    rules (AG-14): `cancel` here ends the session, since one level up is the
    root. Then the routing cascade decides (IS-17, `autobot.cascade`): the
    keyword rules at once, in the frame; when none matches, the semantic
@@ -20,8 +20,9 @@ a `Position` each frame, which the game screen follows (AG-3):
 2. **Command.** The decision is named in the detail panel with the tier
    that made it and its mode, and the session stands on the agent's node. When the
    agent's definition asks for a confirmation on the way in (AG-13), its
-   question is asked there: a yes goes on; a no, or ten seconds without an
-   answer, returns to the agents' level, listening again.
+   question is asked there: a yes goes on; a no, or `[session]
+   confirm_seconds` without an answer, returns to the agents' level,
+   listening again.
 3. **Running.** The agent is handed a `Launch` (its definition, the
    decision's mode, the transcript and the parameters a tier filled) and
    makes its experience, which gets every frame
@@ -32,21 +33,42 @@ a `Position` each frame, which the game screen follows (AG-3):
    confirmation of its own (`FaceContext.confirm`), which is always heard.
 4. **Done.** The agent's experience ends: the session returns to the root
    and ends.
-5. **Nothing heard.** When no command came within `LISTEN_SECONDS`, the
-   summary says so and the session ends.
+5. **Nothing heard.** When no command came within `[session] idle_seconds`,
+   the summary says so and the session ends. The wait is measured on the
+   session's clock (`FaceContext.session_clock`), as every confirmation's
+   is (edge control plane spec EC-9).
 
-The router hears only what the listener transcribes, so a command needs a
-`text_match` wake phrase: no other kind publishes words. Without one the
-router says so at once and ends. It makes no sound of its own except a
-confirmation's question, in the face's local voice: the listener's
-acknowledgement ("Yes?") is the reply to the wake. Everything it reads is
-the listener's local transcript (`CN-1`); only that text, never audio, is
-what tier 3 sends to the inference server on the house LAN.
+**The listener's session.** The listener opens a session on its own wake
+and publishes what is said in it as `turn` events, whatever the wake
+phrase's kind (WW-4, edge control plane spec EC-14). The router keeps that
+session open while its own lasts: it sends `control session keep` on its
+first frame, every `KEEP_SECONDS` after, and at once when the watcher's word
+on the server's `stt` job changes, saying whether it is ready. It sends
+`control session close` when its session ends, so that nothing more is sent.
+A keep that fails is one detail line, once.
+
+**Reflexes.** The face handles a reflex before the router hears anything
+(edge control plane spec EC-7, `autobot.tui.reflex_actions`). The `cancel`
+reflex calls `cancel`: the agent's work is dropped and the session ends at
+the root from whatever level it stood at, where the spoken keyword `cancel`
+goes back one level only (AG-14). The `quiet` reflex calls `quiet`: the
+running agent drops what it still has to say, and the session goes on.
+The `progress` reflex reads `progress`, a `Progress` snapshot that changes
+nothing (EC-12): the agent running, its stage (the agent's own `stage`, or
+the router's phase before one runs), how long it has been at it, and what
+it waits on.
+
+It makes no sound of its own except a confirmation's question, in the
+face's local voice: the listener's acknowledgement ("Yes?") is the reply to
+the wake. What it reads is the listener's text: a turn transcribed by the
+inference server on the house LAN or by the NUC's own `tiny.en` (`CN-1`).
+Only that text, never audio, is what tier 3 sends to the server.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from autobot.agents import confirm
 from autobot.agents.base import Agent, Launch
@@ -61,11 +83,11 @@ from autobot.cascade import (
     decide_fast,
     decide_slow,
 )
-from autobot.config import AGENT_CORE, KIND_TEXT_MATCH
+from autobot.config import AGENT_CORE
 from autobot.routing import Match, commands_text
 from autobot.tui.face import Experience, FaceContext
 from autobot.tui.face_reactions import ReactionSet
-from autobot.tui.runner import FunctionTask
+from autobot.tui.runner import FunctionTask, Task
 from autobot.tui.tree_game import (
     PHASE_COMMAND,
     PHASE_CONFIRMING,
@@ -75,17 +97,18 @@ from autobot.tui.tree_game import (
     Position,
 )
 
-# How long the router waits for a command after the wake, in seconds; a
-# confirmation waits as long for its answer.
-LISTEN_SECONDS = 10.0
 LISTENING = "Listening for a command: say {commands}."
 WAITING = "waiting up to {seconds:g} s for a command"
 NO_MATCH = 'heard "{text}": no rule matched'
 ROUTED = "Routing to the {agent} agent."
 NOTHING_HEARD = "No command heard. Say the wake phrase to try again."
 NO_RULES = "no routing rules are configured: add a [[routes]] entry"
-NO_WORDS = "no command can be heard: only a text_match wake phrase transcribes speech"
 CANCELLED = "Cancelled."
+# How often the router renews the listener's session: well inside its
+# 30-second lease (`autobot.listener.session.LEASE_SECONDS`).
+KEEP_SECONDS = 10.0
+# The detail line of a session keep the listener did not take.
+KEEP_FAILED = "the listener's session was not renewed: {reason}"
 # A confirmation on the way in that was not answered yes.
 NOT_CONFIRMED = "Not confirmed: the {agent} agent was not started."
 NO_ANSWER = "No answer: the {agent} agent was not started."
@@ -97,6 +120,34 @@ DID_NOT_CATCH = "I didn't catch that."
 TO_CORE = "no tier matched -> core agent"
 # The detail line of a decision that could not be made.
 NOT_DECIDED = "the cascade failed: {reason}"
+
+# The stages a `Progress` names before an agent runs, and while one runs
+# without a stage of its own.
+STAGE_LISTENING = "listening"
+STAGE_THINKING = "thinking"
+STAGE_CONFIRMING = "confirming"
+STAGE_RUNNING = "running"
+# What a stage waits on, as `check progress` says it (EC-12).
+WAITING_OWNER = "you"
+WAITING_ANSWER = "your answer"
+WAITING_HOME = "the home model"
+WAITING_GEMINI = "Gemini"
+WAITING_TOOL = "a tool"
+
+
+@dataclass(frozen=True)
+class Progress:
+    """Where a session stands, for `check progress` (EC-12): read, never changed."""
+
+    # The agent running; empty before one runs.
+    agent: str
+    # `listening`, `thinking`, `confirming`, `tools`, `handoff`, or the
+    # agent's own stage.
+    stage: str
+    # How long the session has been at that stage, in seconds.
+    seconds: float
+    # What it waits on: `you`, the home model, Gemini, a tool; empty for nothing.
+    waiting_on: str = ""
 
 
 class Router:
@@ -116,6 +167,17 @@ class Router:
         self._deciding: tuple[FunctionTask, str, Notes] | None = None
         # The confirmation on the way in, while it is asked.
         self._confirmation: confirm.Confirmation | None = None
+        # The listener's session: when it was last renewed and with which
+        # word on `stt`, the last keep sent, whether one failed, and whether
+        # the close has been sent.
+        self._kept_at: float | None = None
+        self._kept_stt = False
+        self._keeping: Task | None = None
+        self._keep_failed = False
+        self._closed = False
+        # The agent and the stage last seen, and when the session came to it.
+        self._stage: tuple[str, str] | None = None
+        self._stage_since = 0.0
 
     @property
     def reactions(self) -> ReactionSet | None:
@@ -139,16 +201,53 @@ class Router:
         if not config.routes:
             self._end(face, NO_RULES, trouble=True)
             return
-        if not any(phrase.kind == KIND_TEXT_MATCH for phrase in config.wake_phrases):
-            self._end(face, NO_WORDS, trouble=True)
-            return
         self._agents_level(face)
-        face.detail.append(WAITING.format(seconds=LISTEN_SECONDS))
+        face.detail.append(WAITING.format(seconds=config.session.idle_seconds))
         self._listen(face)
+        self._note_stage(face)
+
+    def cancel(self) -> None:
+        """The `cancel` reflex (EC-10): the agent's work is dropped and the session ends.
+
+        The running agent's own `cancel()` drops what it holds, a decision
+        still being made is not waited for, and the session stands at the
+        root, done, from whatever level it stood at. The face cuts the sound,
+        closes the requests in flight and closes the listener's session
+        itself, so the router sends no close of its own.
+        """
+        agent = self.agent
+        cancel = getattr(agent, "cancel", None)
+        if callable(cancel):
+            cancel()
+        if self._deciding is not None:
+            self._deciding[0].cancel()
+        self.agent = None
+        self.decision = None
+        self._deciding = None
+        self._confirmation = None
+        self.position = Position(LEVEL_ROOT, "", PHASE_DONE)
+        self._done = True
+        self._closed = True
+
+    def quiet(self) -> None:
+        """The `quiet` reflex (EC-8): the running agent drops what it still has to say.
+
+        The session goes on where it stood.
+        """
+        quiet = getattr(self.agent, "quiet", None)
+        if callable(quiet):
+            quiet()
+
+    def progress(self, face: FaceContext) -> Progress:
+        """Where the session stands now; it changes nothing (EC-12)."""
+        agent, stage, waiting_on = self._stage_now(face)
+        since = self._stage_since if self._stage == (agent, stage) else face.clock()
+        return Progress(agent, stage, max(0.0, face.clock() - since), waiting_on)
 
     def tick(self, face: FaceContext) -> None:
         if self._done:
             return
+        self._keep_session(face)
         if self._confirmation is not None:
             self._confirming(face)
         elif self.agent is not None:
@@ -156,18 +255,53 @@ class Router:
         else:
             self._listen(face)
             waiting = self._listening_for_a_command and self._deciding is None
-            if waiting and face.clock() - self._since >= LISTEN_SECONDS:
+            idle = face.config.session.idle_seconds
+            if waiting and face.session_clock() - self._since >= idle:
                 self._end(face, NOTHING_HEARD)
+        self._note_stage(face)
+
+    # --- progress (EC-12) -----------------------------------------------------------
+
+    def _stage_now(self, face: FaceContext) -> tuple[str, str, str]:
+        """The agent, its stage and what it waits on, as they stand."""
+        name = self.decision.agent if self.decision is not None else ""
+        if self._confirmation is not None:
+            return name, STAGE_CONFIRMING, WAITING_ANSWER
+        agent = self.agent
+        if agent is not None:
+            stage = getattr(agent, "stage", None)
+            waiting_on = getattr(agent, "waiting_on", "")
+            return (
+                name,
+                stage if isinstance(stage, str) and stage else STAGE_RUNNING,
+                waiting_on if isinstance(waiting_on, str) else "",
+            )
+        if self._deciding is not None:
+            seams = face.seams
+            server = (
+                seams.server is not None
+                and seams.watch is not None
+                and seams.watch.ready("route")
+            )
+            return "", STAGE_THINKING, WAITING_HOME if server else ""
+        return "", STAGE_LISTENING, WAITING_OWNER
+
+    def _note_stage(self, face: FaceContext) -> None:
+        """Remember when the session came to the stage it stands at."""
+        agent, stage, _waiting_on = self._stage_now(face)
+        if self._stage != (agent, stage):
+            self._stage = (agent, stage)
+            self._stage_since = face.clock()
 
     # --- the agents' level --------------------------------------------------------
 
     def _agents_level(self, face: FaceContext) -> None:
-        """Stand on the agents' level and listen for a command, the ten seconds anew."""
+        """Stand on the agents' level and listen for a command, the idle wait anew."""
         self.decision = None
         self.agent = None
         self._confirmation = None
         self._deciding = None
-        self._since = face.clock()
+        self._since = face.session_clock()
         self.position = Position(LEVEL_AGENTS, "", PHASE_WAKE)
         face.reactions = None
         face.summary.add(LISTENING.format(commands=commands_text(face.config.routes)))
@@ -352,6 +486,7 @@ class Router:
         if self.agent is not None and self.agent.done:
             self.position = Position(LEVEL_ROOT, "", PHASE_DONE)
             self._done = True
+            self._close_session(face)
 
     def _end(self, face: FaceContext, text: str, *, trouble: bool = False) -> None:
         if trouble:
@@ -362,3 +497,32 @@ class Router:
             face.react("done")
         self.position = Position(LEVEL_ROOT, "", PHASE_DONE)
         self._done = True
+        self._close_session(face)
+
+    # --- the listener's session ---------------------------------------------------
+
+    def _keep_session(self, face: FaceContext) -> None:
+        """Renew the listener's session when it is due, or when `stt` changed."""
+        keeping = self._keeping
+        result = keeping.poll() if keeping is not None else None
+        if result is not None:
+            self._keeping = None
+            if not result.ok and not self._keep_failed:
+                self._keep_failed = True
+                face.detail.append(KEEP_FAILED.format(reason=result.summary()))
+        watch = face.seams.watch
+        stt = watch is not None and watch.ready("stt")
+        now = face.clock()
+        due = self._kept_at is None or now - self._kept_at >= KEEP_SECONDS
+        if not due and stt == self._kept_stt:
+            return
+        self._kept_at = now
+        self._kept_stt = stt
+        self._keeping = face.keep_session(stt)
+
+    def _close_session(self, face: FaceContext) -> None:
+        """The session has ended: the listener closes its own, once."""
+        if self._closed:
+            return
+        self._closed = True
+        face.close_session()

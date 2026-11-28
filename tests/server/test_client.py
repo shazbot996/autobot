@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import http.client
+import socket
+import threading
 from pathlib import Path
 
 import pytest
 
 from autobot.server import ping
-from autobot.server.client import ServerClient, ServerUnavailable
+from autobot.server.client import (
+    CANCELLED,
+    HttpTransport,
+    InFlight,
+    ServerClient,
+    ServerUnavailable,
+)
 from autobot.server.contract import (
     ChatRequest,
     ChatResponse,
@@ -32,7 +41,9 @@ from autobot.server.token import (
 from server.server_fakes import (
     TOKEN,
     FakeClock,
+    FakeConnection,
     FakeTransport,
+    Sent,
     client_on,
     example,
     server_config,
@@ -207,6 +218,146 @@ def test_a_stream_cut_short_or_too_long_raises_after_what_came(tmp_path: Path) -
     with pytest.raises(ServerUnavailable) as busy:
         list(client_on(tmp_path, transport).stream_chat(chat_request(stream=True)))
     assert str(busy.value) == "the server answered 503: chat is busy"
+
+
+# --- closing what is in flight (EC-10, EC-11) ------------------------------------
+
+
+def test_close_all_closes_a_stream_and_it_ends_cancelled(tmp_path: Path) -> None:
+    transport = FakeTransport()
+    client = client_on(tmp_path, transport)
+    events = client.stream_chat(chat_request(stream=True))
+    assert next(events) == StreamToken(text="It's")
+    assert len(client.in_flight) == 1
+    assert client.in_flight.close_all() == 1
+    (connection,) = transport.connections
+    assert connection.shut
+    with pytest.raises(ServerUnavailable) as cancelled:
+        next(events)
+    assert str(cancelled.value) == CANCELLED
+    assert transport.streams[0].closed
+    assert len(client.in_flight) == 0
+    # Nothing is tried again.
+    assert len(transport.sent) == 1
+
+
+def test_close_all_from_another_thread_while_the_answer_is_awaited(
+    tmp_path: Path,
+) -> None:
+    transport = FakeTransport()
+    client = client_on(tmp_path, transport)
+    closer = threading.Thread(target=client.in_flight.close_all)
+
+    def hang_up(sent: Sent) -> None:
+        # The owner cancels while the server has not answered yet.
+        closer.start()
+        closer.join()
+
+    transport.on_send = hang_up
+    with pytest.raises(ServerUnavailable) as cancelled:
+        client.stt(b"RIFF", 1.0)
+    assert str(cancelled.value) == CANCELLED
+    assert transport.connections[0].shut
+    assert transport.paths() == ["/v1/stt"]
+
+
+def test_a_request_closed_before_its_socket_opened_is_shut_as_it_opens() -> None:
+    in_flight = InFlight()
+    call = in_flight.begin()
+    assert in_flight.close_all() == 1
+    connection = FakeConnection()
+    call.opened(connection)
+    assert connection.shut and call.cancelled
+    # A request that starts after the close is not touched.
+    later = in_flight.begin()
+    fresh = FakeConnection()
+    later.opened(fresh)
+    assert not fresh.shut and not later.cancelled
+    in_flight.end(later)
+    assert in_flight.close_all() == 0
+
+
+def test_route_and_chat_are_closed_and_health_never_is(tmp_path: Path) -> None:
+    transport = FakeTransport()
+    client = client_on(tmp_path, transport)
+    transport.on_send = lambda sent: client.in_flight.close_all()
+    with pytest.raises(ServerUnavailable, match=CANCELLED):
+        client.route(RouteRequest.from_json(example("route-request.json")))
+    with pytest.raises(ServerUnavailable, match=CANCELLED):
+        client.chat(chat_request())
+    # The watcher's poll is not a session's request.
+    assert client.health() == Health.from_json(example("health.json"))
+    assert [connection.shut for connection in transport.connections] == [
+        True,
+        True,
+        False,
+    ]
+
+
+def test_clients_given_one_registry_are_closed_together(tmp_path: Path) -> None:
+    in_flight = InFlight()
+    first, second = FakeTransport(), FakeTransport()
+    config = server_config(tmp_path)
+    one = ServerClient(config, first, clock=FakeClock(), in_flight=in_flight)
+    other = ServerClient(config, second, clock=FakeClock(), in_flight=in_flight)
+    assert one.in_flight is other.in_flight is in_flight
+    streams = [client.stream_chat(chat_request(stream=True)) for client in (one, other)]
+    for events in streams:
+        next(events)
+    assert in_flight.close_all() == 2
+    assert first.connections[0].shut and second.connections[0].shut
+
+
+def test_the_real_transport_is_interrupted_by_close_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One end of a socket pair stands in for the connection: no port, no network.
+    nuc, gameon = socket.socketpair()
+    monkeypatch.setattr(
+        http.client.HTTPConnection, "connect", lambda self: setattr(self, "sock", nuc)
+    )
+    hung_up = threading.Event()
+
+    def server() -> None:
+        received = b""
+        while b"\r\n\r\n" not in received:
+            received += gameon.recv(4096)
+        gameon.sendall(
+            b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+            b'event: token\ndata: {"text": "It\'s"}\n\n'
+        )
+        # Held before the next token, until the NUC hangs up.
+        gameon.settimeout(10.0)
+        while gameon.recv(4096):
+            pass
+        hung_up.set()
+
+    thread = threading.Thread(target=server, daemon=True)
+    thread.start()
+    client = ServerClient(server_config(tmp_path), HttpTransport(), clock=FakeClock())
+    try:
+        events = client.stream_chat(chat_request(stream=True))
+        assert next(events) == StreamToken(text="It's")
+        failed: list[str] = []
+
+        def wait_for_next() -> None:
+            try:
+                next(events)
+            except ServerUnavailable as error:
+                failed.append(str(error))
+
+        waiting = threading.Thread(target=wait_for_next, daemon=True)
+        waiting.start()
+        waiting.join(timeout=0.2)
+        # Blocked on the socket for the next token.
+        assert waiting.is_alive()
+        assert client.in_flight.close_all() == 1
+        waiting.join(timeout=5.0)
+        assert failed == [CANCELLED]
+        assert hung_up.wait(timeout=5.0)
+    finally:
+        nuc.close()
+        gameon.close()
 
 
 def test_the_two_chat_calls_refuse_the_other_ones_request(tmp_path: Path) -> None:

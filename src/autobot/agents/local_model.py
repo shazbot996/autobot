@@ -17,6 +17,10 @@ away, it was too slow to its first token, the answer was cut short. The
 request is not tried again (IS-4): the agent goes to its fallback
 (`autobot.agents.models`).
 
+A request the owner cancelled, closed by `InFlight.close_all` (EC-10,
+EC-11), is `Cancelled`, a `ModelError` that no fallback follows: nothing
+is asked again, of this model or of another.
+
 Only text crosses the house LAN here, to the owner's own machine: no audio
 and no cloud service (`CN-1`, `CN-2`, IS-7). Every call blocks, so an agent
 makes it on a worker thread.
@@ -27,7 +31,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from autobot.agents.gemini import NO_ANSWER, ChatAnswer, ModelError, Token
-from autobot.server.client import ServerClient, ServerUnavailable
+from autobot.server.client import CANCELLED, ServerClient, ServerUnavailable
 from autobot.server.contract import (
     ROLE_USER,
     ChatRequest,
@@ -35,6 +39,17 @@ from autobot.server.contract import (
     StreamDone,
     StreamToken,
 )
+
+
+class Cancelled(ModelError):
+    """The request was closed because the owner cancelled: nothing is asked again."""
+
+
+def _failed(error: ServerUnavailable) -> ModelError:
+    """The client's failure as the model seam's: `Cancelled` when it was closed."""
+    if str(error) == CANCELLED:
+        return Cancelled(error)
+    return ModelError(error)
 
 
 class ServerModel:
@@ -59,7 +74,7 @@ class ServerModel:
         try:
             response = self._client.chat(request)
         except ServerUnavailable as error:
-            raise ModelError(error) from None
+            raise _failed(error) from None
         return ChatAnswer(
             response.message.content,
             response.message.tool_calls,
@@ -82,4 +97,4 @@ class ServerModel:
                     )
                     return
         except ServerUnavailable as error:
-            raise ModelError(error) from None
+            raise _failed(error) from None

@@ -12,8 +12,12 @@ each step runs in `tick`.
    the question is answered (`answer`): a no word, or a global action
    keyword such as `cancel`, ends it `no`; a yes word ends it `yes`; a word
    that is neither counts for nothing and is one detail line.
-3. **Timed out.** When no yes and no no came within the router's
-   `LISTEN_SECONDS` of the question being spoken, it ends `timed out`.
+3. **Timed out.** When no yes and no no came within `[session]
+   confirm_seconds` of the question being spoken, it ends `timed out`. The
+   router's, an agent's and a reflex's confirmations share that one window
+   (edge control plane spec EC-9). It is measured on the session's clock
+   (`FaceContext.session_clock`), so an aside spoken meanwhile does not eat
+   into it.
 
 What the outcome leads to is the caller's: the router for the confirmation
 on the way in, the agent for the one before its request. Everything heard
@@ -29,7 +33,6 @@ from typing import Literal
 from autobot.agents.speech import Speaker
 from autobot.agents.words import match_word
 from autobot.config import WordsConfig
-from autobot.tui import router
 from autobot.tui.face import FaceContext
 
 type Outcome = Literal["yes", "no", "timed out"]
@@ -86,7 +89,8 @@ class Confirmation:
         self._listen(face)
         if self.done:
             return
-        if face.clock() - self._since >= router.LISTEN_SECONDS:
+        waited = face.session_clock() - self._since
+        if waited >= face.config.session.confirm_seconds:
             self.outcome = "timed out"
 
     def _ask(self, face: FaceContext) -> None:
@@ -106,7 +110,7 @@ class Confirmation:
         # Only what is said after the question answers it.
         face.heard.clear()
         face.react("listening")
-        self._since = face.clock()
+        self._since = face.session_clock()
 
     def _listen(self, face: FaceContext) -> None:
         while face.heard and not self.done:

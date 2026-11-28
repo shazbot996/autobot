@@ -4,9 +4,16 @@
     .venv/bin/python tests/fixtures/audio/synthesise.py --only yo_autobot
 
 The speech clips are synthesised locally with piper-tts voices from
-`models/piper/` (none of them the acknowledgement's voice), resampled to
-16 kHz mono, padded with silence and mixed with low seeded noise.
+`models/piper/`, resampled to 16 kHz mono, padded with silence and mixed with low seeded noise.
 `room_noise.wav` is synthetic too: rumble, mains hum, hiss and two clicks.
+The voices are five different ones; `near_miss_auto` is in `en_US-joe-medium`,
+which is also the acknowledgement's voice.
+
+`echo-check.wav` is the exception: it is what `make echo-check` plays, so it
+is in autobot's own voice, the acknowledgement's `en_US-joe-medium`. It says
+the first wake phrase followed by each reflex phrase of `config/autobot.toml`,
+one pair at a time with a second of silence between them (edge control plane
+spec EC-4). Regenerate it when the reflexes change.
 Nothing here opens a microphone or the network.
 
 This is a tool, not a test: pytest does not collect it and the tests never
@@ -24,6 +31,7 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
+from autobot.config import load_config
 from autobot.listener.models import enforce_offline, piper_voice_path
 
 HERE = Path(__file__).resolve().parent
@@ -33,6 +41,10 @@ TAIL_SECONDS = 1.2
 # Standard deviation of the added noise, in int16 units (about -54 dBFS).
 NOISE_LEVEL = 60.0
 ROOM_SECONDS = 3.0
+# The echo-check fixture: autobot's voice, and the silence between its pairs.
+ECHO_CHECK = "echo-check"
+ECHO_CHECK_VOICE = "en_US-joe-medium"
+ECHO_CHECK_GAP_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -112,6 +124,20 @@ def room_noise(rng: np.random.Generator) -> npt.NDArray[np.int16]:
     return np.clip(np.round(room), -32768, 32767).astype(np.int16)
 
 
+def echo_check_speech() -> npt.NDArray[np.int16]:
+    """The wake phrase and each reflex phrase, in autobot's voice, a second apart."""
+    config = load_config()
+    wake = config.wake_phrases[0].phrase.capitalize()
+    gap = np.zeros(int(ECHO_CHECK_GAP_SECONDS * SAMPLE_RATE), dtype=np.int16)
+    pieces: list[npt.NDArray[np.int16]] = []
+    for reflex in config.reflexes:
+        if pieces:
+            pieces.append(gap)
+        clip = Clip(ECHO_CHECK, ECHO_CHECK_VOICE, f"{wake}, {reflex.phrase}.")
+        pieces.append(synthesise(clip))
+    return np.concatenate(pieces)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", help="regenerate one clip by name")
@@ -124,6 +150,9 @@ def main() -> int:
         write_wav(HERE / f"{clip.name}.wav", pad_and_mix(synthesise(clip), rng))
     if not args.only or args.only == "room_noise":
         write_wav(HERE / "room_noise.wav", room_noise(np.random.default_rng(20261124)))
+    if not args.only or args.only == ECHO_CHECK:
+        rng = np.random.default_rng(20261128)
+        write_wav(HERE / f"{ECHO_CHECK}.wav", pad_and_mix(echo_check_speech(), rng))
     return 0
 
 

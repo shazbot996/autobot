@@ -18,7 +18,8 @@ last only, a line the agent says instead. This module walks that chain:
 `first_answer` goes further for an agent that asks one question: it asks
 each model in turn, and a model that fails with a `ModelError` (the server
 timed out, Gemini refused) is passed over for the next, without a second
-try of the same one (IS-4).
+try of the same one (IS-4). A request the owner cancelled (`Cancelled`) is
+not passed over: the walk ends there, and nothing more is asked.
 
 The models are made through `Seams.models`, keyed `local` and `gemini`,
 which the tests give fakes for. Nothing here opens a connection itself.
@@ -31,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from autobot.agents.gemini import Model, ModelError
+from autobot.agents.local_model import Cancelled
 from autobot.config import (
     AGENT_MODELS,
     MODEL_GEMINI,
@@ -152,6 +154,10 @@ def first_answer(
             break
         try:
             text = ask(choice.model)
+        except Cancelled as error:
+            # The owner cancelled: no other model is asked in its place.
+            troubles.append(str(error))
+            break
         except ModelError as error:
             troubles.append(str(error))
             continue

@@ -115,6 +115,9 @@ class AudioConfig:
     output_device: DeviceSpec
     sample_rate: int = 16000
     frame_ms: int = 80
+    # The microphone before echo cancellation, read only by `make echo-check`
+    # to measure the canceller against (EC-4); empty when unset.
+    raw_input_device: DeviceSpec = ""
 
     @property
     def frame_samples(self) -> int:
@@ -178,6 +181,88 @@ DEFAULT_ROUTES = (
     RouteConfig(command="introduce", agent=AGENT_INTRODUCE),
     RouteConfig(command="echo", agent=AGENT_ECHO),
 )
+
+# The built-in actions a reflex can name (EC-8). The action's code is
+# autobot's own; a `[[reflexes]]` entry only names it.
+REFLEX_CANCEL = "cancel"
+REFLEX_PROGRESS = "progress"
+REFLEX_QUIET = "quiet"
+REFLEX_REPEAT = "repeat"
+REFLEX_SERVER = "server"
+REFLEX_ACTIONS = (
+    REFLEX_CANCEL,
+    REFLEX_PROGRESS,
+    REFLEX_QUIET,
+    REFLEX_REPEAT,
+    REFLEX_SERVER,
+)
+# The question a reflex asks first when its entry gives none (EC-9).
+DEFAULT_REFLEX_QUESTIONS: Mapping[str, str] = {
+    REFLEX_CANCEL: "Cancel everything?",
+    REFLEX_PROGRESS: "Check progress?",
+    REFLEX_QUIET: "Stop talking?",
+    REFLEX_REPEAT: "Repeat that?",
+    REFLEX_SERVER: "Check the server?",
+}
+
+
+@dataclass(frozen=True)
+class ReflexConfig:
+    """One reflex: the wake phrase and `phrase`, said alone, runs `action` (EC-6)."""
+
+    # The words said after the wake phrase.
+    phrase: str
+    # One of `REFLEX_ACTIONS`.
+    action: str
+    # Whether the reflex asks `confirm_question` before it acts (EC-9).
+    confirm: bool = True
+    confirm_question: str = ""
+
+
+# The reflexes when the file has no `[[reflexes]]`: the five of EC-8, each
+# asking first.
+DEFAULT_REFLEXES = (
+    ReflexConfig(
+        phrase="cancel",
+        action=REFLEX_CANCEL,
+        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_CANCEL],
+    ),
+    ReflexConfig(
+        phrase="check progress",
+        action=REFLEX_PROGRESS,
+        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_PROGRESS],
+    ),
+    ReflexConfig(
+        phrase="stop talking",
+        action=REFLEX_QUIET,
+        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_QUIET],
+    ),
+    ReflexConfig(
+        phrase="repeat that",
+        action=REFLEX_REPEAT,
+        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_REPEAT],
+    ),
+    ReflexConfig(
+        phrase="server status",
+        action=REFLEX_SERVER,
+        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_SERVER],
+    ),
+)
+
+# The most seconds a session timing may be set to (EC-9).
+SESSION_SECONDS_MAX = 60.0
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    """The shared timings of a session: the `[session]` table (EC-9)."""
+
+    # How long every confirmation waits for its answer, counted from when the
+    # question has been spoken.
+    confirm_seconds: float = 5.0
+    # How long the session listens for a command before it ends.
+    idle_seconds: float = 5.0
+
 
 # The question each confirmation asks when the definition gives none (AG-13).
 DEFAULT_ENTRY_QUESTION = "Are you sure you want to start this?"
@@ -563,6 +648,9 @@ class Config:
     agents: tuple[AgentConfig, ...] = DEFAULT_AGENTS
     words: WordsConfig = WordsConfig()
     server: ServerConfig = ServerConfig()
+    # The reflexes, in the file's order (EC-6).
+    reflexes: tuple[ReflexConfig, ...] = DEFAULT_REFLEXES
+    session: SessionConfig = SessionConfig()
     # The file the configuration was loaded from; None when built from a mapping.
     path: Path | None = None
 
@@ -635,6 +723,8 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
             "agents",
             "words",
             "server",
+            "reflexes",
+            "session",
         ),
     )
 
@@ -646,13 +736,24 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
     _reject_unknown(
         audio_table,
         "audio",
-        ("input_device", "output_device", "sample_rate", "frame_ms"),
+        (
+            "input_device",
+            "output_device",
+            "sample_rate",
+            "frame_ms",
+            "raw_input_device",
+        ),
     )
     audio = AudioConfig(
         input_device=_device(audio_table, "input_device"),
         output_device=_device(audio_table, "output_device"),
         sample_rate=_positive_int(audio_table, "audio", "sample_rate", default=16000),
         frame_ms=_positive_int(audio_table, "audio", "frame_ms", default=80),
+        raw_input_device=(
+            _device(audio_table, "raw_input_device")
+            if "raw_input_device" in audio_table
+            else ""
+        ),
     )
     if audio.sample_rate * audio.frame_ms % 1000:
         raise ConfigError(
@@ -677,17 +778,20 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
             f"[tui] theme = {theme!r} is not one of: {', '.join(TUI_THEMES)}"
         )
 
+    routes = _routes(data)
     return Config(
         host=host,
         audio=audio,
         wake_phrases=wake_phrases,
         ack=ack,
         tui=TuiConfig(theme=theme),
-        routes=_routes(data),
+        routes=routes,
         gcp=_gcp(data),
         agents=_agents(data),
         words=_words(data),
         server=_server(data),
+        reflexes=_reflexes(data, routes),
+        session=_session(data),
         path=path,
     )
 
@@ -1263,6 +1367,100 @@ def _words(data: Mapping[str, object]) -> WordsConfig:
             seen[folded] = key
         lists[key] = words
     return WordsConfig(yes=lists["yes"], no=lists["no"], actions=lists["actions"])
+
+
+_APOSTROPHES = re.compile(r"['’]")
+_NOT_WORD = re.compile(r"[^a-z0-9]+")
+
+
+def _phrase_key(text: str) -> str:
+    """`text` normalised as the routing rules normalise it (`autobot.routing`)."""
+    lowered = _APOSTROPHES.sub("", text.lower())
+    return _NOT_WORD.sub(" ", lowered).strip()
+
+
+def _reflexes(
+    data: Mapping[str, object], routes: tuple[RouteConfig, ...]
+) -> tuple[ReflexConfig, ...]:
+    """The `[[reflexes]]` entries (EC-6); `DEFAULT_REFLEXES` when the file has none."""
+    raw = data.get("reflexes")
+    if raw is None:
+        return DEFAULT_REFLEXES
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError("[[reflexes]] must be one or more tables")
+    commands = {_phrase_key(route.command): route for route in routes}
+    entries: list[ReflexConfig] = []
+    seen: set[str] = set()
+    for number, item in enumerate(raw, start=1):
+        where = f"reflexes #{number}"
+        if not isinstance(item, dict):
+            raise ConfigError(f"[[reflexes]] entry #{number} must be a table")
+        _reject_unknown(
+            item, where, ("phrase", "action", "confirm", "confirm_question")
+        )
+        phrase = " ".join(_str(item, where, "phrase", non_empty=True).split())
+        key = _phrase_key(phrase)
+        if not key:
+            raise ConfigError(f"[{where}] phrase = {phrase!r} has no words")
+        if key in seen:
+            raise ConfigError(
+                f"[[reflexes]] phrase {phrase!r} is configured more than once"
+            )
+        seen.add(key)
+        route = commands.get(key)
+        if route is not None:
+            raise ConfigError(
+                f"[{where}] phrase = {phrase!r} is the command of the [[routes]] "
+                f"rule {route.command!r} (agent {route.agent}): a reflex and a "
+                "command cannot share words"
+            )
+        action = _str(item, where, "action", non_empty=True).strip()
+        if action not in REFLEX_ACTIONS:
+            raise ConfigError(
+                f"[{where}] action = {action!r} is not one of: {', '.join(REFLEX_ACTIONS)}"
+            )
+        entries.append(
+            ReflexConfig(
+                phrase=phrase,
+                action=action,
+                confirm=_bool(item, where, "confirm", default=True),
+                confirm_question=" ".join(
+                    _str(
+                        item,
+                        where,
+                        "confirm_question",
+                        default=DEFAULT_REFLEX_QUESTIONS[action],
+                        non_empty=True,
+                    ).split()
+                ),
+            )
+        )
+    return tuple(entries)
+
+
+def _session(data: Mapping[str, object]) -> SessionConfig:
+    """The `[session]` table (EC-9); each timing its default when absent."""
+    table = _table(data, "session", required=False)
+    keys = ("confirm_seconds", "idle_seconds")
+    _reject_unknown(table, "session", keys)
+    defaults = SessionConfig()
+    seconds: dict[str, float] = {}
+    for key in keys:
+        value = table.get(key, getattr(defaults, key))
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not 0 < value <= SESSION_SECONDS_MAX
+        ):
+            raise ConfigError(
+                f"[session] {key} must be a number of seconds above 0 and at most "
+                f"{SESSION_SECONDS_MAX:g}"
+            )
+        seconds[key] = float(value)
+    return SessionConfig(
+        confirm_seconds=seconds["confirm_seconds"],
+        idle_seconds=seconds["idle_seconds"],
+    )
 
 
 def _wake_phrases(data: Mapping[str, object]) -> tuple[WakePhraseConfig, ...]:

@@ -18,26 +18,67 @@
   `respond` answers in two parts (AG-4): the summary is spoken and shown,
   and the detail is laid out to fit the detail panel as it was last shown.
   `confirm` asks a question aloud and listens for a yes or a no (AG-13).
+  `session_clock` is the clock less the time spent speaking asides, which
+  a session's windows are measured on (edge control plane spec EC-9).
   `seams` is what an agent reaches the world through: the wall clock, the
   start of a local command, Google Cloud as the service account, the
   weather lookup and the language model. Tests give fakes for each.
 - `FaceModel` owns the ticker, the eyes, the meters, the panels and the
   running experience. Every wake goes to the ticker and plays *wake* at
   once. A wake while nothing runs also clears the panels and starts a new
-  experience; a wake during one reaches only the ticker and the eyes.
+  experience; a wake during one reaches the ticker and the eyes, and the
+  experience hears only the words said after its wake phrase.
 - What the listener hears while an experience runs is put in
   `FaceContext.heard`, so that the experience can listen for a command: the
   words after the wake phrase in the transcript that woke it first, then
-  each transcript after it. Nothing is put there while the face holds the
-  listener's ears, and it is emptied when a session begins.
+  the text of each `turn` the listener publishes after it (edge control
+  plane spec EC-14). A turn is what the owner said in the session the
+  listener opened on its wake, whatever the wake phrase's kind, transcribed
+  by the inference server or by the NUC's `tiny.en`; the listener's other
+  transcripts are no longer put there. Nothing is put there while the face
+  holds the listener's ears, and it is emptied when a session begins.
+- The listener's session stays open while the face renews it:
+  `FaceContext.keep_session` and `close_session` run `control session keep`
+  and `control session close`, which the router calls.
+- `FaceContext.in_flight` is the one registry of the face's requests to the
+  inference server, the one its seams' client registers with:
+  `in_flight.close_all()` closes every one of them, from any thread
+  (EC-10, EC-11).
+- A `reflex` line the listener publishes is handled before anything else
+  of the same poll, by `autobot.tui.reflex_actions` (EC-7, EC-8): the turn
+  of that stretch is dropped, the words of a reflex that woke the listener
+  are never a command, and the session that reflex's own wake began is
+  ended before any command is routed. While a reflex's confirmation is
+  open, the face's speech waits after the current sentence
+  (`FaceContext.speech_waits`), its answer is taken from the listener's
+  `transcript` lines of kind `reflex`, and the session's turns are
+  dropped. `FaceContext.hush` silences autobot at once for `cancel` and
+  `quiet`.
+- An aside is a side task's answer (EC-12): `FaceContext.aside` shows it
+  in the summary and speaks it at once when autobot is silent, or in the
+  next gap between two of autobot's lines, which wait for it. Its length
+  is added to `aside_seconds`, which the session's clock leaves out. It is
+  never a turn, and `last_summary`, the summary an agent last gave, is what
+  the `repeat` reflex says again.
+- What the game screen shows of the control plane (EC-19):
+  `FaceModel.reflex_entries` lists the configured reflexes, and
+  `FaceModel.reflex_status` gives the reflex heard last, its open
+  confirmation with the seconds left of its window, and a line for each of
+  its rows over budget (EC-16). A reflex heard while autobot plays is a
+  barge-in (EC-13): one summary line. A barge-in, a cancel and an aside
+  each set `FaceContext.mark`, which stands over the protagonist for
+  `MARK_SECONDS`.
 
 The listener is reached only through `python -m autobot.listener.control`
-as a subprocess and the events read from `run/listener.sock` (TS-10). All
-audio stays on this machine (`CN-1`, `CN-2`).
+as a subprocess and the events read from `run/listener.sock` (TS-10). The
+face itself sends no audio anywhere: the listener sends a session's turns
+to the inference server on the house LAN, never to a cloud service (`CN-1`,
+`CN-2`).
 """
 
 from __future__ import annotations
 
+import math
 import random
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -47,7 +88,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from autobot.audio_check import AudioCheckError, resolve_device
-from autobot.config import Config
+from autobot.config import Config, ReflexConfig
+from autobot.reflexes import match_reflex, scrub
+from autobot.server.client import InFlight
 from autobot.tui.audio import AudioBackend, AudioError, Capture, Clip
 from autobot.tui.face_meters import MicMeter, Mouth
 from autobot.tui.face_reactions import Eyes, Pose, ReactionSet
@@ -58,7 +101,15 @@ from autobot.tui.face_ticker import (
     phrase_span,
 )
 from autobot.tui.monitor import EVENT_SCORE, EVENT_WAKE, Event
-from autobot.tui.runner import FunctionTask, Runner, Task, listener_hold_argv
+from autobot.tui.runner import (
+    LISTENER_SESSION_TIMEOUT,
+    FunctionTask,
+    Runner,
+    Task,
+    listener_hold_argv,
+    listener_session_close_argv,
+    listener_session_keep_argv,
+)
 from autobot.tui.server_state import ServerNotice
 
 if TYPE_CHECKING:
@@ -73,6 +124,7 @@ if TYPE_CHECKING:
     from autobot.server.client import ServerClient
     from autobot.server.watch import ServerWatch
     from autobot.tui.app import Services
+    from autobot.tui.reflex_actions import Pending, Reflexes
     from autobot.tui.tree_game import Position
 
 # What the summary says before the first wake.
@@ -86,6 +138,30 @@ HOLD_TIMEOUT = 15.0
 HEARD_LINES = 20
 # The detail panel's width before the screen has shown it once.
 DETAIL_COLS = 60
+# The listener's line for what the owner said in a session.
+EVENT_TURN = "turn"
+# The listener's line for a stretch that was a reflex, and the `kind` of the
+# reflex listener's own transcripts (edge control plane spec EC-5, EC-7).
+EVENT_REFLEX = "reflex"
+KIND_REFLEX = "reflex"
+# The marks the game screen sets over the protagonist (EC-19), and how long
+# one stays there, in seconds.
+MARK_BARGE_IN = "barge-in"
+MARK_CANCELLED = "cancelled"
+MARK_ASIDE = "aside"
+MARK_SECONDS = 3.0
+# The summary's line for a reflex heard over autobot's speech (EC-13).
+BARGED_IN = 'Heard "{phrase}" over my speech.'
+# How long the game screen shows a reflex heard after it was last active, in
+# seconds: while its confirmation is open, and this long after (EC-19).
+REFLEX_SHOWN_SECONDS = 20.0
+# The game screen's lines for the reflexes (EC-19).
+REFLEX_ENTRY = '"{phrase}" -> {action}'
+ASKS_FIRST = ", asks first"
+REFLEX_HEARD = 'reflex "{phrase}" ({action}): recognised in {seconds:.1f} s'
+REFLEX_ASKING = 'asking: "{question}"'
+REFLEX_WINDOW = '"{question}" yes or no: {seconds} s left'
+OVER_BUDGET = "{action}: {row} after {seconds:.1f} s (budget {budget:.1f} s)"
 
 
 class FaceError(Exception):
@@ -102,7 +178,7 @@ def prompt_text(phrase: str) -> str:
 
 @dataclass(frozen=True)
 class SummaryLine:
-    """One line of the summary panel."""
+    """One line of the summary panel, or of the game screen's reflex lines."""
 
     text: str
     # True for trouble or an error: drawn in the theme's warning role.
@@ -207,6 +283,12 @@ class Voice:
     `prepare` starts a render with `Services.spawn`; `clip` gives it once it
     is ready, and `error` its one-line failure. A rendered line is kept for
     as long as the face is open, so it is spoken again at once.
+
+    What is rendered is the line scrubbed (`autobot.reflexes.scrub`, EC-15):
+    a wake phrase directly followed by a reflex phrase is not said, so
+    autobot never sets itself off. The render is keyed by the line as it is
+    shown, which is left as it was, so every caller asks for the line it
+    shows.
     """
 
     def __init__(
@@ -215,18 +297,24 @@ class Voice:
         spawn: Callable[[Callable[[], object]], FunctionTask],
         voice: str,
         models_root: Path,
+        *,
+        wake_phrases: Sequence[str] = (),
+        reflexes: Sequence[ReflexConfig] = (),
     ) -> None:
         self._render = render
         self._spawn = spawn
         self.voice = voice
         self.models_root = models_root
+        self.wake_phrases = tuple(wake_phrases)
+        self.reflexes = tuple(reflexes)
         self._tasks: dict[str, FunctionTask] = {}
 
     def prepare(self, text: str) -> None:
-        """Start rendering `text`, unless it has been started already."""
+        """Start rendering `text` scrubbed, unless it has been started already."""
         if text not in self._tasks:
+            spoken = scrub(text, self.wake_phrases, self.reflexes)
             self._tasks[text] = self._spawn(
-                lambda: self._render(text, self.voice, self.models_root)
+                lambda: self._render(spoken, self.voice, self.models_root)
             )
 
     def clip(self, text: str) -> Clip | None:
@@ -246,6 +334,17 @@ class Voice:
         if result is None or result.ok:
             return ""
         return result.summary()
+
+    def discard_pending(self) -> None:
+        """Drop every render still under way: none of them is played (EC-10).
+
+        A render's thread cannot be stopped; what it makes is never taken.
+        A line asked for again later is rendered anew.
+        """
+        for text, task in list(self._tasks.items()):
+            if task.poll() is None:
+                task.cancel()
+                del self._tasks[text]
 
 
 # --- experiences ---------------------------------------------------------------
@@ -278,6 +377,9 @@ class Seams:
     # the client that calls it (IS-23). None where the face was given none.
     watch: ServerWatch | None = None
     server: ServerClient | None = None
+    # The registry `server` registers its requests in flight with, so that a
+    # cancel closes them all (EC-10): the client's own when there is one.
+    in_flight: InFlight = field(default_factory=InFlight)
     # The NUC's own sentence embeddings, for tier 2 of the routing cascade
     # (IS-17). None where the face was given none: that tier is then skipped.
     embedder: Embedder | None = None
@@ -292,8 +394,12 @@ class Experience(Protocol):
     """One spoken exchange the face runs from a wake to an end (FS-10).
 
     An experience may also have `cancel()`, called when the owner says a
-    global action keyword while it runs (AG-14): it drops what it holds. The
-    face stops its playback either way.
+    global action keyword while it runs (AG-14), or the `cancel` reflex
+    (EC-10): it drops what it holds. The face stops its playback either way.
+    It may have `quiet()`, called for the `quiet` reflex: it drops the
+    speech it still has to say, and goes on (EC-8). It may have
+    `progress(face)`, which the `progress` reflex reads and which changes
+    nothing (EC-12): the router's answers an `autobot.tui.router.Progress`.
     """
 
     @property
@@ -336,6 +442,9 @@ class FaceContext:
         self.spawn = spawn if spawn is not None else FunctionTask
         self.models_root = models_root if models_root is not None else repo
         self.seams = seams if seams is not None else Seams()
+        # The face's one registry of requests in flight to the inference
+        # server, shared with its seams: `close_all` closes them (EC-11).
+        self.in_flight = self.seams.in_flight
         # The confirmation an agent is asking right now, if any (AG-13).
         self._confirmation: Confirmation | None = None
         self.config = config
@@ -358,12 +467,51 @@ class FaceContext:
         self.heard: deque[str] = deque(maxlen=HEARD_LINES)
         # The running experience's reactions; None plays the built-in set.
         self.reactions: ReactionSet | None = None
+        # The seconds spent speaking asides so far, which the session's clock
+        # leaves out (edge control plane spec EC-12).
+        self.aside_seconds = 0.0
+        # The seconds the running experience stood still while a reflex's
+        # confirmation was asked and answered, which it leaves out too (EC-9).
+        self.held_seconds = 0.0
+        # True while a reflex's confirmation is open: a line not yet played
+        # waits, and only the reflex's own question is spoken (EC-9).
+        self.speech_waits = False
+        # Moved on by `hush`: a line started before it is never played.
+        self.hushes = 0
+        # The side tasks' answers to be spoken, oldest first (EC-12).
+        self.asides: deque[Speaker] = deque()
+        # The summary an agent last gave (AG-4), for the `repeat` reflex.
+        self.last_summary = ""
+        # The mark over the protagonist on the game screen, and until when it
+        # is shown, on the clock (EC-19).
+        self._mark = ""
+        self._mark_until = 0.0
+
+    def session_clock(self) -> float:
+        """The clock less the time the session's windows leave out: what they run on.
+
+        The router's wait for a command, every confirmation and the core
+        agent's wait for the next turn measure their windows with it, so an
+        aside lengthens each of them by its own length (EC-9, EC-12), and so
+        does the time the session stood still for a reflex's confirmation.
+        """
+        return self.clock() - self.aside_seconds - self.held_seconds
 
     # --- what the owner sees --------------------------------------------------
 
     def react(self, name: str) -> None:
         """Play the reaction `name`, from the running experience's set."""
         self.eyes.play(name, self.reactions)
+
+    def mark(self, text: str) -> None:
+        """Set `text` over the protagonist for `MARK_SECONDS` (EC-19)."""
+        self._mark = text
+        self._mark_until = self.clock() + MARK_SECONDS
+
+    @property
+    def shown_mark(self) -> str:
+        """The mark over the protagonist now; empty when none is shown."""
+        return self._mark if self.clock() < self._mark_until else ""
 
     def say(self, text: str) -> None:
         """Show `text` in the summary and queue the same text to be spoken."""
@@ -384,6 +532,7 @@ class FaceContext:
         self.detail.clear()
         for line in layout(response, self.detail.page, self.detail.cols):
             self.detail.append(line)
+        self.last_summary = response.summary
         speaker = Speaker(response.summary)
         speaker.start(self)
         return speaker
@@ -404,6 +553,51 @@ class FaceContext:
     def confirming(self) -> bool:
         """Whether a confirmation an agent asked is still waiting for its answer."""
         return self._confirmation is not None and not self._confirmation.done
+
+    # --- asides (EC-12) -----------------------------------------------------------
+
+    def aside(self, text: str) -> Speaker:
+        """Show `text` in the summary and speak it in the next gap, or at once.
+
+        The line is never a turn and is never given to the experience. Its
+        length is left out of the session's clock once it plays.
+        """
+        from autobot.agents.speech import Speaker
+
+        speaker = Speaker(text, aside=True)
+        self.asides.append(speaker)
+        speaker.start(self)
+        self.mark(MARK_ASIDE)
+        return speaker
+
+    @property
+    def aside_pending(self) -> bool:
+        """Whether an aside waits to be spoken, or is being spoken."""
+        return any(not speaker.done for speaker in self.asides)
+
+    def may_play(self, speaker: Speaker) -> bool:
+        """Whether the rendered line of `speaker` may start now (EC-12).
+
+        Another line waits while an aside is pending, so the aside plays in
+        the next gap. An aside plays once autobot is silent, and the oldest
+        first.
+        """
+        pending = [aside for aside in self.asides if not aside.done]
+        if not speaker.aside:
+            return not pending
+        silent = not self.playing and not self.ticker.muted
+        return silent and bool(pending) and pending[0] is speaker
+
+    def tick_asides(self) -> None:
+        """One frame of the asides: the oldest is spoken; one spoken goes."""
+        while self.asides:
+            speaker = self.asides[0]
+            speaker.tick(self)
+            if not speaker.done:
+                return
+            self.asides.popleft()
+            if speaker.error:
+                self.detail.append(f"voice: {speaker.error}")
 
     # --- the NUC and the devices ----------------------------------------------
 
@@ -448,6 +642,25 @@ class FaceContext:
         """The face has finished making sound: the ticker shows what is heard again."""
         self.ticker.muted = False
 
+    def keep_session(self, stt_ready: bool) -> Task:
+        """Renew the listener's session, saying whether the server's `stt` is ready.
+
+        The command runs as a subprocess; the caller may poll it.
+        """
+        return self.runner.start(
+            listener_session_keep_argv(stt_ready),
+            cwd=self.repo,
+            timeout=LISTENER_SESSION_TIMEOUT,
+        )
+
+    def close_session(self) -> Task:
+        """Have the listener close its session: nothing more is sent."""
+        return self.runner.start(
+            listener_session_close_argv(),
+            cwd=self.repo,
+            timeout=LISTENER_SESSION_TIMEOUT,
+        )
+
     # --- playback ------------------------------------------------------------------
 
     def play(self, clip: Clip) -> None:
@@ -467,6 +680,19 @@ class FaceContext:
         """Stop whatever is playing; the mouth is flat."""
         self.audio.stop_playback()
         self.mouth.stop()
+
+    def hush(self) -> None:
+        """autobot falls silent at once (EC-8, EC-10).
+
+        The clip playing is cut, the face hears again, the queued lines are
+        dropped and the renders not yet played are discarded. Every line
+        started before this ends unsaid (`Speaker`).
+        """
+        self.hushes += 1
+        self.stop()
+        self.release()
+        self.speech.clear()
+        self.voice.discard_pending()
 
 
 class FaceModel:
@@ -503,7 +729,14 @@ class FaceModel:
             config,
             audio=audio,
             runner=runner,
-            voice=Voice(render, spawn, config.ack.voice, models_root),
+            voice=Voice(
+                render,
+                spawn,
+                config.ack.voice,
+                models_root,
+                wake_phrases=[wake.phrase for wake in config.wake_phrases],
+                reflexes=config.reflexes,
+            ),
             repo=repo,
             hostname=hostname,
             clock=clock,
@@ -521,8 +754,20 @@ class FaceModel:
         # transcript with its stretch: a wake belongs to that stretch.
         self._stretch: int | None = None
         self._transcript: tuple[int, str] | None = None
+        # The stretch of the wake that began the running experience.
+        self.session_stretch: int | None = None
         # Tells when the inference server comes or goes (IS-23).
         self._server_notice = ServerNotice()
+        # The reflexes heard, the confirmation one has open, and their timings.
+        from autobot.tui.reflex_actions import Reflexes
+
+        self.reflexes: Reflexes = Reflexes()
+        # When a reflex heard was last active on the clock: taken, or its
+        # confirmation open (EC-19).
+        self._reflex_active: float | None = None
+        # The open confirmation of a reflex, and the session's clock when its
+        # question had been spoken: its window's start (EC-9).
+        self._window: tuple[Pending, float] | None = None
 
     @classmethod
     def from_services(
@@ -604,9 +849,30 @@ class FaceModel:
         self.experience = None
         self.context.reactions = None
         self.context.speech.clear()
+        self.context.asides.clear()
         self.context.heard.clear()
         self.context._confirmation = None
+        self.reflexes.drop(self.context)
         self.ticker.muted = False
+
+    def end_session(self) -> None:
+        """End the running session at once (EC-7, EC-10); nothing when none runs.
+
+        The experience's `cancel()` drops what it holds, the listener closes
+        its session, and the face is idle. Sound is the caller's to stop.
+        """
+        experience = self.experience
+        if experience is None:
+            return
+        cancel = getattr(experience, "cancel", None)
+        if callable(cancel):
+            cancel()
+        face = self.context
+        face.close_session()
+        self.experience = None
+        face.reactions = None
+        face.heard.clear()
+        face._confirmation = None
 
     # --- each frame ------------------------------------------------------------------
 
@@ -618,14 +884,25 @@ class FaceModel:
         # Muted while the face holds the listener's ears: nothing is heard.
         muted = self.ticker.muted
         self.ticker.feed(events)
+        # A reflex comes before anything else, heard over autobot's speech too.
+        for event in events:
+            if event.get("event") == EVENT_REFLEX:
+                self._reflex(event)
         for event in events:
             kind = event.get("event")
+            if kind == EVENT_REFLEX:
+                continue
             if kind == EVENT_WAKE:
                 self._wake(str(event.get("phrase", "")))
             elif muted:
                 continue
             elif kind == EVENT_TRANSCRIPT:
                 self._heard(event)
+                if event.get("kind") == KIND_REFLEX:
+                    self.reflexes.hear(self, event)
+            elif kind == EVENT_TURN:
+                if not self.reflexes.drops(_stretch_id(event)):
+                    self._turn(event)
             elif kind == EVENT_SCORE:
                 stretch = _stretch_id(event)
                 if stretch is not None:
@@ -634,6 +911,21 @@ class FaceModel:
             self.ticker.down = True
             self._stretch = None
             self._transcript = None
+
+    def _reflex(self, event: Event) -> None:
+        """A `reflex` line: a barge-in when autobot is speaking, then the reflex's own."""
+        from autobot.tui.reflex_actions import heard_from
+
+        face = self.context
+        heard = heard_from(event, face.clock())
+        if heard is None:
+            return
+        if face.playing:
+            # Heard over autobot's speech (EC-13): shown before the reflex acts.
+            face.summary.add(BARGED_IN.format(phrase=heard.phrase))
+            face.mark(MARK_BARGE_IN)
+        self._reflex_active = face.clock()
+        self.reflexes.take(self, event)
 
     def _heard(self, event: Event) -> None:
         text = " ".join(str(event.get("text", "")).split())
@@ -645,24 +937,58 @@ class FaceModel:
             return
         self._stretch = stretch
         self._transcript = (stretch, text)
-        if self.experience is not None:
+
+    def _turn(self, event: Event) -> None:
+        """What the owner said in the session: the running experience hears it."""
+        text = " ".join(str(event.get("text", "")).split())
+        if text and self.experience is not None:
             self.context.heard.append(text)
 
-    def _waking_words(self, phrase: str) -> str:
-        """The words after `phrase` in the transcript that woke the listener."""
+    def _waking_transcript(self) -> str:
+        """The transcript of the stretch that woke the listener; empty when none came yet."""
         if self._transcript is None or self._transcript[0] != self._stretch:
             return ""
-        text = self._transcript[1]
+        return self._transcript[1]
+
+    def _woken_by_reflex(self) -> bool:
+        """Whether the stretch that woke the listener was a reflex (EC-7)."""
+        if self.reflexes.is_reflex(self._stretch):
+            return True
+        text = self._waking_transcript()
+        config = self.context.config
+        wakes = [wake.phrase for wake in config.wake_phrases]
+        return bool(text) and match_reflex(text, wakes, config.reflexes) is not None
+
+    def _waking_words(self, phrase: str) -> str:
+        """The words after `phrase` in the transcript that woke the listener.
+
+        A reflex's words are never a command (EC-7): they give nothing.
+        """
+        text = self._waking_transcript()
+        if not text or self._woken_by_reflex():
+            return ""
         span = phrase_span(text, phrase)
         # "Hey autobot, echo this." -> "echo this."
         return text[span[1] :].lstrip(" ,;:.!?-").strip() if span else text
 
     def _wake(self, phrase: str) -> None:
         if self.experience is not None:
-            # Shown on the ticker and the eyes; ignored by the experience.
+            # Shown on the ticker and the eyes. The words after the wake
+            # phrase are heard, as the first wake's are: the listener never
+            # makes a waking stretch a turn (EC-14).
             self.context.react("wake")
+            words = "" if self.ticker.muted else self._waking_words(phrase)
+            if words:
+                self.context.heard.append(words)
             return
         face = self.context
+        if self._woken_by_reflex():
+            # A reflex said alone: no session begins for it, and the one the
+            # listener opened on this wake is closed before anything is
+            # routed (EC-7). The reflex itself does what it does.
+            face.react("wake")
+            face.close_session()
+            return
         face.summary.clear()
         face.detail.clear()
         face.speech.clear()
@@ -673,19 +999,118 @@ class FaceModel:
             face.heard.append(words)
         experience = self._make()
         self.experience = experience
+        self.session_stretch = self._stretch
         face.reactions = experience.reactions
         face.react("wake")
         experience.start(face)
         self._finish_if_done()
 
     def tick(self) -> None:
-        """One frame: the ticker moves, the experience runs, the eyes move on."""
+        """One frame: the ticker moves; the asides, a reflex's confirmation and the experience run.
+
+        While a reflex's question is asked and answered the experience
+        stands still: it is not ticked (EC-9).
+        """
         self.ticker.advance(self.context.clock())
         self._notice_server()
-        if self.experience is not None:
+        self.context.tick_asides()
+        still = self.reflexes.tick(self)
+        self._follow_window()
+        if self.experience is not None and not still:
             self.experience.tick(self.context)
             self._finish_if_done()
         self._pose = self.eyes.pose()
+
+    def _follow_window(self) -> None:
+        """Note when the open reflex confirmation's question has been spoken."""
+        pending = self.reflexes.pending
+        if pending is None:
+            self._window = None
+            return
+        face = self.context
+        self._reflex_active = face.clock()
+        if not pending.listening:
+            self._window = None
+        elif self._window is None or self._window[0] is not pending:
+            # As `Confirmation` starts its wait: on the session's clock.
+            self._window = (pending, face.session_clock())
+
+    # --- the game screen's reflex lines (EC-19) -----------------------------------
+
+    @property
+    def mark(self) -> str:
+        """The mark over the protagonist now: a barge-in, a cancel or an aside."""
+        return self.context.shown_mark
+
+    def reflex_entries(self) -> list[str]:
+        """Each configured reflex: its phrase, its action and whether it asks first."""
+        return [
+            REFLEX_ENTRY.format(phrase=reflex.phrase, action=reflex.action)
+            + (ASKS_FIRST if reflex.confirm else "")
+            for reflex in self.context.config.reflexes
+        ]
+
+    def reflex_status(self) -> list[SummaryLine]:
+        """The reflex heard last, its open confirmation and its rows over budget.
+
+        Empty before one is heard, and `REFLEX_SHOWN_SECONDS` after it was
+        last active. Each row over its EC-16 budget is one line of trouble.
+        """
+        from autobot.tui.reflex_actions import ROW_RECOGNISED
+
+        heard = self.reflexes.last
+        active = self._reflex_active
+        face = self.context
+        if (
+            heard is None
+            or active is None
+            or face.clock() - active > REFLEX_SHOWN_SECONDS
+        ):
+            return []
+        # The rows measured since the last reflex was recognised are its own.
+        timings = list(self.reflexes.timings)
+        starts = [i for i, t in enumerate(timings) if t.row == ROW_RECOGNISED]
+        rows = timings[starts[-1] :] if starts else []
+        seconds = rows[0].seconds if rows else heard.latency
+        lines = [
+            SummaryLine(
+                REFLEX_HEARD.format(
+                    phrase=heard.phrase, action=heard.action, seconds=seconds
+                )
+            )
+        ]
+        pending = self.reflexes.pending
+        if pending is not None:
+            question = pending.confirmation.question
+            window = self._window
+            if window is None or window[0] is not pending:
+                lines.append(SummaryLine(REFLEX_ASKING.format(question=question)))
+            else:
+                left = face.config.session.confirm_seconds - (
+                    face.session_clock() - window[1]
+                )
+                lines.append(
+                    SummaryLine(
+                        REFLEX_WINDOW.format(
+                            question=question, seconds=max(0, math.ceil(left))
+                        ),
+                        trouble=True,
+                    )
+                )
+        lines += [
+            SummaryLine(
+                OVER_BUDGET.format(
+                    action=row.action,
+                    row=row.row,
+                    seconds=row.seconds,
+                    budget=row.budget,
+                ),
+                trouble=True,
+            )
+            for row in rows
+            if row.over
+        ]
+        return lines
 
     def next_frame(self) -> float:
         """Seconds until the next frame is wanted: when the ticker's next column is due."""

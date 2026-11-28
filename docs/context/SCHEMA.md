@@ -3,11 +3,15 @@ type: schema
 title: "autobot — Schema"
 authority: descriptive
 status: active
+provenance:
+  - written: schiele/edge-control-plane-step-3-and-leftovers
+    at: 2026-11-28T18:33:53Z
+    mode: revise
 ---
 
 # autobot — Schema
 
-The schema document records the data shapes that more than one part of autobot depends on, where each is defined, and its fields. The built shapes are described from the code: the configuration file and the wake phrase configuration inside it; the listener's two events, `WakeEvent` and `ScoreEvent`, and its snapshot hand-off; the manifest line of the voice dataset; and the evaluation file a training run writes beside a model. The shapes of the parts not yet built (rules, agent definitions, agent memory) are still the sketch the Smart Start intake implies, listed with only the fields the intake supports, so that the specs and plans have a shared name for each.
+The schema document records the data shapes that more than one part of autobot depends on, where each is defined, and its fields. The built shapes are described from the code: the configuration file and the wake phrase configuration inside it; the listener's events (`WakeEvent`, `ScoreEvent`, and the `transcript`, `reflex`, `turn` and `level` lines), its snapshot hand-off and its request hand-off; the manifest line of the voice dataset; and the evaluation file a training run writes beside a model. The shapes of the parts not yet built (rules, agent definitions, agent memory) are still the sketch the Smart Start intake implies, listed with only the fields the intake supports, so that the specs and plans have a shared name for each.
 
 ## One section per shape: where it is defined, and its fields as a table
 
@@ -18,14 +22,18 @@ Defined in `config/autobot.toml`, in TOML, and loaded and validated by `src/auto
 | Table | Field | Type | Meaning |
 |---|---|---|---|
 | `[host]` | `nuc_hostname` | string, default empty | The hostname of the NUC. The listener, the audio check and the service installer refuse to run when this machine's hostname differs from it or it is empty. |
-| `[audio]` | `input_device` | string or whole number, required | The microphone: a case-insensitive substring of a device name (an exact name wins), or a device index. On the NUC it is `pipewire`. |
-| `[audio]` | `output_device` | string or whole number, required | The speaker, named the same way. On the NUC it is `pipewire`. |
+| `[audio]` | `input_device` | string or whole number, required | The microphone: a case-insensitive substring of a device name (an exact name wins), or a device index. On the NUC it is `autobot_ec_source`, the echo-cancelled source: a PipeWire node and the ALSA device of the same name (EC-3). The listener refuses to start unless it is a PipeWire source. |
+| `[audio]` | `output_device` | string or whole number, required | The speaker, named the same way. On the NUC it is `autobot_ec_sink`, the echo canceller's sink, which must be a PipeWire sink. |
+| `[audio]` | `raw_input_device` | string or whole number, default empty | The microphone before echo cancellation, named the same way. Only `make echo-check` reads it, to measure the canceller against (EC-4); the check refuses while it is empty. On the NUC it is `autobot_raw_source`. No consumer reads it. |
 | `[audio]` | `sample_rate` | whole number, default `16000` | Samples per second of the audio the listener reads. |
 | `[audio]` | `frame_ms` | whole number, default `80` | The length of one frame in milliseconds. It must be a whole number of samples at `sample_rate`; the default gives 1280 samples. |
 | `[[wake_phrases]]` | (list) | one or more tables | The wake phrases; see **Wake phrase configuration** below. |
 | `[ack]` | `text` | string, default `Yes?` | What the listener says aloud when it hears a wake phrase whose target is `ack`. |
 | `[ack]` | `voice` | string, default `en_US-joe-medium` | The piper-tts voice that says it, the name of a voice file under `models/piper/`. The default is piper's Joe Medium voice (TS-15). |
 | `[tui]` | `theme` | `light` \| `dark` \| `sun`, default `light` | The colour theme of the terminal user interface. The table is optional. Pressing `T` in the interface switches to the next theme and writes it here (TS-13). The valid names are `TUI_THEMES` in `src/autobot/config.py`. |
+| `[session]` | `confirm_seconds` | number, default `5.0` | How long every confirmation waits for its answer, counted from when its question has been spoken: the router's, an agent's and a reflex's alike (EC-9). More than 0, at most 60. The table is optional. The **Reflexes and timing** screen writes it. |
+| `[session]` | `idle_seconds` | number, default `5.0` | How long a session listens for a command before it ends. More than 0, at most 60. |
+| `[[reflexes]]` | (list) | tables, optional | The reflexes (EC-6): each has a `phrase` (the words said after the wake phrase), an `action` (`cancel`, `progress`, `quiet`, `repeat` or `server`: `REFLEX_ACTIONS`), `confirm` (default `true`) and `confirm_question`. A phrase stands once and may not be a `[[routes]]` command. Without the table the five reflexes of EC-8 apply, each asking first. |
 | `[[routes]]` | (list) | one or more tables, optional | The agent routing rules, in the order they are tried; see **Rule** below. Without the table, one rule routes `echo` to the echo agent. |
 
 ### Wake phrase configuration
@@ -69,6 +77,29 @@ Defined as the frozen dataclass `ScoreEvent` in `src/autobot/listener/events.py`
 | `at` | timestamp | When the line was published: the end of the stretch, or the wake that closed its score early. ISO 8601 in UTC with milliseconds. |
 
 An example line: `{"event": "score", "phrase": "autobot", "kind": "openwakeword", "score": 0.912, "stretch": 7, "at": "2026-11-26T18:02:11.480+00:00"}`.
+
+### Other socket events: `transcript`, `reflex`, `turn`, `level`
+
+Defined as the frozen dataclasses `TranscriptEvent`, `ReflexEvent`, `TurnEvent` and `LevelEvent` in `src/autobot/listener/events.py`, whose module docstring is the full description. Each is one JSON line to the readers of `run/listener.sock` only, never to the log. Shared by the listener (which publishes them) and the face of the terminal user interface (which reads them).
+
+| Event | Fields | Meaning |
+|---|---|---|
+| `transcript` | `phrase`, `kind`, `text`, `stretch`, `at` | What was transcribed of a stretch. `kind` is the detector kind that transcribed it, or `reflex` for the reflex listener's own transcript, which is published whatever the wake kind (EC-5): it is where the face reads the words said with the wake, and a confirmation's answer. |
+| `reflex` | `stretch`, `phrase`, `action`, `latency_ms`, `at` | A stretch was a reflex: the wake phrase and a `[[reflexes]]` phrase, said alone (EC-7). `latency_ms` is the whole milliseconds from the stretch's last voiced frame to the publish (EC-16). |
+| `turn` | `stretch`, `text`, `source`, `at` | What the owner said in one stretch of an open session (EC-14). `source` is who transcribed it: `server:<model>`, the inference server's `/v1/stt`, or `local:tiny.en` (IS-15). The stretch that woke the listener, a reflex, and anything heard while autobot speaks are never turns. |
+| `level` | `dbfs`, `peak_dbfs`, `at` | The level of the microphone as the listener captures it: the latest frame's peak in dBFS (`null` for digital silence) and the held peak. At most one line per frame, so one every 80 ms. |
+
+Example lines: `{"event": "reflex", "stretch": 7, "phrase": "stop talking", "action": "quiet", "latency_ms": 612, "at": "2026-11-26T18:02:11.480+00:00"}` and `{"event": "turn", "stretch": 9, "text": "Echo that.", "source": "server:large-v3-turbo", "at": "2026-11-26T18:02:13.020+00:00"}`.
+
+### Request hand-off
+
+Defined in `src/autobot/listener/service.py` ("Requests") and `src/autobot/listener/control.py`. Every request to the running listener but the snapshot goes through one directory. Shared by the listener, the control command, and the face and its router, which run the command as a subprocess.
+
+| File | Written by | Holds |
+|---|---|---|
+| `run/listener.requests/<time>-<pid>.request` | `control hold`, `control session keep`, `control session close` | One line: `hold S` (S seconds, more than 0), `session keep ready`, `session keep off` or `session close`. It is written under a temporary name and renamed into place. The command then sends the listener `SIGUSR2` and waits up to five seconds. The listener takes the requests oldest first and removes each file once taken, which is how the command knows it was. |
+
+A `hold` closes the listener's speaking gate while something plays: no wake and no turn is published meanwhile, and the reflex listener goes on hearing (EC-13). `session keep` renews the open session's lease of 30 seconds and says whether the inference server's speech-to-text is ready; `session close` ends the session. The directory's files are removed when the listener starts and when it stops.
 
 ### Snapshot hand-off
 

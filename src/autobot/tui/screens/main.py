@@ -26,7 +26,13 @@ from autobot.tui.screens.wake_phrase import TrainScreen, WakePhraseScreen
 from autobot.tui.server_state import LINE_ROLES as SERVER_LINE_ROLES
 from autobot.tui.server_state import summary as server_summary
 from autobot.tui.session import complete_speakers
-from autobot.tui.state import BADGE_ROLES, State, explain, leftover_model
+from autobot.tui.state import (
+    BADGE_ROLES,
+    State,
+    down_reason,
+    explain,
+    leftover_model,
+)
 from autobot.tui.ui import Canvas, Rect, fit, fit_left
 from autobot.wakeword.data import phrase_table
 from autobot.wakeword.dataset import (
@@ -286,7 +292,9 @@ class MainMenu(MenuView):
                 shown = str(leftover.relative_to(services.models_root))
             except ValueError:
                 shown = str(leftover)
-        text = explain(self.app.state(), shown)
+        state = self.app.state()
+        reason = down_reason(services.repo) if state is State.LISTENER_DOWN else ""
+        text = explain(state, shown, reason)
         lines = textwrap.wrap("\x00" * indent + text, max(indent + 8, width))
         return [line.replace("\x00", " ") for line in lines]
 

@@ -10,6 +10,9 @@ provenance:
   - run: schiele/0103
     at: 2026-11-27T17:25:51.252Z
     mode: revise
+  - written: schiele/edge-control-plane-step-3-and-leftovers
+    at: 2026-11-28T18:33:53Z
+    mode: revise
 ---
 
 # autobot — Architecture
@@ -184,7 +187,7 @@ Either way the listener's output goes to `run/listener.log`. The unit is rendere
 8. **Candidate and install**: a training run's output, `models/wakeword/candidate.onnx` with `candidate.json`, in; the installed model at the phrase's model path and three lines of `config/autobot.toml` out, through `src/autobot/wakeword/install.py` and only on the owner's confirmation. Governed by the same spec (TS-8).
 9. **Runtime control**: the subcommands of `python -m autobot.listener.control` (`up`, `down`, `status`, `logs`, `snapshot`, `hold`, `install`, `uninstall`, `enable`, `disable`). The `Makefile` and the terminal user interface both go through them, so there is one implementation of starting and stopping the listener. The socket stays one-way, and two commands are how the interface asks the running listener for something:
    - **`snapshot`.** `snapshot --stretch ID` and `snapshot --buffer` are how the live monitor gets audio out of the listener. The command writes `run/snapshot.request`, signals the listener with `SIGUSR1`, and waits up to five seconds for `run/snapshot.wav`, or for the listener's one-line reason in `run/snapshot.error`.
-   - **`hold`.** `hold --seconds S` is how the face keeps the listener from hearing what it plays. The command writes `run/hold.request`, signals the listener with `SIGUSR2`, and waits up to five seconds for the listener to take it.
+   - **`hold`.** `hold --seconds S` is how the face keeps the listener from hearing what it plays. The command writes the request as a file of its own in `run/listener.requests/`, signals the listener with `SIGUSR2`, and waits up to five seconds for the listener to take it, which it does by removing the file. `session keep` and `session close` go the same way (`SCHEMA.md`, "Request hand-off").
 10. **Google Cloud**: autobot and Google Cloud meet only through the `GoogleCloud` protocol in `src/autobot/gcp/client.py`. `connect` is the only way to get one, and it gives one only as the service account `[gcp] service_account`, through its key at `[gcp] credentials_file`. Every check, the model list and the store of a secret go through it, which is why they are tested against the fake in `tests/gcp/gcp_fakes.py`. What changes the project crosses this seam only as text: the `gcloud` commands of `src/autobot/gcp/commands.py`, which the owner runs. Governed by [autobot-google-cloud-configuration-screen-SPEC.md](../specs/active/autobot-google-cloud-configuration-screen-SPEC.md).
 
 The wall UI seam of earlier versions of this document is withdrawn with the part (ADR 0006).

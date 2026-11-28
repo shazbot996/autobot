@@ -56,6 +56,17 @@ def heard(text: str, stretch: int) -> dict[str, Any]:
     }
 
 
+def turn(text: str, stretch: int) -> dict[str, Any]:
+    """What the listener publishes for a stretch said in its session."""
+    return {
+        "event": "turn",
+        "stretch": stretch,
+        "text": text,
+        "source": "local:tiny.en",
+        "at": AT,
+    }
+
+
 def woke(stretch: int) -> list[dict[str, Any]]:
     """What the listener publishes for a stretch that woke it."""
     return [
@@ -402,7 +413,7 @@ def test_the_protagonist_walks_the_tree_as_the_session_moves(
         lambda: harness.events.feed(*woke(1)),
         *[frame] * 8,
         look("agents"),
-        lambda: harness.events.feed(heard("weather", 2)),
+        lambda: harness.events.feed(turn("weather", 2)),
         *[frame] * 8,
         look("weather"),
         ESC,
@@ -447,7 +458,7 @@ def test_while_an_agent_runs_the_panel_is_its_view_and_no_map(tmp_path: Path) ->
         -1,
         lambda: harness.events.feed(*woke(1)),
         -1,
-        lambda: harness.events.feed(heard("what time is it", 2)),
+        lambda: harness.events.feed(turn("what time is it", 2)),
         *[frame] * 10,
         lambda: shots.append(harness.screen.text()),
         # The answer stays readable after the agent has ended...
@@ -487,7 +498,7 @@ def test_a_wake_ends_the_lingering_view_at_once(tmp_path: Path) -> None:
         -1,
         lambda: harness.events.feed(*woke(1)),
         -1,
-        lambda: harness.events.feed(heard("time", 2)),
+        lambda: harness.events.feed(turn("time", 2)),
         *[frame] * 80,
         lambda: shots.append(harness.screen.text()),
         lambda: harness.events.feed(*woke(3)),
@@ -523,7 +534,7 @@ def test_on_the_nuc_a_wake_and_echo_run_the_echo_on_the_screen(
         lambda: harness.events.feed(*woke(1)),
         -1,
         # The command, among other words, routes to the echo.
-        lambda: harness.events.feed(heard("please echo my voice", 2)),
+        lambda: harness.events.feed(turn("please echo my voice", 2)),
         -1,
         -1,
         # autobot speaks now: what is heard meanwhile is not shown.
@@ -553,3 +564,153 @@ def test_on_the_nuc_a_wake_and_echo_run_the_echo_on_the_screen(
     assert screen.saw("recorded 5.0 s of 5.0 s")
     # The recording went to no file.
     assert sorted(tmp_path.rglob("*")) == before
+
+
+# --- the control plane on the game screen (edge control plane spec EC-19) ------
+
+# Cancel and the server's state act at once; `stop talking` asks first.
+QUICK_REFLEXES = (
+    TREE
+    + """
+[[reflexes]]
+phrase = "cancel"
+action = "cancel"
+confirm = false
+
+[[reflexes]]
+phrase = "server status"
+action = "server"
+confirm = false
+
+[[reflexes]]
+phrase = "stop talking"
+action = "quiet"
+"""
+)
+
+
+def reflex(
+    stretch: int, phrase: str = "cancel", action: str = "cancel", latency_ms: int = 300
+) -> dict[str, Any]:
+    """What the listener publishes for a stretch that was a reflex."""
+    return {
+        "event": "reflex",
+        "stretch": stretch,
+        "phrase": phrase,
+        "action": action,
+        "latency_ms": latency_ms,
+        "at": AT,
+    }
+
+
+def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) -> None:
+    harness = make_harness(
+        tmp_path, [], hostname="nuc", rows=40, cols=120, config_text=TREE
+    )
+    clock = FakeClock()
+    harness.app.services.clock = clock
+    shots: list[str] = []
+
+    def frame() -> None:
+        clock.now += FRAME
+        shots.append(harness.screen.text())
+
+    harness.screen.keys = [
+        FACE,
+        -1,
+        lambda: shots.append(harness.screen.text()),
+        lambda: harness.events.feed(reflex(1)),
+        # The question is spoken, then its window of 5 s runs.
+        *[frame] * 70,
+        # A second cancel, heard slower than its budget.
+        lambda: harness.events.feed(reflex(2, latency_ms=1300)),
+        *[frame] * 3,
+        ESC,
+        "q",
+    ]
+    assert harness.run() == 0
+    # The five configured reflexes, each with its action, each asking first.
+    listed = "\n".join(map_rows(shots[0]))
+    for phrase, action in (
+        ("cancel", "cancel"),
+        ("check progress", "progress"),
+        ("stop talking", "quiet"),
+        ("repeat that", "repeat"),
+        ("server status", "server"),
+    ):
+        assert f'"{phrase}" -> {action}, asks first' in listed, phrase
+    # The reflex heard, its recognition time, and its window counting down.
+    heard = 'reflex "cancel" (cancel): recognised in 0.3 s'
+    assert any(heard in shot for shot in shots[1:])
+    windows = [
+        left
+        for shot in shots
+        for left in range(6)
+        if f'"Cancel everything?" yes or no: {left} s left' in shot
+    ]
+    assert windows and windows[0] == 5 and windows[-1] < 5
+    assert windows == sorted(windows, reverse=True)
+    # A row over its budget is one line.
+    over = "cancel: recognised after 1.3 s (budget 0.9 s)"
+    assert over in "\n".join(map_rows(shots[-1]))
+    assert 'reflex "cancel" (cancel): recognised in 1.3 s' in shots[-1]
+    assert all(
+        len(row) <= 120 for frame in harness.screen.frames for row in frame.splitlines()
+    )
+
+
+def test_a_barge_in_a_cancel_and_an_aside_each_leave_a_mark(tmp_path: Path) -> None:
+    harness = make_harness(
+        tmp_path, [], hostname="nuc", rows=40, cols=120, config_text=QUICK_REFLEXES
+    )
+    clock = FakeClock()
+    harness.app.services.clock = clock
+    shots: dict[str, str] = {}
+
+    def frame() -> None:
+        clock.now += FRAME
+
+    def look(name: str) -> Key:
+        return lambda: shots.__setitem__(name, harness.screen.text())
+
+    harness.screen.keys = [
+        FACE,
+        -1,
+        lambda: harness.events.feed(*woke(1)),
+        -1,
+        lambda: harness.events.feed(turn("time", 2)),
+        *[frame] * 5,
+        # The time agent speaks its answer: "stop talking" is heard over it.
+        lambda: harness.events.feed(reflex(3, "stop talking", "quiet")),
+        -1,
+        look("barge-in"),
+        # A cancel, which does not ask, takes its place and acts at once.
+        lambda: harness.events.feed(reflex(4)),
+        -1,
+        look("cancelled"),
+        *[frame] * 40,
+        look("later"),
+        lambda: harness.events.feed(reflex(5, "server status", "server")),
+        -1,
+        look("aside"),
+        ESC,
+        "q",
+    ]
+    assert harness.run() == 0
+    # Barge-in: a summary line, and the mark in the edge of the agent's view.
+    barge_in = shots["barge-in"]
+    assert 'Heard "stop talking" over my speech.' in barge_in
+    assert "┌─ time " in barge_in and "[barge-in]" in barge_in
+    # A cancel: its summary line, and the map at once, with the mark over him.
+    cancelled = shots["cancelled"]
+    assert "Cancelled." in cancelled
+    assert "[cancelled]" in "\n".join(map_rows(cancelled))
+    # The mark goes after a while; an aside sets its own.
+    assert "[cancelled]" not in shots["later"]
+    aside = shots["aside"]
+    assert "[aside]" in "\n".join(map_rows(aside))
+    # Its line in the summary: the server's state, as the main screen says it.
+    assert any(
+        line.startswith("║ server: ") or "│ server: " in line
+        for line in aside.splitlines()
+    )

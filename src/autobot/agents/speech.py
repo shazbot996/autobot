@@ -17,6 +17,19 @@ never blocks:
    the line with its one-line reason.
 5. **Done.** When playback ends the face shows what is heard again.
 
+Three things hold a line back (edge control plane spec EC-8 to EC-12):
+
+- **An aside.** While a side task's answer waits to be spoken, or is being
+  spoken (`FaceContext.aside`), a line whose render is ready waits before it
+  holds the listener's ears, so the aside plays in the gap. An aside itself
+  waits until autobot is silent, and once it plays its length is left out
+  of the session's clock (`FaceContext.aside_seconds`).
+- **A reflex's confirmation.** While one is open (`FaceContext.speech_waits`),
+  a line whose render is ready waits before it holds the listener's ears:
+  the line being spoken is finished, and the next ones wait for the answer.
+- **A hush.** A line started before `FaceContext.hush` (the `cancel` and
+  `quiet` reflexes) ends unsaid, and without an error, wherever it stood.
+
 `Reply` is an agent's whole answer (AG-4): the response's summary spoken by
 a `Speaker` and its detail laid out in the panel (`FaceContext.respond`). A
 summary that cannot be spoken is still shown, with the reason as one detail
@@ -54,17 +67,29 @@ def held(face: FaceContext, hold: Task) -> bool:
     return True
 
 
+def _unqueue(face: FaceContext, text: str) -> None:
+    """Take `text` off the face's queue of lines to be spoken, once."""
+    if text in face.speech:
+        face.speech.remove(text)
+
+
 class Speaker:
     """One line said in autobot's voice, from its render to the end of its playback."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, aside: bool = False) -> None:
         self.text = text
+        # True for a side task's answer: it plays in a gap of the others (EC-12).
+        self.aside = aside
+        # When playback began, on the face's clock; None before.
+        self.played_at: float | None = None
         # The one-line reason the line could not be spoken; empty otherwise.
         self.error = ""
         self._started = False
         self._done = False
         self._clip: Clip | None = None
         self._hold: Task | None = None
+        # The face's hush count when the line started: a hush since ends it.
+        self._hushes = 0
 
     @property
     def done(self) -> bool:
@@ -76,6 +101,7 @@ class Speaker:
         if self._started:
             return
         self._started = True
+        self._hushes = face.hushes
         face.voice.prepare(self.text)
         error = face.voice.error(self.text)
         if error:
@@ -87,6 +113,9 @@ class Speaker:
     def tick(self, face: FaceContext) -> None:
         if self._done or not self._started:
             return
+        if face.hushes != self._hushes:
+            self._hushed(face)
+            return
         if self._clip is None:
             clip = face.voice.clip(self.text)
             if clip is None:
@@ -94,9 +123,15 @@ class Speaker:
                 if error:
                     self._fail(face, error)
                 return
-            # It is being spoken: off the queue.
-            if face.speech and face.speech[0] == self.text:
-                face.speech.popleft()
+            if face.speech_waits:
+                # A reflex's confirmation is open: the line waits for its answer.
+                return
+            if not face.may_play(self):
+                # An aside is due first, or this aside waits for a gap.
+                return
+            # It is being spoken: off the queue, wherever it stood in it, as
+            # a reflex's question is spoken ahead of the lines that wait.
+            _unqueue(face, self.text)
             self._clip = clip
             self._hold = face.hold(clip.seconds)
         if self._hold is not None:
@@ -108,10 +143,22 @@ class Speaker:
             except FaceError as error:
                 self._fail(face, str(error))
                 return
+            self.played_at = face.clock()
+            if self.aside:
+                # The session's windows are lengthened by the aside's own length.
+                face.aside_seconds += self._clip.seconds
             face.react("speaking")
         if face.playing:
             return
         self._clip = None
+        face.release()
+        self._done = True
+
+    def _hushed(self, face: FaceContext) -> None:
+        """autobot was hushed: the line ends unsaid, and that is no error."""
+        _unqueue(face, self.text)
+        self._clip = None
+        self._hold = None
         face.release()
         self._done = True
 

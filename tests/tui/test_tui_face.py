@@ -23,6 +23,7 @@ from autobot.tui.face import (
     FaceModel,
     SummaryLine,
     SummaryPanel,
+    Voice,
     prompt_text,
 )
 from autobot.tui.face_reactions import ReactionSet, reaction_set
@@ -448,3 +449,113 @@ def test_closing_the_face_drops_the_experience_and_stops_its_sound(
     assert rig.audio.streams[0].closed
     assert not face.playing
     assert not rig.model.ticker.muted
+
+
+# --- reflexes, the speech gate and the hush (edge control plane spec EC-7 to EC-10) -----
+
+
+class Unfinished(FunctionTask):
+    """A render that never ends."""
+
+    def __init__(self, function: Any) -> None:
+        self.value = None
+        self._result = None
+        self._abandoned = False
+
+
+def reflex(stretch: int, phrase: str = "cancel", action: str = "cancel") -> Any:
+    return {
+        "event": "reflex",
+        "stretch": stretch,
+        "phrase": phrase,
+        "action": action,
+        "latency_ms": 300,
+        "at": AT,
+    }
+
+
+def test_a_render_still_under_way_is_discarded(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    voice = Voice(rig.voice, Unfinished, "en_US-joe-medium", tmp_path)
+    voice.prepare("Go ahead.")
+    voice.discard_pending()
+    assert voice.clip("Go ahead.") is None and voice.error("Go ahead.") == ""
+    # Asked for again, it is rendered anew; a finished render is kept.
+    rig.model.voice.prepare("Kept.")
+    rig.model.voice.discard_pending()
+    assert rig.model.voice.clip("Kept.") is not None
+
+
+def test_the_voice_renders_a_line_scrubbed_and_keys_it_by_the_line_shown(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    face = rig.model.context
+    face.say("Say autobot cancel to stop.")
+    assert rig.voice.calls[-1][0] == "Say cancel to stop."
+    assert face.summary.texts[-1] == "Say autobot cancel to stop."
+    assert list(face.speech) == ["Say autobot cancel to stop."]
+    assert face.voice.clip("Say autobot cancel to stop.") is not None
+    # A wake phrase with no reflex phrase after it is said as it is.
+    face.say("I am autobot.")
+    assert rig.voice.calls[-1][0] == "I am autobot."
+
+
+def test_a_reflex_is_taken_first_and_while_the_face_holds_the_listener(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.model.feed(heard("hey autobot", 1))
+    rig.model.context.hold(2.0)
+    rig.model.feed([reflex(2)])
+    pending = rig.model.reflexes.pending
+    assert pending is not None and pending.reflex.action == "cancel"
+    assert rig.model.context.speech_waits
+    # Its question is already being rendered.
+    assert ("Cancel everything?", "en_US-joe-medium", rig.models_root) in (
+        rig.voice.calls
+    )
+
+
+def test_a_line_waits_while_a_reflexs_confirmation_is_open(tmp_path: Path) -> None:
+    from autobot.agents.speech import Speaker
+
+    rig = Rig(tmp_path)
+    face = rig.model.context
+    face.speech_waits = True
+    speaker = Speaker("Go ahead.")
+    speaker.start(face)
+    rig.frames(1.0)
+    speaker.tick(face)
+    assert rig.runner.calls == [] and not face.playing and not speaker.done
+    assert list(face.speech) == ["Go ahead."]
+    face.speech_waits = False
+    speaker.tick(face)
+    assert rig.runner.calls == [listener_hold_argv(fixture_clip(VOICE_FIXTURE).seconds)]
+    assert face.playing and not face.speech
+
+
+def test_a_hush_ends_a_line_unsaid_and_without_an_error(tmp_path: Path) -> None:
+    from autobot.agents.speech import Speaker
+
+    rig = Rig(tmp_path)
+    face = rig.model.context
+    speaker = Speaker("Go ahead.")
+    speaker.start(face)
+    assert face.playing and rig.model.ticker.muted
+    # A line rendered and waiting, not yet played.
+    face.speech_waits = True
+    waiting = Speaker("Then this.")
+    waiting.start(face)
+    face.speech_waits = False
+    face.hush()
+    assert not face.playing and not rig.model.ticker.muted and not face.speech
+    speaker.tick(face)
+    waiting.tick(face)
+    assert speaker.done and waiting.done
+    assert speaker.error == waiting.error == ""
+    assert len(rig.audio.played) == 1
+    # A line started after the hush is spoken.
+    after = Speaker("After.")
+    after.start(face)
+    assert face.playing and len(rig.audio.played) == 2

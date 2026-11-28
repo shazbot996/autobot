@@ -26,3 +26,7 @@ gpu = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# The console's page, its script and its style are served from the package.
+[tool.setuptools.package-data]
+autobot_server = ["console/static/*"]

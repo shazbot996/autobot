@@ -1,0 +1,73 @@
+"""The console's renderings equal the NUC's own, from the shipped file (IC-24).
+
+The inference server's console shows the owner what the NUC would send: the
+core agent's system prompt and tools, and the agent list of a routing
+request. It cannot import `autobot` on `GAMEON1`, so it renders them again
+in `autobot_server.console.render`, from its own reading of `[[agents]]` and
+`[[routes]]`. This test runs on the NUC, where both packages are installed,
+and holds the two equal, so that the console never shows a prompt the NUC
+does not send.
+"""
+
+from __future__ import annotations
+
+from autobot.agents.core import handoff_agents, system_prompt, tools_of
+from autobot.cascade import route_request
+from autobot.config import AGENT_CORE, load_config, repo_root
+from autobot_server.console import nuc_config, render
+from autobot_server.contract import RouteRequest
+from autobot_server.profiles import DEFAULT_FORMAT_TEXT
+from autobot_server.route import ROUTE_SYSTEM, describe_agents
+from autobot_server.route import route_request as server_route_request
+
+SHIPPED = repo_root() / "config" / "autobot.toml"
+
+
+def test_the_core_agents_system_prompt_is_the_nucs() -> None:
+    config = load_config(SHIPPED)
+    read = nuc_config.read(SHIPPED)
+    core = read.agent(nuc_config.AGENT_CORE)
+    assert core is not None and nuc_config.AGENT_CORE == AGENT_CORE
+    rendered = render.core_system_prompt(
+        core, render.handoff_agents(read), DEFAULT_FORMAT_TEXT
+    )
+    assert rendered == system_prompt(config.agent(AGENT_CORE), handoff_agents(config))
+    # The handoff list is the same agents, in the same order.
+    assert [agent.name for agent in render.handoff_agents(read)] == [
+        agent.name for agent in handoff_agents(config)
+    ]
+
+
+def test_the_core_agents_tools_are_the_nucs() -> None:
+    config = load_config(SHIPPED)
+    core = nuc_config.read(SHIPPED).agent(nuc_config.AGENT_CORE)
+    assert core is not None
+    assert [tool.to_json() for tool in render.core_tools(core)] == [
+        tool.to_json() for tool in tools_of(config.agent(AGENT_CORE))
+    ]
+
+
+def test_the_route_agent_list_is_the_nucs() -> None:
+    config = load_config(SHIPPED)
+    mine = render.route_agents(nuc_config.read(SHIPPED))
+    theirs = route_request("x", config).agents
+    assert [agent.to_json() for agent in mine] == [agent.to_json() for agent in theirs]
+    # So the route prompt the console previews is the one the server builds
+    # from the NUC's request.
+    sent = server_route_request(RouteRequest(transcript="x", agents=mine))
+    assert render.route_preview(ROUTE_SYSTEM, mine) == sent.system
+    assert describe_agents(mine) in sent.system
+
+
+def test_every_agent_and_rule_the_nuc_has_is_in_the_file() -> None:
+    """The console reads the file only: a default the file leaves out would be unseen."""
+    config = load_config(SHIPPED)
+    read = nuc_config.read(SHIPPED)
+    assert [agent.name for agent in read.agents] == [
+        agent.name for agent in config.agents
+    ]
+    assert [(route.command, route.agent, route.mode) for route in read.routes] == [
+        (route.command, route.agent, route.mode) for route in config.routes
+    ]
+    for mine, theirs in zip(read.agents, config.agents, strict=True):
+        assert (mine.description, mine.prompt) == (theirs.description, theirs.prompt)

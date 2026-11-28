@@ -24,11 +24,11 @@ import os
 import select
 import socket
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Protocol
 
-from autobot_server.app import App, Response
+from autobot_server.app import Response
 
 # Every address of the host: the firewall rules, not the bind, keep the port
 # to the NUC (IS-13).
@@ -98,12 +98,35 @@ class HangUpWatch:
             return
 
 
+class Dispatch(Protocol):
+    """What the handler needs of an app: the server's `App`, or the console's."""
+
+    def handle(
+        self,
+        method: str,
+        path: str,
+        headers: Mapping[str, str],
+        body: bytes,
+        peer: str = "",
+    ) -> Response: ...
+
+    def refuse(
+        self,
+        method: str,
+        path: str,
+        size: int,
+        status: int,
+        message: str,
+        peer: str = "",
+    ) -> Response: ...
+
+
 class Server(ThreadingHTTPServer):
     """The HTTP server, holding the app every request is handed to."""
 
     daemon_threads = True
 
-    def __init__(self, app: App, port: int, address: str = BIND_ADDRESS):
+    def __init__(self, app: Dispatch, port: int, address: str = BIND_ADDRESS):
         self.app = app
         super().__init__((address, port), Handler)
 
@@ -200,6 +223,6 @@ def _close(body: object) -> None:
         closer()
 
 
-def serve(app: App, port: int, address: str = BIND_ADDRESS) -> Server:
+def serve(app: Dispatch, port: int, address: str = BIND_ADDRESS) -> Server:
     """The server bound to `address:port`; `serve_forever()` runs it."""
     return Server(app, port, address)

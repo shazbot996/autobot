@@ -16,7 +16,14 @@ from pathlib import Path
 from typing import Any
 
 from autobot_server.app import App, Endpoint, Response, json_response, request_json
-from autobot_server.contract import GpuMemory, Message, Segment, Tool
+from autobot_server.contract import (
+    GpuMemory,
+    Health,
+    Message,
+    Segment,
+    Tool,
+    contract_dir,
+)
 from autobot_server.gpu import GpuError
 from autobot_server.health import Status
 from autobot_server.job import Job, NotReady, Readiness
@@ -362,3 +369,77 @@ class FakeOllamaHttp:
     @property
     def paths(self) -> list[str]:
         return [path for path, _body in self.requests]
+
+
+class FakeServerLink:
+    """The server, as the console calls it: canned health, and every call counted."""
+
+    def __init__(self, health: Mapping[str, Any] | None = None):
+        path = contract_dir() / "health.json"
+        self.health_body: dict[str, Any] = dict(
+            health
+            if health is not None
+            else json.loads(path.read_text(encoding="utf-8"))
+        )
+        self.holds = 0
+        self.releases = 0
+        self.reloads = 0
+        self.held = False
+        # What a reload answers as loaded again.
+        self.reloaded: list[str] = ["route", "chat"]
+        self.routes: list[Mapping[str, Any]] = []
+        self.route_answer: dict[str, Any] = {}
+        self.chats: list[Mapping[str, Any]] = []
+        self.chat_lines: list[bytes] = []
+        self.replies: list[FakeReply] = []
+        # Raised by the next call, as a server that is away raises.
+        self.error: Exception | None = None
+
+    def _fail(self) -> None:
+        if self.error is not None:
+            raise self.error
+
+    def health(self) -> Health:
+        self._fail()
+        return Health.from_json(self.health_body)
+
+    def hold(self) -> dict[str, Any]:
+        self._fail()
+        self.holds += 1
+        self.held = True
+        return {"held": True, "held_until_seconds": 600.0, "reloaded": []}
+
+    def release(self) -> dict[str, Any]:
+        self._fail()
+        self.releases += 1
+        self.held = False
+        return {"held": False, "held_until_seconds": 0.0, "reloaded": []}
+
+    def reload(self) -> dict[str, Any]:
+        self._fail()
+        self.reloads += 1
+        return {"held": self.held, "held_until_seconds": 0.0, "reloaded": self.reloaded}
+
+    def route(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        self._fail()
+        self.routes.append(body)
+        return dict(self.route_answer)
+
+    def chat_stream(self, body: Mapping[str, Any]) -> FakeReply:
+        self._fail()
+        self.chats.append(body)
+        self.replies.append(FakeReply(self.chat_lines))
+        return self.replies[-1]
+
+
+class FakeCommand:
+    """A runner of read-only commands that answers what it is told to, and keeps the calls."""
+
+    def __init__(self, output: str = "", status: int = 0):
+        self.output = output
+        self.status = status
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, arguments: Sequence[str]) -> tuple[int, str]:
+        self.calls.append(tuple(arguments))
+        return self.status, self.output

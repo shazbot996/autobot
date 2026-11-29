@@ -20,6 +20,9 @@ provenance:
   - run: schiele/0255
     at: 2026-11-29T18:09:57.054Z
     mode: revise
+  - run: schiele/0257
+    at: 2026-11-29T18:15:24.787Z
+    mode: revise
 ---
 
 # autobot — the deck: a browser game console on branch.local, and the daemon behind it
@@ -211,7 +214,7 @@ The **deck** is a second face of autobot: a local web application served by the 
 31. **DK-31. An image is served from the session's own scratch, and is gone with the session.** An agent that shows an image writes it under `run/deck/<session>/`, and the daemon serves it to that session's device only, at a path that names the session. The directory is removed when the session returns to the root, and `run/deck/` is emptied when the daemon starts. No image is written anywhere else, kept, or served to another session. Reason: an image is the one piece of a response that must touch disk to be served; a scratch that dies with the session keeps TS-5's and AG-11's shape of keeping nothing.
 
 32. **DK-32. A `page` is an HTTPS address on the house LAN named in the agent's definition, and only that.** The daemon embeds a page only when its URL is listed in that agent's `[[agents]]` table (a `pages` list), its host is a private address on the house LAN or the NUC's own, and the scheme is `https`. An `http` URL is never framed: the deck is served from `https://branch.local:8443`, and Chrome blocks an `http` page framed inside it as mixed content. The page is shown in a sandboxed frame.
-    - **The camera view.** In the room session the camera agent keeps opening Firefox on the NUC's desktop, as built (AG-6). In a device session it starts only `make fourway-server` and returns the camera application's view as a `page` item. The view's URL stands in the camera agent's `pages` under the NUC's LAN hostnames, `branch.local` and `branch.lan`, never `localhost`, and the daemon frames the one under the name the device opened the deck by. How the view is served over `https` is still open (Open Questions).
+    - **The camera view.** In the room session the camera agent keeps opening Firefox on the NUC's desktop, as built (AG-6). In a device session it starts only `make fourway-server` and returns the camera application's view as a `page` item. The view's URL stands in the camera agent's `pages` under the NUC's LAN hostnames, `branch.local` and `branch.lan`, never `localhost`, and the daemon frames the one under the name the device opened the deck by. `make fourway-server` serves the view itself over `https`, with a server certificate signed by the deck's authority (DK-38), so the camera application streams its view to the device as it does today; the daemon does not proxy it (DK-4).
 
     Reason: an embedded page is the one place the deck would show something it did not draw, and a list in the definition, edited in the Agent editor (AG-10), keeps that an owner's choice, not a model's. A person in another room cannot see the NUC's desktop, and `localhost` on a phone is the phone itself. A device resolves only one of the two names (DK-38), so the frame uses the name that already worked for the deck.
 
@@ -301,6 +304,7 @@ The **deck** is a second face of autobot: a local web application served by the 
 - **Resolved.** DK-32 allowed an `http` page. The deck is served over HTTPS and Chrome blocks an `http` frame inside it as mixed content, so DK-32 now accepts only `https` URLs, and the camera view's way to HTTPS is left open.
 - **Resolved.** The camera view's URL is listed under both `branch.local` and `branch.lan`, and the daemon frames the one under the name the device opened the deck by. A device resolves only one of the two (DK-38), and that name is known to work for that device.
 - **Resolved.** The opening paragraph and DK-37 now give the deck's address with its port, 8443, to match DK-4.
+- **Resolved.** The camera view reaches HTTPS by `make fourway-server` serving it itself, with a certificate from the deck's authority, rather than by the daemon proxying it.
 
 ## Changes needed elsewhere
 
@@ -320,9 +324,10 @@ The **deck** is a second face of autobot: a local web application served by the 
 - **docs/specs/active/mother-s-voice-text-to-speech-on-the-inference-server-SPEC.md.** MV-9, MV-12, MV-14: Mother's server voice is played on a device as well, with the hold per source and Chrome's canceller as that device's reference.
 - **docs/specs/active/agent-sessions-SPEC.md and rules-first-routing-SPEC.md.** A session belongs to a device or to the room; the router runs in the daemon.
 - **config/autobot.toml.** Add `[deck]` with `port = 8443`, and an empty `[[devices]]` comment block. The camera agent gains `pages`, with the camera view's `https` URL under `branch.local` and `branch.lan`.
+- **assistant/ (the `fourway-server` of `make fourway-server`).** Serve the camera view over `https` with a server certificate signed by the deck's authority under `secrets/deck/`, naming `branch.local`, `branch.lan` and the NUC's LAN address, so the view streams to the device as it does today and Chrome frames it inside the deck.
 - **AGENTS.md.** Add the daemon, the deck, the `deck-*` targets, the Deck screen and the `source` field. Add to what agents never touch: `secrets/deck/` (all but the authority's certificate), approving a device, installing the authority on a device, and opening Chrome with a flag that disables certificate checks. The sentence "No web interface, PWA or wall UI is built (ADR 0006)" names the deck as the one exception, on the NUC, by the new ADR.
 - **README.md and CHANGELOG.md.** "Running it" gains `make deck-up`, the address `https://branch.local:8443`, trusting the certificate and approving a device. Record the deck, the daemon, per-device sessions and the move of the face under Unreleased.
 
 ## Open Questions
 
-- **The camera view over HTTPS.** Chrome will not frame the camera application's view inside the deck while it is served over `http` (DK-32), and the view can reach HTTPS in one of two ways. `make fourway-server` can serve it over `https`, or the daemon can serve the one allowlisted path under `https://branch.local:8443`, on the deck's own origin. Recommended: `fourway-server` serves the view over `https`, with a server certificate signed by the deck's authority under `secrets/deck/`. Every device already trusts that authority (DK-38), and the daemon stays out of proxying, which DK-4 rules out. This means a change to `fourway-server` under `assistant/`.
+- **Can `fourway-server` serve the camera view over `https` and stream it as it does now, and how does its token reach the framed page?** The owner wants the camera view streamed by `fourway-server` itself, and would be glad if that works, but did not know whether it can. It has not been checked against `assistant/`. The owner says the view uses a token today. DK-12 allows no secret in the page, and a `page` item's `url` is sent to the device (DK-30, DK-32). Whether the token can stay out of the URL the deck sends, or what else carries it, is not settled. If `fourway-server` cannot serve `https`, DK-32's camera view has no way into a device session.

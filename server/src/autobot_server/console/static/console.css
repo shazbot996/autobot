@@ -1,6 +1,29 @@
-/* The console's one stylesheet. Nothing is loaded from outside the console (IC-3). */
+/* The console's one stylesheet. Nothing is loaded from outside the console (IC-3).
+   The look is the publication's (MO-17): a bright page on a fine grid, thin
+   rules, spaced capitals in Michroma for display type, the three tier
+   colours, and one CRT panel, which is Mother's and nothing else's. */
+
+/* Michroma, served by the console itself; where it does not load, the system
+   sans-serif stands in. Its SIL OFL licence is michroma-OFL.txt, beside it. */
+@font-face {
+  font-family: "Michroma";
+  src: url("/static/michroma.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root {
+  /* The voice tiers: T1 autobot, T2 Mother, T3 the fleet. */
+  --tier1: #e8501c;
+  --tier2: #0f9d6b;
+  --tier3: #1f5fd6;
+  /* Mother's panel: green on black. */
+  --crt-ink: #35e08c;
+  --crt-dim: #1c7a4c;
+  --crt-ground: #050a07;
+  --grid: rgba(29, 31, 35, 0.045);
+  --display: "Michroma", system-ui, sans-serif;
   --ground: #f6f5f1;
   --panel: #ffffff;
   --ink: #1d1f23;
@@ -15,6 +38,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    --grid: rgba(232, 230, 225, 0.05);
     --ground: #17181b;
     --panel: #202226;
     --ink: #e8e6e1;
@@ -32,7 +56,12 @@
 
 body {
   margin: 0;
-  background: var(--ground);
+  background-color: var(--ground);
+  /* The fine grid of the console room. */
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 24px 24px;
   color: var(--ink);
   font: 15px/1.5 system-ui, "Segoe UI", sans-serif;
 }
@@ -47,8 +76,17 @@ header {
   background: var(--panel);
 }
 
-h1 { margin: 0; font-size: 1.1rem; }
-h2 { margin: 0 0 0.75rem; font-size: 1.2rem; }
+h1 { margin: 0; font-size: 0.95rem; }
+h2 { margin: 0 0 0.75rem; font-size: 1.05rem; }
+/* Display type: spaced capitals in Michroma. */
+h1, h2, .display {
+  font-family: var(--display);
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+}
+h2 { border-bottom: 1px solid var(--line); padding-bottom: 0.4rem; }
+.display { color: var(--tier2); }
 h3 { margin: 1.5rem 0 0.5rem; font-size: 1rem; }
 #where { margin: 0; color: var(--quiet); }
 
@@ -144,3 +182,29 @@ ul.lines { margin: 0.5rem 0; padding-left: 1.2rem; }
 #message.bad { font-weight: 600; }
 
 progress { width: 100%; max-width: 30rem; }
+
+/* The voice tiers, where a screen names one. */
+.tier1 { color: var(--tier1); }
+.tier2 { color: var(--tier2); }
+.tier3 { color: var(--tier3); }
+
+/* Mother's panel: a CRT, green on black with scan lines. It is hers alone:
+   the page puts this class only where an answer says "panel": "crt". */
+.crt {
+  color: var(--crt-ink);
+  background-color: var(--crt-ground);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 2px,
+    rgba(53, 224, 140, 0.07) 2px,
+    rgba(53, 224, 140, 0.07) 3px
+  );
+  border: 1px solid var(--crt-dim);
+  border-radius: 4px;
+  font-family: ui-monospace, Consolas, monospace;
+  text-shadow: 0 0 6px rgba(53, 224, 140, 0.45);
+}
+div.crt { padding: 0.5rem 0.75rem; min-height: 2.5rem; }
+div.crt p { margin: 0.25rem 0; }
+td.crt { border-radius: 0; text-shadow: none; }

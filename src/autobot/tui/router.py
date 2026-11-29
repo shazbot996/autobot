@@ -74,10 +74,13 @@ from dataclasses import dataclass
 
 from autobot.agents import confirm
 from autobot.agents.base import Agent, Launch
+from autobot.agents.personas import SPEAKER_DID_NOT_CATCH, speaker_persona
 from autobot.agents.registry import AGENTS
+from autobot.agents.speech import Speaker
 from autobot.agents.tree import LEVEL_AGENTS, LEVEL_ROOT
 from autobot.agents.words import action_keyword
 from autobot.cascade import (
+    TIER_KEYWORD,
     Decision,
     Notes,
     ServerRoute,
@@ -85,7 +88,7 @@ from autobot.cascade import (
     decide_fast,
     decide_slow,
 )
-from autobot.config import AGENT_CORE
+from autobot.config import AGENT_MOTHER
 from autobot.routing import Match, commands_text
 from autobot.tui.face import SKILL_CANCEL, Experience, FaceContext
 from autobot.tui.face_reactions import ReactionSet
@@ -103,6 +106,8 @@ LISTENING = "Listening for a command: say {commands}."
 WAITING = "waiting up to {seconds:g} s for a command"
 NO_MATCH = 'heard "{text}": no rule matched'
 ROUTED = "Routing to the {agent} agent."
+# Mother is named, as on every surface (MO-1). Shown, never spoken (MO-10).
+ROUTED_MOTHER = "Routing to Mother."
 NOTHING_HEARD = "No command heard. Say the wake phrase to try again."
 NO_RULES = "no routing rules are configured: add a [[routes]] entry"
 CANCELLED = "Cancelled."
@@ -118,8 +123,8 @@ KEYWORD = 'heard "{text}": the keyword {keyword}'
 # What the summary says when no tier is admitted and the core agent cannot
 # take the request (IS-17).
 DID_NOT_CATCH = "I didn't catch that."
-# The detail line of a request handed to the core agent.
-TO_CORE = "no tier matched -> core agent"
+# The detail line of a request handed to the core agent, Mother (MO-4).
+TO_CORE = "no cascade tier matched -> Mother"
 # The detail line of a decision that could not be made.
 NOT_DECIDED = "the cascade failed: {reason}"
 
@@ -174,6 +179,8 @@ class Router:
         # Tiers 2 and 3 at work on a transcript, off the frame: the task,
         # the transcript and the notes it leaves.
         self._deciding: tuple[FunctionTask, str, Notes] | None = None
+        # autobot's own line being said: "I didn't catch that." (MO-7).
+        self._saying: Speaker | None = None
         # The confirmation on the way in, while it is asked.
         self._confirmation: confirm.Confirmation | None = None
         # The listener's session: when it was last renewed and with which
@@ -257,6 +264,10 @@ class Router:
         if self._done:
             return
         self._keep_session(face)
+        if self._saying is not None:
+            self._saying.tick(face)
+            if self._saying.done:
+                self._saying = None
         if self._confirmation is not None:
             self._confirming(face)
         elif self.agent is not None:
@@ -380,12 +391,12 @@ class Router:
         for line in notes.lines:
             face.detail.append(line)
         watch = face.seams.watch
-        if AGENT_CORE in self._agents and watch is not None and watch.ready("chat"):
-            # autobot himself: no tier chose him, so his tier is 0 (IS-17, IS-19).
+        if AGENT_MOTHER in self._agents and watch is not None and watch.ready("chat"):
+            # Mother: no cascade tier chose her, so hers is 0 (IS-17, IS-19).
             self._route(
                 face,
                 Decision(
-                    agent=AGENT_CORE,
+                    agent=AGENT_MOTHER,
                     mode="",
                     parameters={},
                     tier=0,
@@ -394,7 +405,11 @@ class Router:
                 ),
             )
             return
-        face.summary.add(DID_NOT_CATCH)
+        # autobot's own line, in his own voice: no model is involved (MO-7).
+        self._saying = Speaker(
+            DID_NOT_CATCH, persona=speaker_persona(SPEAKER_DID_NOT_CATCH)
+        )
+        self._saying.start(face)
 
     # --- the command, and the confirmation on the way in --------------------------
 
@@ -407,7 +422,7 @@ class Router:
         self.decision = decision
         tier = decision.tier
         self.position = Position(LEVEL_AGENTS, name, PHASE_COMMAND, tier)
-        said = TO_CORE if name == AGENT_CORE and not tier else decision.describe()
+        said = TO_CORE if name == AGENT_MOTHER and not tier else decision.describe()
         face.detail.append(f'{said}, heard "{decision.transcript}"')
         face.heard.clear()
         definition = face.config.agent(name)
@@ -440,13 +455,19 @@ class Router:
         assert self.decision is not None
         decision = self.decision
         name = decision.agent
-        face.summary.add(ROUTED.format(agent=name))
+        face.summary.add(
+            ROUTED_MOTHER if name == AGENT_MOTHER else ROUTED.format(agent=name)
+        )
         face.heard.clear()
         launch = Launch(
             face.config.agent(name),
             decision.mode,
             decision.transcript,
             dict(decision.parameters),
+            # The rule's command, when a keyword rule brought the agent.
+            decision.route.command
+            if decision.route is not None and decision.tier == TIER_KEYWORD
+            else "",
         )
         experience = self._agents[name].make(launch)
         self.agent = experience

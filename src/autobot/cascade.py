@@ -42,7 +42,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from autobot.config import AGENT_CORE, AgentConfig, Config, ParameterValue, RouteConfig
+from autobot.config import (
+    AGENT_MOTHER,
+    AgentConfig,
+    Config,
+    ParameterValue,
+    RouteConfig,
+)
 from autobot.embedding import Embedder, EmbeddingError, similarity
 from autobot.routing import match_route
 from autobot.server.client import ServerClient, ServerUnavailable
@@ -88,7 +94,9 @@ class Decision:
             how = f'rule {self.number}: "{self.route.command}"'
         else:
             how = f"{self.confidence:.2f}"
-        text = f"tier {self.tier}: {how} -> {self.agent} agent"
+        # "cascade tier": a step of routing, not one of the voice tiers (MO-4).
+        who = "Mother" if self.agent == AGENT_MOTHER else f"{self.agent} agent"
+        text = f"cascade tier {self.tier}: {how} -> {who}"
         if self.mode:
             text += f" ({self.mode})"
         if self.parameters:
@@ -128,7 +136,7 @@ class Notes:
     lines: list[str] = field(default_factory=list)
 
     def add(self, tier: int, text: str) -> None:
-        self.lines.append(f"tier {tier}: {text}")
+        self.lines.append(f"cascade tier {tier}: {text}")
 
 
 # --- the agents' modes and the closed list ---------------------------------------
@@ -145,7 +153,7 @@ def agent_modes(config: Config, agent: str) -> tuple[str, ...]:
 
 def routable_agents(config: Config) -> tuple[AgentConfig, ...]:
     """The agents a tier may route to: every one defined but the core agent."""
-    return tuple(agent for agent in config.agents if agent.name != AGENT_CORE)
+    return tuple(agent for agent in config.agents if agent.name != AGENT_MOTHER)
 
 
 def route_request(transcript: str, config: Config) -> RouteRequest:
@@ -199,7 +207,9 @@ def _fits(kind: str, values: tuple[ParameterValue, ...], value: object) -> bool:
 
 def refusal(decision: Decision, config: Config) -> str:
     """Why the rules layer does not admit `decision`, in a few words; empty when it does."""
-    if decision.agent == AGENT_CORE:
+    if decision.agent == AGENT_MOTHER and decision.tier != TIER_KEYWORD:
+        # Mother is asked for by her command, at cascade tier 1 (MO-14), or
+        # is where what nothing takes goes; no other cascade tier picks her.
         return "the core agent is the default, not a route"
     try:
         definition = config.agent(decision.agent)

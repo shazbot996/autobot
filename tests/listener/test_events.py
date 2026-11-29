@@ -301,3 +301,40 @@ def test_a_second_listener_on_a_live_socket_is_refused(tmp_path: Path) -> None:
             EventPublisher(path, io.StringIO()).open()
         # The refusal must not have removed the live socket.
         assert path.exists()
+
+
+def test_a_transcript_and_a_turn_carry_how_long_ago_the_speech_ended() -> None:
+    """`latency_ms`, from the last voiced frame to the publish, as `reflex` has it (MO-12)."""
+    from autobot.listener.events import TurnEvent
+
+    at = TRANSCRIPT.at
+    turn = json.loads(
+        to_json_line(TurnEvent(9, "Why is the sky blue?", "local:tiny.en", at, 412))
+    )
+    assert turn["latency_ms"] == 412
+    assert list(turn) == ["event", "stretch", "text", "source", "latency_ms", "at"]
+    transcript = json.loads(
+        to_json_line(
+            TranscriptEvent(
+                TRANSCRIPT.phrase,
+                TRANSCRIPT.kind,
+                TRANSCRIPT.text,
+                TRANSCRIPT.stretch,
+                at,
+                385,
+            )
+        )
+    )
+    assert transcript["latency_ms"] == 385
+    assert list(transcript) == [
+        "event",
+        "phrase",
+        "kind",
+        "text",
+        "stretch",
+        "latency_ms",
+        "at",
+    ]
+    # A maker that does not know the last voiced frame leaves it out.
+    assert "latency_ms" not in json.loads(to_json_line(TRANSCRIPT))
+    assert TRANSCRIPT.latency_ms is None

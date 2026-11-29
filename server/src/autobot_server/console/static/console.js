@@ -378,7 +378,7 @@ function drawStatus(data) {
           el(
             "tr",
             {},
-            el("td", {}, job.name),
+            el("td", { class: job.panel || "" }, job.title ? job.title + " (" + job.name + ")" : job.name),
             el("td", { class: job.ready ? "good" : "bad" }, job.ready ? "ready" : "not ready"),
             el("td", {}, job.model),
             el("td", {}, job.reason)
@@ -665,10 +665,12 @@ function drawPrompts(data) {
     data.nuc_error && el("p", { class: "bad" }, data.nuc_error),
     el("h3", {}, "The route prompt as the model reads it (read-only)"),
     el("pre", {}, data.route_preview),
-    el("h3", {}, "The core agent's system prompt, as the NUC sends it (read-only)"),
-    el("pre", {}, data.core_prompt),
-    el("h3", {}, "The core agent's tools (read-only)"),
-    data.core_tools.length ? el("pre", {}, JSON.stringify(data.core_tools, null, 2)) : el("p", { class: "note" }, "the core agent has no tools")
+    el("h3", { class: "display" }, data.core.title),
+    el("p", { class: "note" }, data.core.title + "'s system prompt, as the NUC sends it (read-only)"),
+    // Her panel is drawn as the answer says, and only where it says so.
+    el("pre", { class: data.core.panel || "" }, data.core_prompt),
+    el("h3", {}, data.core.title + "'s tools (read-only)"),
+    data.core_tools.length ? el("pre", {}, JSON.stringify(data.core_tools, null, 2)) : el("p", { class: "note" }, data.core.title + " has no tools")
   );
 }
 
@@ -801,8 +803,9 @@ function drawPlayground(data) {
     });
 
   // Chat.
-  const said = el("div", {});
-  const answering = el("pre", {}, "");
+  // The chat is with Mother: her panel, as the answer says.
+  const said = el("div", { class: data.chat.panel || "" });
+  const answering = el("pre", { class: data.chat.panel || "" }, "");
   const figures = el("p", { class: "note" }, "");
   const message = el("textarea", { "aria-label": "Your message", placeholder: "Say something to autobot" });
   const drawConversation = () =>
@@ -841,7 +844,7 @@ function drawPlayground(data) {
 
   // Dry run.
   const request = el("input", { type: "text", placeholder: "set a timer for ten minutes", "aria-label": "Request" });
-  const schema = el("textarea", { "aria-label": "Tool schema", placeholder: "A tool schema as JSON, or empty for the core agent's own tools" });
+  const schema = el("textarea", { "aria-label": "Tool schema", placeholder: "A tool schema as JSON, or empty for Mother's own tools" });
   const calls = el("div", {});
   const dryRun = () => {
     let tools = null;
@@ -874,7 +877,8 @@ function drawPlayground(data) {
     el("h3", {}, "Routing"),
     el("div", { class: "row" }, transcript, el("button", { type: "button", class: "primary", onclick: route }, "Route")),
     routed,
-    el("h3", {}, "Chat"),
+    el("h3", { class: "display" }, data.chat.title),
+    el("p", { class: "note" }, "A chat with " + data.chat.title + ", as the NUC would ask her."),
     said,
     answering,
     figures,

@@ -21,15 +21,18 @@ from agents.agent_fakes import (
     FakeTool,
     fake_models,
 )
+from autobot.agents.base import Launch
 from autobot.agents.core import (
     ENDED,
     FIRST_TOKEN,
+    FIRST_WORD,
     HANDOFF_CUE,
     LISTENING,
     NOT_CONFIRMED,
+    OVER_BUDGET,
+    REACHED_BY_FALL_THROUGH,
     THINKING,
     TOO_MANY_ROUNDS,
-    TURN_QUIET_SECONDS,
     Core,
     SummaryStream,
     estimate_tokens,
@@ -44,7 +47,7 @@ from autobot.agents.gemini import ChatAnswer, ModelError, Token
 from autobot.agents.local_model import Cancelled, ServerModel
 from autobot.agents.models import first_answer
 from autobot.agents.registry import AGENTS
-from autobot.config import AGENT_CORE, CORE_PROMPT, QUESTION_PROMPT
+from autobot.config import AGENT_MOTHER, MOTHER_PROMPT, QUESTION_PROMPT, TimingConfig
 from autobot.server.contract import ChatRequest, Message, ToolCall
 from autobot.server.watch import DOWN
 from autobot.tui.face import Seams
@@ -52,6 +55,9 @@ from autobot.tui.runner import FunctionTask
 from server.server_fakes import FakeTransport, FakeWatch, client_on, example
 
 SAID = "how are you today"
+
+# The pause before a later turn is taken: `[timing] turn_quiet_seconds`.
+TURN_QUIET_SECONDS = TimingConfig().turn_quiet_seconds
 
 
 def reply(summary: str, *detail: str, **more: object) -> ChatAnswer:
@@ -80,7 +86,7 @@ def rig_with(
 
 
 def start(rig: AgentRig, said: str = SAID) -> Core:
-    agent = rig.run(AGENT_CORE, said)
+    agent = rig.run(AGENT_MOTHER, said)
     assert isinstance(agent, Core)
     return agent
 
@@ -99,8 +105,8 @@ def until(rig: AgentRig, agent: Core, stage: str, limit: float = 30.0) -> None:
 
 def test_the_core_agent_is_registered_and_makes_a_core(tmp_path: Path) -> None:
     rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]))
-    assert isinstance(AGENTS[AGENT_CORE].make(rig.launch(AGENT_CORE, SAID)), Core)
-    assert AGENTS[AGENT_CORE].uses_model and AGENTS[AGENT_CORE].sends_requests
+    assert isinstance(AGENTS[AGENT_MOTHER].make(rig.launch(AGENT_MOTHER, SAID)), Core)
+    assert AGENTS[AGENT_MOTHER].uses_model and AGENTS[AGENT_MOTHER].sends_requests
 
 
 def test_a_turn_is_answered_by_the_local_model_and_spoken(tmp_path: Path) -> None:
@@ -115,7 +121,7 @@ def test_a_turn_is_answered_by_the_local_model_and_spoken(tmp_path: Path) -> Non
     assert rig.detail[2].startswith("first token after ")
     (request,) = local.chats
     assert request.stream is True
-    assert request.system.startswith(CORE_PROMPT.rstrip())
+    assert request.system.startswith(MOTHER_PROMPT.rstrip())
     assert '{"summary": "...", "detail": ["...", "..."]}' in request.system
     assert request.messages == (Message(role="user", content=SAID),)
     assert request.response_schema == response_schema(["question"])
@@ -343,7 +349,7 @@ def test_a_request_closed_by_close_all_is_cancelled_and_ends_the_chain(
         "local": lambda config, repo: model,
     }
     answered = first_answer(
-        rig.config.agent(AGENT_CORE),
+        rig.config.agent(AGENT_MOTHER),
         rig.face.seams,
         rig.config,
         rig.repo,
@@ -385,7 +391,7 @@ def test_a_long_conversation_is_trimmed_in_the_request(tmp_path: Path) -> None:
         extra="[server]\nllm_context = 2048\n",
         seams=Seams(models=fake_models(local=FakeModel()), watch=FakeWatch()),
     )
-    agent = Core(rig.launch(AGENT_CORE, "hello"))
+    agent = Core(rig.launch(AGENT_MOTHER, "hello"))
     for number in range(40):
         agent.messages.append(
             Message(role="user", content=f"turn {number} " + "x" * 300)
@@ -542,7 +548,7 @@ def test_the_closed_list_is_the_agents_whose_model_is_gemini(tmp_path: Path) -> 
     schema = response_schema(["question"])
     assert schema == example("chat-request.json")["response_schema"]
     assert "handoff" not in response_schema([])["properties"]
-    prompt = system_prompt(rig.config.agent(AGENT_CORE), handoff_agents(rig.config))
+    prompt = system_prompt(rig.config.agent(AGENT_MOTHER), handoff_agents(rig.config))
     assert "- question: Asks a language model your question" in prompt
     content = json.dumps({"summary": "x", "detail": [], "handoff": HANDOFF})
     assert read_handoff(content, ["question"]) == (
@@ -561,11 +567,11 @@ def test_the_closed_list_is_the_agents_whose_model_is_gemini(tmp_path: Path) -> 
 
 WITH_TOOL = f'''
 [[agents]]
-name = "core"
+name = "mother"
 model = "local"
 fallback = ["gemini", "the server is away"]
 prompt = """
-{CORE_PROMPT}"""
+{MOTHER_PROMPT}"""
 
 [[agents.tools]]
 name = "set_timer"
@@ -718,7 +724,7 @@ def test_an_empty_answer_is_one_line_of_trouble(tmp_path: Path) -> None:
 def test_with_no_model_at_all_it_says_why(tmp_path: Path) -> None:
     rig = AgentRig(
         tmp_path,
-        extra='[[agents]]\nname = "core"\nmodel = "local"\nfallback = []\n',
+        extra='[[agents]]\nname = "mother"\nmodel = "local"\nfallback = []\n',
         seams=Seams(watch=FakeWatch()),
     )
     agent = start(rig)
@@ -734,3 +740,224 @@ def test_the_owners_words_are_squeezed(tmp_path: Path, said: str) -> None:
     until(rig, agent, "listening")
     assert local.chats[0].messages[0].content == "how are you"
     assert agent.messages[0] == Message(role="user", content="how are you")
+
+
+# --- Mother: her voice, her command, what brought her, her first word (MO-7, MO-11 to MO-15)
+
+JOE = "en_US-joe-medium"
+LESSAC = "en_US-lessac-medium"
+
+
+def by_command(rig: AgentRig, said: str) -> Core:
+    """Start her as the router does when the `mother` rule matched in `said`."""
+    launch = Launch(rig.config.agent(AGENT_MOTHER), "", said, command="mother")
+    agent = rig.start(AGENTS[AGENT_MOTHER].make(launch))
+    assert isinstance(agent, Core)
+    return agent
+
+
+def test_everything_she_says_is_in_her_own_voice(tmp_path: Path) -> None:
+    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("I am well. And you?")]))
+    agent = start(rig)
+    until(rig, agent, "listening")
+    assert rig.voice.voices == [("I am well.", LESSAC), ("And you?", LESSAC)]
+    assert REACHED_BY_FALL_THROUGH == "reached by fall-through"
+
+
+def test_asked_for_by_name_her_first_turn_is_the_whole_utterance(
+    tmp_path: Path,
+) -> None:
+    local = FakeModel(replies=[reply("Sunlight scatters in the air.")])
+    rig = rig_with(tmp_path, local=local)
+    agent = by_command(rig, "ask mother why the sky is blue")
+    # What brought her is said in the panel, before anything else of the turn.
+    assert rig.detail[:2] == [
+        "reached by the mother command",
+        'you: "ask mother why the sky is blue"',
+    ]
+    until(rig, agent, "listening")
+    (request,) = local.chats
+    assert request.messages == (
+        Message(role="user", content="ask mother why the sky is blue"),
+    )
+    assert rig.voice.voices == [("Sunlight scatters in the air.", LESSAC)]
+
+
+def test_a_fall_through_says_so_in_the_panel(tmp_path: Path) -> None:
+    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]))
+    start(rig, "tell me about the tides")
+    assert rig.detail[:2] == [
+        "reached by fall-through",
+        'you: "tell me about the tides"',
+    ]
+
+
+@pytest.mark.parametrize("said", ["mother", "Mother.", "  MOTHER!  "])
+def test_mother_said_alone_opens_her_session_silently(
+    tmp_path: Path, said: str
+) -> None:
+    local = FakeModel(replies=[reply("Sunlight scatters in the air.")])
+    rig = rig_with(tmp_path, local=local)
+    agent = by_command(rig, said)
+    rig.frames(1.0)
+    # Nothing is asked and nothing is said: she listens, and the panel is the sign.
+    assert agent.stage == "listening" and agent.waiting_on == "you"
+    assert rig.voice.said == [] and not rig.face.speech
+    assert local.chats == [] and agent.messages == []
+    assert LISTENING not in rig.summary and THINKING not in rig.summary
+    assert rig.detail == ["reached by the mother command"]
+    # The next thing the owner says is her first turn.
+    rig.hear("why is the sky blue")
+    rig.frames(TURN_QUIET_SECONDS + 0.3)
+    until(rig, agent, "listening")
+    assert local.chats[0].messages == (
+        Message(role="user", content="why is the sky blue"),
+    )
+    assert rig.voice.voices == [("Sunlight scatters in the air.", LESSAC)]
+
+
+def test_with_the_server_away_the_command_still_reaches_her_and_gemini_speaks_as_her(
+    tmp_path: Path,
+) -> None:
+    local = FakeModel(replies=[reply("Fine.")])
+    gemini = FakeModel(replies=[ChatAnswer('{"summary": "It scatters blue light."}')])
+    rig = rig_with(tmp_path, local=local, gemini=gemini, watch=FakeWatch(DOWN))
+    agent = by_command(rig, "mother why is the sky blue")
+    until(rig, agent, "listening")
+    # Her chain passed over the home model, and her fallback answered in her voice.
+    assert local.chats == [] and len(gemini.chats) == 1
+    assert rig.voice.voices == [("It scatters blue light.", LESSAC)]
+    assert "answered by the gemini model" in rig.detail
+
+
+def test_her_chains_spoken_line_is_in_her_voice_too(tmp_path: Path) -> None:
+    rig = rig_with(
+        tmp_path, local=FakeModel(replies=[reply("Fine.")]), watch=FakeWatch(DOWN)
+    )
+    agent = by_command(rig, "mother are you there")
+    rig.finish(agent)
+    assert rig.voice.voices == [("the server is away", LESSAC)]
+
+
+def test_a_handed_off_answer_is_hers_and_the_confirmation_before_it_is_autobots(
+    tmp_path: Path,
+) -> None:
+    local = FakeModel(replies=[reply("Let me ask about that.", handoff=HANDOFF)])
+    gemini = FakeModel(answer='{"summary": "About 384,400 km.", "detail": ["far"]}')
+    rig = rig_with(tmp_path, local=local, gemini=gemini, extra=ASK_FIRST)
+    agent = start(rig, "how far is the moon")
+    until(rig, agent, "confirming")
+    rig.frames(2.0)
+    rig.hear("yes")
+    until(rig, agent, "listening")
+    spoken = dict(rig.voice.voices)
+    # Her line, and the question agent's answer as she speaks it (MO-7).
+    assert spoken["Let me ask about that."] == LESSAC
+    assert spoken["About 384,400 km."] == LESSAC
+    # The confirmation is control: autobot's own voice, inside her session (MO-16).
+    assert spoken["This may cost a few cents. Ask?"] == JOE
+
+
+def test_the_question_agent_reached_by_its_own_keyword_speaks_as_autobot(
+    tmp_path: Path,
+) -> None:
+    rig = rig_with(tmp_path, gemini=FakeModel(answer="It is far."))
+    assert rig.config.agent("question").voice == "reflex"
+    assert rig.config.agent(AGENT_MOTHER).voice == "mother"
+
+
+def test_her_first_word_is_timed_from_the_end_of_the_owners_speech(
+    tmp_path: Path,
+) -> None:
+    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]))
+    # The owner stopped speaking 1.2 s before she was started.
+    rig.face.speech_ended_at = rig.clock.now - 1.2
+    agent = start(rig)
+    until(rig, agent, "listening")
+    assert agent.first_word_seconds is not None
+    assert 1.2 <= agent.first_word_seconds < 1.6
+    line = FIRST_WORD.format(seconds=agent.first_word_seconds)
+    assert line in rig.detail and line.startswith("first word after 1.")
+    # Beside the time to the first token, and within the budget: no other line.
+    assert any(text.startswith("first token after ") for text in rig.detail)
+    assert not any(text.startswith("over budget") for text in rig.detail)
+
+
+def test_a_first_word_over_the_budget_is_one_line_and_not_an_error(
+    tmp_path: Path,
+) -> None:
+    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]))
+    rig.face.speech_ended_at = rig.clock.now - 2.3
+    agent = start(rig)
+    until(rig, agent, "listening")
+    assert agent.first_word_seconds is not None
+    assert 2.29 < agent.first_word_seconds < 2.7
+    (over,) = [text for text in rig.detail if text.startswith("over budget")]
+    assert over == OVER_BUDGET.format(seconds=agent.first_word_seconds, budget=2.0)
+    assert over.startswith("over budget: first word after 2.") and over.endswith(
+        "(budget 2.0 s)"
+    )
+    # A slow turn is not trouble: she answered, and she listens.
+    assert rig.troubles == [] and rig.voice.said == ["Fine."]
+    assert agent.stage == "listening"
+
+
+def test_the_budget_and_the_pause_are_the_configured_ones(tmp_path: Path) -> None:
+    timing = "\n[timing]\nturn_quiet_seconds = 0.4\nfirst_word_budget_seconds = 5.0\n"
+    local = FakeModel(replies=[reply("Fine."), reply("Yes.")])
+    rig = rig_with(tmp_path, local=local, extra=timing)
+    rig.face.speech_ended_at = rig.clock.now - 2.3
+    agent = start(rig)
+    until(rig, agent, "listening")
+    # 2.3 s is inside a budget of 5.0 s.
+    assert not any(text.startswith("over budget") for text in rig.detail)
+    # A later turn is taken after 0.4 s of quiet, not 1.2 s.
+    rig.hear("and tomorrow")
+    rig.frames(0.6)
+    assert len(local.chats) == 2
+
+
+def test_a_later_turn_is_timed_from_the_end_of_that_turn(tmp_path: Path) -> None:
+    local = FakeModel(replies=[reply("Fine."), reply("Yes.")])
+    rig = rig_with(tmp_path, local=local)
+    agent = start(rig)
+    until(rig, agent, "listening")
+    # Nothing said when the first turn's speech ended: nothing was counted from.
+    assert agent.first_word_seconds is None
+    rig.hear("and tomorrow")
+    rig.face.speech_ended_at = rig.clock.now
+    rig.frames(TURN_QUIET_SECONDS + 0.3)
+    until(rig, agent, "listening")
+    # The pause she waited for is part of the time, as the owner waits through it.
+    assert agent.first_word_seconds is not None
+    assert agent.first_word_seconds >= TURN_QUIET_SECONDS
+
+
+def test_her_answers_two_parts_go_to_her_view(tmp_path: Path) -> None:
+    """The narrative she speaks, and the content she chose to show beside it (MO-27)."""
+    local = FakeModel(
+        replies=[
+            reply("Air scatters blue light.", "Rayleigh scattering", "blue ~450 nm"),
+            reply("At sunset the path is longer.", "sunset: red"),
+        ]
+    )
+    rig = rig_with(tmp_path, local=local)
+    agent = start(rig, "why is the sky blue")
+    until(rig, agent, "listening")
+    assert rig.face.narrative == ["Air scatters blue light."]
+    assert rig.face.content == ["Rayleigh scattering", "blue ~450 nm"]
+    rig.hear("and at sunset")
+    rig.frames(TURN_QUIET_SECONDS + 0.3)
+    until(rig, agent, "listening")
+    # Her transcript grows; the content is the latest answer's.
+    assert rig.face.narrative == [
+        "Air scatters blue light.",
+        "At sunset the path is longer.",
+    ]
+    assert rig.face.content == ["sunset: red"]
+    # Only the narrative was spoken: the content is shown, never said.
+    assert "Rayleigh scattering" not in rig.voice.said
+    assert rig.voice.said == [
+        "Air scatters blue light.",
+        "At sunset the path is longer.",
+    ]

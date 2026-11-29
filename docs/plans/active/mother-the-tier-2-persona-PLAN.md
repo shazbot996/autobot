@@ -4,6 +4,22 @@ type: plan
 title: Mother, the Tier 2 persona
 authority: prescriptive
 status: active
+steps:
+  total: 11
+  completed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  current: 12
+  status:
+    1: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T14:35:22Z" }
+    2: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T14:35:22Z" }
+    3: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T14:40:32Z" }
+    5: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T14:45:00Z" }
+    4: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T14:52:49Z" }
+    6: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T14:57:59Z" }
+    7: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T15:02:56Z" }
+    8: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T15:10:29Z" }
+    9: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T15:13:53Z" }
+    10: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T15:17:51Z" }
+    11: { state: "completed", written: "schiele/mother-the-tier-2-persona-plan-all-eleven-steps", at: "2026-11-29T15:21:59Z" }
 describes:
   - config/autobot.toml
   - src/autobot/config.py
@@ -65,6 +81,9 @@ provenance:
     mode: revise
   - run: schiele/0243
     at: 2026-11-29T14:22:01.657Z
+    mode: revise
+  - written: schiele/mother-the-tier-2-persona-plan-all-eleven-steps
+    at: 2026-11-29T14:35:22Z
     mode: revise
 ---
 

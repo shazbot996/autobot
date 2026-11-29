@@ -98,7 +98,7 @@ def route_answer(agent: str, confidence: float = 0.9, **more: Any) -> dict[str, 
     }
 
 
-# --- tier 1 ---------------------------------------------------------------------
+# --- cascade tier 1 ---------------------------------------------------------------------
 
 
 def test_a_keyword_decides_at_once_and_asks_nobody(tmp_path: Path) -> None:
@@ -111,15 +111,15 @@ def test_a_keyword_decides_at_once_and_asks_nobody(tmp_path: Path) -> None:
         "forecast",
         TIER_KEYWORD,
     )
-    assert decision.confidence == 1.0 and decision.number == 3
+    assert decision.confidence == 1.0 and decision.number == 4
     assert decision.describe() == (
-        'tier 1: rule 3: "forecast" -> weather agent (forecast)'
+        'cascade tier 1: rule 4: "forecast" -> weather agent (forecast)'
     )
     assert embedder.calls == [] and transport.sent == []
     assert decide_fast("nothing like a command", config()) is None
 
 
-# --- tier 2 ---------------------------------------------------------------------
+# --- cascade tier 2 ---------------------------------------------------------------------
 
 
 def test_a_sentence_near_a_command_is_routed_by_tier_2(tmp_path: Path) -> None:
@@ -129,7 +129,7 @@ def test_a_sentence_near_a_command_is_routed_by_tier_2(tmp_path: Path) -> None:
     assert decision is not None
     assert (decision.agent, decision.tier) == ("weather", TIER_SEMANTIC)
     assert decision.confidence == pytest.approx(0.81)
-    assert decision.describe() == "tier 2: 0.81 -> weather agent"
+    assert decision.describe() == "cascade tier 2: 0.81 -> weather agent"
     # Admitted on the NUC: the server was not asked.
     assert transport.sent == []
 
@@ -159,7 +159,9 @@ def test_tier_2_under_its_threshold_is_refused_with_a_note(tmp_path: Path) -> No
     embedder = FakeEmbedder({OUTSIDE: ("weather", 0.41)})
     notes = Notes()
     assert decide_slow(OUTSIDE, config(), embedder, None, notes) is None
-    assert notes.lines == ["tier 2: weather refused: 0.41 is under the threshold 0.6"]
+    assert notes.lines == [
+        "cascade tier 2: weather refused: 0.41 is under the threshold 0.6"
+    ]
 
 
 def test_tier_2_works_while_the_server_is_away(tmp_path: Path) -> None:
@@ -178,10 +180,12 @@ def test_a_missing_embedding_model_is_a_note_and_tier_3_still_runs(
     notes = Notes()
     decision = decide(OUTSIDE, config(), embedder, router, notes)
     assert decision is not None and decision.tier == TIER_SERVER
-    assert notes.lines == ["tier 2: embedding model file is missing: model_int8.onnx"]
+    assert notes.lines == [
+        "cascade tier 2: embedding model file is missing: model_int8.onnx"
+    ]
 
 
-# --- tier 3 ---------------------------------------------------------------------
+# --- cascade tier 3 ---------------------------------------------------------------------
 
 
 def test_tier_3_asks_the_server_with_the_closed_list(tmp_path: Path) -> None:
@@ -195,14 +199,14 @@ def test_tier_3_asks_the_server_with_the_closed_list(tmp_path: Path) -> None:
         TIER_SERVER,
         {"day": "today"},
     )
-    assert decision.describe() == "tier 3: 0.86 -> weather agent [day=today]"
+    assert decision.describe() == "cascade tier 3: 0.86 -> weather agent [day=today]"
     (sent,) = transport.sent
     assert (sent.path, sent.timeout) == ("/v1/route", 1.5)
     request = RouteRequest.from_json(sent.body)
     assert request.transcript == "will I need an umbrella"
     names = [agent.name for agent in request.agents]
     # Every agent but the core agent, which is the default and not a route.
-    assert "weather" in names and "time" in names and "core" not in names
+    assert "weather" in names and "time" in names and "mother" not in names
     weather = next(agent for agent in request.agents if agent.name == "weather")
     assert weather.commands == ("weather", "forecast")
     assert weather.modes == ("forecast",)
@@ -225,8 +229,8 @@ def test_the_request_of_the_shipped_shape_matches_the_contract_example() -> None
     [
         (route_answer("lights"), "lights refused: lights is not an agent"),
         (
-            route_answer("core"),
-            "core refused: the core agent is the default, not a route",
+            route_answer("mother"),
+            "mother refused: the core agent is the default, not a route",
         ),
         (
             route_answer("time", mode="forecast", parameters={"zone": "utc"}),
@@ -253,14 +257,14 @@ def test_the_rules_layer_refuses_what_it_cannot_admit(
     router, _transport = server(tmp_path, answer)
     notes = Notes()
     assert decide("do something", config(SLOTS), None, router, notes) is None
-    assert notes.lines == [f"tier 3: {why}"]
+    assert notes.lines == [f"cascade tier 3: {why}"]
 
 
 def test_none_from_the_server_is_no_decision(tmp_path: Path) -> None:
     router, _transport = server(tmp_path, route_answer("none", 0.9))
     notes = Notes()
     assert decide("how are you", config(), None, router, notes) is None
-    assert notes.lines == ["tier 3: no agent fits"]
+    assert notes.lines == ["cascade tier 3: no agent fits"]
 
 
 def test_the_server_is_not_asked_while_its_route_job_is_not_ready(
@@ -277,7 +281,7 @@ def test_a_server_that_times_out_is_a_note_and_no_decision(tmp_path: Path) -> No
     transport.error = TimeoutError("timed out")
     notes = Notes()
     assert decide("do something", config(), None, router, notes) is None
-    assert notes.lines == ["tier 3: the server is away: timed out"]
+    assert notes.lines == ["cascade tier 3: the server is away: timed out"]
     # The request was made once and not tried again.
     assert len(transport.sent) == 1
 
@@ -295,7 +299,9 @@ def test_a_keyword_cannot_fill_a_required_slot_so_the_next_tier_is_asked(
     decision = decide("what time is it", config(SLOTS), None, router, notes)
     assert decision is not None
     assert (decision.tier, decision.parameters) == (TIER_SERVER, {"zone": "utc"})
-    assert notes.lines == ["tier 1: time refused: the time agent needs its zone"]
+    assert notes.lines == [
+        "cascade tier 1: time refused: the time agent needs its zone"
+    ]
 
 
 def test_admit_is_the_one_check_of_every_tier() -> None:

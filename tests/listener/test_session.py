@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import wave
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -197,7 +198,17 @@ class Rig:
         self.feed(len(SPOKEN) - 15)
 
     def turns(self) -> list[TurnEvent]:
-        return [event for event in self.published if isinstance(event, TurnEvent)]
+        """The turns published, without their latency, which `latencies` gives."""
+        return [
+            replace(event, latency_ms=None)
+            for event in self.published
+            if isinstance(event, TurnEvent)
+        ]
+
+    def latencies(self) -> list[int | None]:
+        return [
+            event.latency_ms for event in self.published if isinstance(event, TurnEvent)
+        ]
 
 
 def sent_frames(audio: bytes) -> npt.NDArray[np.int16]:
@@ -247,6 +258,9 @@ def test_with_stt_off_the_turn_is_the_reflex_listeners_local_transcript() -> Non
     rig.session.work(timeout=0.0)
     assert client.sent == []
     assert rig.turns() == [TurnEvent(2, "echo that", LOCAL_SOURCE, FIXED_TIME)]
+    # From the stretch's last voiced frame to the publish (MO-12).
+    (latency,) = rig.latencies()
+    assert latency is not None and latency > 0
     assert LOCAL_SOURCE == "local:tiny.en"
     assert rig.transcriber.calls == 2
 
@@ -505,8 +519,13 @@ def test_the_wav_is_16_khz_mono_16_bit() -> None:
 
 
 def test_the_turn_line() -> None:
-    line = to_json_line(TurnEvent(9, "Echo that.", f"server:{MODEL}", FIXED_TIME))
+    line = to_json_line(TurnEvent(9, "Echo that.", f"server:{MODEL}", FIXED_TIME, 840))
+    # How long ago the owner stopped speaking, before when it was published (MO-12).
     assert line == (
         '{"event": "turn", "stretch": 9, "text": "Echo that.", '
-        f'"source": "server:{MODEL}", "at": "2026-11-25T21:30:00.500+00:00"}}'
+        f'"source": "server:{MODEL}", "latency_ms": 840, '
+        '"at": "2026-11-25T21:30:00.500+00:00"}'
     )
+    # A turn whose last voiced frame is not known leaves the key out.
+    plain = to_json_line(TurnEvent(9, "Echo that.", f"server:{MODEL}", FIXED_TIME))
+    assert "latency_ms" not in plain

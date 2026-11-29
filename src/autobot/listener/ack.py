@@ -1,8 +1,8 @@
 """The spoken acknowledgement: "Yes?" from the speaker on every wake.
 
 `render` synthesises `[ack].text` once with piper-tts, locally
-(CONSTRAINTS.md CN-2), from the voice file `models/piper/<voice>.onnx`, into
-memory. The text is scrubbed first (`autobot.reflexes.scrub`, edge control
+(CONSTRAINTS.md CN-2), in the `reflex` persona's voice, `[voices] reflex`
+(MO-5, MO-7), from the voice file `models/piper/<voice>.onnx`, into memory. The text is scrubbed first (`autobot.reflexes.scrub`, edge control
 plane spec EC-15): a wake phrase directly followed by a reflex phrase is not
 said, so the acknowledgement never sets the listener's reflexes off. `Acknowledgement.play` starts that clip on the configured output
 device and returns at once, with the monotonic time it ends (`ends_at`): the
@@ -58,12 +58,17 @@ class AckClip:
 
 def render(
     ack: AckConfig,
+    voice_name: str,
     *,
     wake_phrases: Sequence[str] = (),
     reflexes: Sequence[ReflexConfig] = (),
 ) -> AckClip:
-    """Synthesise the acknowledgement text, scrubbed, in the configured voice."""
-    model = piper_voice_path(ack.voice)
+    """Synthesise the acknowledgement text, scrubbed, in the voice `voice_name`.
+
+    The voice is the `reflex` persona's: the acknowledgement is autobot's
+    own line (MO-7).
+    """
+    model = piper_voice_path(voice_name)
     enforce_offline()
     from piper import PiperVoice
 
@@ -131,6 +136,7 @@ def main() -> int:
         require_nuc(config, "the acknowledgement")
         clip = render(
             config.ack,
+            config.voices.reflex,
             wake_phrases=[phrase.phrase for phrase in config.wake_phrases],
             reflexes=config.reflexes,
         )
@@ -141,7 +147,7 @@ def main() -> int:
         print(error, file=sys.stderr)
         return 1
     print(
-        f"ack spoken: {config.ack.text!r} in voice {config.ack.voice} "
+        f"ack spoken: {config.ack.text!r} in voice {config.voices.reflex} "
         f"({clip.seconds:.1f} s)"
     )
     return 0

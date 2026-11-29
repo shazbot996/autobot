@@ -91,6 +91,15 @@ class Theme:
     badge_info: int
     # The wake phrase where it pops on the face's ticker.
     wake: int
+    # The voice tiers (MO-17, MO-18): Tier 1 is autobot, Tier 2 is Mother,
+    # Tier 3 the fleet. The eight curses colours give yellow for the
+    # publication's orange, green and blue, on the theme's page.
+    tier1: int = 0
+    tier2: int = 0
+    tier3: int = 0
+    # Mother's own panel: a CRT, green on black in every theme (MO-17).
+    # It is used for nothing else.
+    crt: int = 0
     # The palette's name; empty for the mono theme.
     name: str = ""
 
@@ -129,6 +138,10 @@ class Theme:
             badge_error=reverse | bold,
             badge_info=reverse,
             wake=reverse | bold,
+            tier1=bold,
+            tier2=bold,
+            tier3=bold,
+            crt=reverse,
         )
 
     @classmethod

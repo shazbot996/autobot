@@ -69,13 +69,19 @@ target = "ack"
 # stands anywhere in what is said, among other words ("autobot, echo that
 # back" runs the echo). Rules are tried in this order, and the first that
 # matches wins. A command is heard only through a "text_match" wake phrase's
-# transcripts. The agents: "echo", "question", "weather", "time", "camera"
-# and "introduce", each defined by an [[agents]] table below. A rule may carry
+# transcripts. The agents: "mother", "echo", "question", "weather", "time",
+# "camera" and "introduce", each defined by an [[agents]] table below. A rule may carry
 # a `mode`, a word the agent receives with the command: two rules to one agent
 # are aliases, and the mode is what differs ("forecast" opens the weather
 # agent on the days ahead). A rule may also carry `examples`, phrases that
 # mean what its command means, for the semantic match that is tried when no
 # command stands in what was said. The Agent routing screen edits these.
+# The first rule asks for Mother by name: "autobot, ask mother why the sky
+# is blue", or "mother" alone. She then gets the whole of what was said.
+[[routes]]
+command = "mother"
+agent = "mother"
+
 [[routes]]
 command = "question"
 agent = "question"
@@ -281,17 +287,24 @@ confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
 
-# The core agent is autobot himself: it takes what was said when no rule
-# matches, so it has no [[routes]] entry. Its prompt is its personality.
+# Mother is the core agent: the part of autobot the owner talks with. She
+# takes what was said when no rule matches, and the `mother` rule above asks
+# for her by name. autobot himself is the wake word, the reflexes and the
+# commands; Mother is the conversation. Her prompt is her personality, and
+# `voice` is the persona she speaks as, a key of [voices].
 [[agents]]
-name = "core"
-description = "autobot himself: talks with you when no command matches, on the inference server's language model."
+name = "mother"
+description = "Mother: the part of autobot you talk with when no command matches, or when you ask for her by name."
 prompt = """
-You are autobot, a friendly voice assistant on the owner's computer at home.
-You talk with the owner out loud, one turn at a time, and remember what was
-said earlier in the conversation.
-Keep each reply short and plain: one to three sentences that are easy to
-hear, with no lists, symbols or markup.
+You are Mother, the part of autobot that the owner talks with when no
+command fits. You talk with the owner out loud, one turn at a time, and
+remember what was said earlier in the conversation.
+Answer every time in two parts. The first is a narrative to be spoken
+aloud: one to three short, calm sentences in plain words, with no lists,
+symbols or markup. The second is the content to show on your screen beside
+it: a few short lines, or nothing when the narrative says it all. The
+narrative is the summary and the content is the detail.
+Stay level and plain. Use no catchphrases and make no references to films.
 When a question needs more knowledge or reasoning than you have, hand it to
 one of the agents you are given, with the question that agent should get.
 """
@@ -300,14 +313,33 @@ confirm_entry_question = "Are you sure you want to start this?"
 confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
+voice = "mother"
 model = "local"
 # When the server is away: Gemini, then this line, said aloud.
 fallback = ["gemini", "the server is away"]
 
+# The acknowledgement, spoken in the `reflex` persona's voice.
 [ack]
 text = "Yes?"
-# A piper-tts voice name. Synthesis is local (CONSTRAINTS.md CN-2).
-voice = "en_US-joe-medium"
+
+# The personas: who speaks, and the piper-tts voice each speaks in. `reflex`
+# is autobot himself: the acknowledgement, every confirmation, the reflexes
+# and every agent whose `voice` is "reflex". `mother` is Mother. Both must
+# be here, and no two personas may share a voice: the change of voice is how
+# the owner hears who is speaking. A voice is named <ll>_<CC>-<name>-<quality>
+# and is fetched by `make fetch-models` before it can speak. Synthesis is
+# local (CONSTRAINTS.md CN-2).
+[voices]
+reflex = "en_US-joe-medium"
+mother = "en_US-lessac-medium"
+
+# Timings that are tuned once the face is running.
+[timing]
+# The silence Mother waits for before she takes a later turn, in seconds.
+turn_quiet_seconds = 1.2
+# The budget for Mother's first spoken word after the owner stops speaking,
+# in seconds. A turn over it is one line on the face, not an error.
+first_word_budget_seconds = 2.0
 
 [tui]
 # The colour theme of the terminal user interface: "light", "dark" or "sun".
@@ -353,8 +385,9 @@ poll_up_seconds = 5.0
 poll_down_min_seconds = 5.0
 poll_down_max_seconds = 60.0
 # The confidence, above 0 and at most 1, at which the routing cascade admits
-# tier 2 (the semantic match on the NUC) and tier 3 (the server's model).
-# Tier 1, the keyword rules, always counts as 1.
+# cascade tier 2 (the semantic match on the NUC) and cascade tier 3 (the
+# server's model). Cascade tier 1, the keyword rules, always counts as 1.
+# A cascade tier is a step of routing, not one of the voice tiers.
 tier2_threshold = 0.6
 tier3_threshold = 0.7
 # The most characters of hints (agent names, commands, modes, yes and no
@@ -385,7 +418,7 @@ runtime_url = "http://127.0.0.1:11434"
 # `candidate_profile` naming three of them. None exist until the owner
 # makes one there, and with none the server runs on the settings above.
 console_port = 8301
-# The NUC's embedding model for tier 2: the int8 ONNX file of
+# The NUC's embedding model for cascade tier 2: the int8 ONNX file of
 # all-MiniLM-L6-v2, relative to the repository root, with its tokenizer.json
 # beside it. Fetched by `make fetch-models`; loaded from this path only.
 embedding_model = "models/embedding/all-MiniLM-L6-v2/model_int8.onnx"

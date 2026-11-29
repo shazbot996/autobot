@@ -1,8 +1,33 @@
-"""The core agent: autobot himself, on the local language model (IS-19, IS-20, IS-21). No drawing.
+"""Mother, the core agent, on the local language model (IS-19, IS-20, IS-21, MO-1). No drawing.
 
-`core` is the default of the routing cascade: what no tier is admitted for
-comes here when the inference server's chat is ready (IS-17). Its
-personality is its system prompt, in its definition.
+Mother is the part of autobot the owner talks with: Tier 2. autobot himself,
+Tier 1, is the wake word, the reflexes, the commands and every confirmation
+(MO-2). `mother` is the one agent in the role of core agent, which is why
+the class keeps the name `Core`. She is reached two ways:
+
+- **By fall-through.** She is the default of the routing cascade: what no
+  cascade tier is admitted for comes here when the inference server's chat
+  is ready (IS-17). Nothing is said before her first sentence, and no
+  request is added: her voice is the signal (MO-10).
+- **By name.** The command `mother` routes straight to her, at cascade tier
+  1, whether or not the server is up (MO-14, MO-15). Her first turn is then
+  the whole of what was said after the wake phrase. "Mother" said alone
+  opens her session silently: she listens, and says nothing first.
+
+A detail line says which brought her. Her personality is her system prompt,
+in her definition.
+
+**Her voice.** Everything she says is spoken as her definition's persona,
+`mother` (MO-7): her answers from any model of her chain, her chain's
+spoken line, and the answer of an agent she handed to. What is control
+stays autobot's: a confirmation asked during her handoff goes through
+`FaceContext.confirm`, and is spoken as `reflex`.
+
+**Her first word.** The time from the end of the owner's speech
+(`FaceContext.speech_ended_at`) to the start of her first sentence is
+shown beside the time to the first token. A turn over `[timing]
+first_word_budget_seconds` adds one detail line; it is not an error
+(MO-12).
 
 **A conversation, kept here.** The agent holds the session's messages, on
 the NUC and in memory only (AG-11): nothing is written to disk and nothing
@@ -18,7 +43,7 @@ the model's context, `[server] llm_context` less a margin for the reply.
    optional `handoff`, and carries the definition's tools as schemas.
 2. The answer is streamed. Its summary is cut into sentences as it comes,
    at `.`, `?` or `!` followed by a space or the end, and each sentence is
-   spoken by a `Speaker` of its own in the local voice, so autobot starts
+   spoken by a `Speaker` of its own in her voice, so she starts
    speaking at the first full sentence and not at the last token. A
    sentence that ends in a wake phrase waits for the next one and is said
    with it, so the voice's scrub can drop that wake phrase when a reflex
@@ -38,7 +63,8 @@ the model's context, `[server] llm_context` less a margin for the reply.
    server is never asked to call a cloud service (IS-7, IS-20).
 5. **The next turn.** After a reply the agent listens for `[server]
    core_listen_seconds`. What the listener transcribes meanwhile is gathered
-   until the owner has paused, and is the next turn. When that time passes
+   until the owner has paused for `[timing] turn_quiet_seconds`, and is the
+   next turn. When that time passes
    with nothing said, the session ends. `cancel` ends it at once (AG-14).
    The wait is measured on the session's clock (`FaceContext.session_clock`),
    as the router's and every confirmation's are (EC-9).
@@ -84,9 +110,10 @@ from autobot.agents.models import (
     choices,
     first_answer,
 )
+from autobot.agents.personas import persona_of
 from autobot.agents.response import Response, layout, parse_model_response
 from autobot.agents.speech import Reply, Speaker
-from autobot.config import AGENT_CORE, MODEL_GEMINI, MODEL_LOCAL, AgentConfig, Config
+from autobot.config import AGENT_MOTHER, MODEL_GEMINI, MODEL_LOCAL, AgentConfig, Config
 from autobot.reflexes import ends_with_wake
 from autobot.server.contract import (
     ROLE_ASSISTANT,
@@ -110,6 +137,12 @@ THINKING = "Thinking..."
 LISTENING = "Go on: I'm listening."
 HEARD = 'you: "{text}"'
 FIRST_TOKEN = "first token after {seconds:.2f} s"
+# From the end of the owner's speech to the start of her first sentence (MO-12).
+FIRST_WORD = "first word after {seconds:.2f} s"
+OVER_BUDGET = "over budget: first word after {seconds:.1f} s (budget {budget:.1f} s)"
+# What brought her, as the detail panel says it (MO-11).
+REACHED_BY_COMMAND = "reached by the mother command"
+REACHED_BY_FALL_THROUGH = "reached by fall-through"
 ANSWERED_BY = "answered by the {kind} model{name}"
 HANDOFF_CUE = "Asking the {agent} agent..."
 NOT_CONFIRMED = "Okay: I did not ask the {agent} agent."
@@ -129,8 +162,8 @@ WAITING_ANSWER = "your answer"
 WAITING_OWNER = "you"
 
 # How long the owner must have paused before what was heard is taken as the
-# turn, in seconds: the listener transcribes speech a piece at a time.
-TURN_QUIET_SECONDS = 1.2
+# turn is `[timing] turn_quiet_seconds`: the listener transcribes speech a
+# piece at a time.
 # The tokens kept free of the context for the model's reply.
 REPLY_MARGIN_TOKENS = 1024
 # A token is about four characters of English; each message costs a few more.
@@ -324,7 +357,7 @@ def handoff_agents(config: Config) -> tuple[AgentConfig, ...]:
     return tuple(
         agent
         for agent in config.agents
-        if agent.model == MODEL_GEMINI and agent.name != AGENT_CORE
+        if agent.model == MODEL_GEMINI and agent.name != AGENT_MOTHER
     )
 
 
@@ -402,12 +435,25 @@ def read_handoff(content: str, allowed: Sequence[str]) -> tuple[str, str] | None
     return agent, " ".join(query.split())
 
 
+def _words(text: str) -> list[str]:
+    """The words of `text`, lower-cased and without punctuation."""
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
 class Core:
-    """One session with autobot himself: turns, each answered as it streams."""
+    """One session with Mother: turns, each answered as it streams."""
 
     def __init__(self, launch: Launch) -> None:
         self._definition = launch.definition
         self._first = launch.transcript
+        # The persona everything she says is spoken as (MO-7).
+        self._persona = persona_of(launch.definition)
+        # The command that asked for her by name; empty for a fall-through.
+        self._command = launch.command
+        # From the end of the owner's speech to her first spoken word, for
+        # the turn under way; None until she has spoken (MO-12).
+        self.first_word_seconds: float | None = None
+        self._speech_ended_at: float | None = None
         # The conversation so far, oldest first: kept here and nowhere else.
         self.messages: list[Message] = []
         self.stage: Stage = "thinking"
@@ -465,7 +511,15 @@ class Core:
         return ""
 
     def start(self, face: FaceContext) -> None:
-        self._user(face, self._first)
+        reached = REACHED_BY_COMMAND if self._command else REACHED_BY_FALL_THROUGH
+        if self._command and _words(self._first) == _words(self._command):
+            # "Mother" said alone: she says nothing before she listens, and
+            # the panel is the only sign (MO-14).
+            face.detail.append(reached)
+            self._listen(face, silent=True)
+            return
+        self._speech_ended_at = face.speech_ended_at
+        self._user(face, self._first, reached)
 
     def tick(self, face: FaceContext) -> None:
         if self._done:
@@ -504,10 +558,13 @@ class Core:
 
     # --- a turn ---------------------------------------------------------------------
 
-    def _user(self, face: FaceContext, text: str) -> None:
+    def _user(self, face: FaceContext, text: str, reached: str = "") -> None:
         said = " ".join(text.split())
         self.messages.append(Message(role=ROLE_USER, content=said))
         self._rounds = 0
+        self.first_word_seconds = None
+        if reached:
+            face.detail.append(reached)
         face.detail.append(HEARD.format(text=said))
         self._ask(face)
 
@@ -635,7 +692,9 @@ class Core:
     def _queue(self, sentences: Sequence[str]) -> None:
         if self._quiet:
             return
-        self._waiting.extend(Speaker(sentence) for sentence in sentences)
+        self._waiting.extend(
+            Speaker(sentence, persona=self._persona) for sentence in sentences
+        )
 
     def _speak(self, face: FaceContext) -> bool:
         """Say the sentences that wait, one at a time; whether all have been said."""
@@ -646,6 +705,7 @@ class Core:
                 self._speaking = self._waiting.popleft()
                 self._speaking.start(face)
             self._speaking.tick(face)
+            self._first_word(face, self._speaking)
             if not self._speaking.done:
                 return False
             if self._speaking.error:
@@ -653,6 +713,22 @@ class Core:
                 face.summary.add(self._speaking.text)
                 face.detail.append(f"voice: {self._speaking.error}")
             self._speaking = None
+
+    def _first_word(self, face: FaceContext, speaker: Speaker) -> None:
+        """Note when her first sentence of this turn began to play (MO-12)."""
+        if self.first_word_seconds is not None or speaker.played_at is None:
+            return
+        ended = self._speech_ended_at
+        if ended is None:
+            # Nothing says when the owner stopped speaking: nothing to count from.
+            return
+        seconds = max(0.0, speaker.played_at - ended)
+        self.first_word_seconds = seconds
+        face.detail.append(FIRST_WORD.format(seconds=seconds))
+        budget = face.config.timing.first_word_budget_seconds
+        if seconds > budget:
+            # One line, as a slow reflex is one line: not an error.
+            face.detail.append(OVER_BUDGET.format(seconds=seconds, budget=budget))
 
     def _ended(self, face: FaceContext, end: _End) -> None:
         """The stream is over: queue what is left of the summary, or the chain's line."""
@@ -670,6 +746,7 @@ class Core:
             return
         if end.choice.kind == KIND_LINE:
             # Neither model could answer: the line was said, and the session ends.
+            self._printed(face, Response(end.choice.line))
             for trouble in end.troubles:
                 face.detail.append(f"x {trouble}")
             self._close(face)
@@ -708,6 +785,7 @@ class Core:
     ) -> None:
         """Lay the answer's detail out, with which model gave it and how fast."""
         face.last_summary = response.summary
+        self._printed(face, response)
         face.detail.clear()
         for line in layout(response, face.detail.page, face.detail.cols):
             face.detail.append(line)
@@ -715,6 +793,23 @@ class Core:
         face.detail.append(ANSWERED_BY.format(kind=choice.kind, name=name))
         if self.first_token_seconds is not None:
             face.detail.append(FIRST_TOKEN.format(seconds=self.first_token_seconds))
+        if self.first_word_seconds is not None:
+            seconds = self.first_word_seconds
+            face.detail.append(FIRST_WORD.format(seconds=seconds))
+            budget = face.config.timing.first_word_budget_seconds
+            if seconds > budget:
+                face.detail.append(OVER_BUDGET.format(seconds=seconds, budget=budget))
+
+    def _printed(self, face: FaceContext, response: Response) -> None:
+        """Give her view the answer's two parts: the narrative, and the content (MO-27).
+
+        The narrative is what she speaks, the summary; the content is what
+        she chose to show beside it, the detail. No structure is defined
+        for the content yet: she composes it.
+        """
+        if response.summary.strip():
+            face.narrative.append(response.summary)
+        face.content[:] = list(response.detail)
 
     # --- tools (IS-21) ---------------------------------------------------------------
 
@@ -842,9 +937,12 @@ class Core:
                 self.messages.append(
                     Message(role=ROLE_ASSISTANT, content=answered.text)
                 )
-                self._reply = Reply(face, parse_model_response(answered.text))
+                # The answer of the agent she handed to is hers to speak (MO-7).
+                handed = parse_model_response(answered.text)
+                self._printed(face, handed)
+                self._reply = Reply(face, handed, self._persona)
             elif answered is not None and answered.choice.kind == KIND_LINE:
-                self._reply = Reply(face, Response(answered.choice.line))
+                self._reply = Reply(face, Response(answered.choice.line), self._persona)
             else:
                 reason = (answered.trouble if answered else "") or result.summary()
                 name = target.name if target is not None else "other"
@@ -861,15 +959,20 @@ class Core:
 
     # --- the next turn (IS-19) ----------------------------------------------------------
 
-    def _listen(self, face: FaceContext) -> None:
-        """Wait for the owner's next turn, `core_listen_seconds` from now."""
+    def _listen(self, face: FaceContext, silent: bool = False) -> None:
+        """Wait for the owner's next turn, `core_listen_seconds` from now.
+
+        `silent` leaves the "go on" line out: her session was opened by
+        her name alone (MO-14).
+        """
         self.stage = "listening"
         # What was heard while autobot thought and spoke is not a turn.
         face.heard.clear()
         self._turn = []
         listen = face.config.server.core_listen_seconds
         self._listen_until = face.session_clock() + listen
-        face.summary.add(LISTENING)
+        if not silent:
+            face.summary.add(LISTENING)
         face.react("listening")
 
     def _listening(self, face: FaceContext) -> None:
@@ -881,8 +984,10 @@ class Core:
                 self._turn_at = now
         if self._turn:
             # The listener hears a sentence a piece at a time: wait for the pause.
-            if now - self._turn_at >= TURN_QUIET_SECONDS:
+            if now - self._turn_at >= face.config.timing.turn_quiet_seconds:
                 said, self._turn = " ".join(self._turn), []
+                # A later turn is counted from the end of the owner's turn (MO-12).
+                self._speech_ended_at = face.speech_ended_at
                 self._user(face, said)
             return
         if now >= self._listen_until:

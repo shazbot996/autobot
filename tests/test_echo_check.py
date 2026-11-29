@@ -18,9 +18,12 @@ from autobot.echo_check import (
     Play,
     Results,
     Try,
+    Voiced,
     attenuation_db,
     check_host,
+    fixture_path,
     heard,
+    measure,
     read_fixture,
     verdict,
 )
@@ -93,51 +96,206 @@ def test_heard_is_none_for_other_speech() -> None:
 # --- the verdict ------------------------------------------------------------
 
 
+def results(
+    reflex: tuple[Play, ...],
+    said: tuple[Try, ...] | None = None,
+    mother: tuple[Play, ...] | None = None,
+) -> Results:
+    """Both personas' plays: Mother's as good as `plays()` unless given."""
+    return Results(
+        (
+            Voiced("reflex", reflex),
+            Voiced("mother", plays() if mother is None else mother),
+        ),
+        said,
+    )
+
+
 def test_the_verdict_passes_when_all_three_hold() -> None:
-    outcome = verdict(Results(plays(db=20.0), tries(9)))
+    outcome = verdict(results(plays(db=20.0), tries(9), plays(db=20.0)))
     assert outcome.passed
     assert outcome.lines[-1] == "echo-check: pass"
 
 
 def test_8_of_10_recognitions_fail() -> None:
-    outcome = verdict(Results(plays(), tries(8)))
+    outcome = verdict(results(plays(), tries(8)))
     assert not outcome.passed
-    assert outcome.lines[2] == (
+    assert outcome.lines[4] == (
         "double-talk: 8 of 10 recognised, slowest 0.60 s (needs at least 9 of 10): fail"
     )
     assert outcome.lines[-1] == "echo-check: fail"
 
 
 def test_one_play_under_20_db_fails() -> None:
-    outcome = verdict(Results((*plays(9), Play(19.9)), tries(10)))
+    outcome = verdict(results((*plays(9), Play(19.9)), tries(10)))
     assert not outcome.passed
-    assert outcome.lines[0].startswith("attenuation: worst 19.9 dB")
+    assert outcome.lines[0].startswith("reflex: attenuation: worst 19.9 dB")
     assert outcome.lines[0].endswith(": fail")
 
 
 def test_one_self_trigger_fails_and_is_named() -> None:
-    outcome = verdict(Results((*plays(9), Play(30.0, ('reflex "cancel"',))), tries(10)))
+    outcome = verdict(results((*plays(9), Play(30.0, ('reflex "cancel"',))), tries(10)))
     assert not outcome.passed
     assert outcome.lines[1] == (
-        'self-triggers: 1 of 10 plays (play 10: reflex "cancel"): fail'
+        'reflex: self-triggers: 1 of 10 plays (play 10: reflex "cancel"): fail'
     )
 
 
 def test_fewer_than_ten_plays_fail() -> None:
-    assert not verdict(Results(plays(9), tries(10))).passed
+    assert not verdict(results(plays(9), tries(10))).passed
+    assert not verdict(results(plays(), tries(10), plays(9))).passed
+    assert not verdict(Results((), tries(10))).passed
 
 
 def test_without_the_double_talk_test_it_does_not_pass() -> None:
-    outcome = verdict(Results(plays()))
+    outcome = verdict(results(plays()))
     assert not outcome.passed
     assert outcome.lines[0] == (
-        "attenuation: worst 25.0 dB, mean 25.0 dB over 10 plays "
+        "reflex: attenuation: worst 25.0 dB, mean 25.0 dB over 10 plays "
         "(needs at least 20 dB in 10): pass"
     )
-    assert (
-        outcome.lines[1] == "self-triggers: none in 10 plays (needs none in 10): pass"
+    assert outcome.lines[1] == (
+        "reflex: self-triggers: none in 10 plays (needs none in 10): pass"
     )
-    assert outcome.lines[2] == "double-talk: not run (TALK=1 runs it): fail"
+    assert outcome.lines[4] == "double-talk: not run (TALK=1 runs it): fail"
+
+
+# --- every persona's voice (MO-20) -------------------------------------------
+
+
+def test_each_persona_is_reported_in_a_block_of_its_own() -> None:
+    outcome = verdict(results(plays(db=25.0), tries(10), plays(db=22.0)))
+    assert outcome.passed
+    assert [line.split(":")[0] for line in outcome.lines] == [
+        "reflex",
+        "reflex",
+        "mother",
+        "mother",
+        "double-talk",
+        "echo-check",
+    ]
+    assert outcome.lines[2] == (
+        "mother: attenuation: worst 22.0 dB, mean 22.0 dB over 10 plays "
+        "(needs at least 20 dB in 10): pass"
+    )
+    assert outcome.lines[3] == (
+        "mother: self-triggers: none in 10 plays (needs none in 10): pass"
+    )
+
+
+def test_a_reflex_heard_in_either_voice_fails_the_check() -> None:
+    heard_one = (*plays(9), Play(30.0, ('reflex "stop talking"',)))
+    in_mothers = verdict(results(plays(), tries(10), heard_one))
+    assert not in_mothers.passed
+    assert in_mothers.lines[1].endswith(": pass")
+    assert in_mothers.lines[3] == (
+        'mother: self-triggers: 1 of 10 plays (play 10: reflex "stop talking"): fail'
+    )
+    in_autobots = verdict(results(heard_one, tries(10)))
+    assert not in_autobots.passed
+    assert in_autobots.lines[1].endswith(": fail") and in_autobots.lines[3].endswith(
+        ": pass"
+    )
+    # A voice that is not cancelled deeply enough fails it too.
+    shallow = verdict(results(plays(), tries(10), plays(db=12.0)))
+    assert not shallow.passed and shallow.lines[2].endswith(": fail")
+
+
+class FakeDevice:
+    """A speaker and two microphones: the raw one hears the clip, the cancelled one less.
+
+    `leak` maps a clip, by its first sample, to what the listener then
+    transcribes in the cancelled recording.
+    """
+
+    def __init__(self, cancelled_db: float = 30.0) -> None:
+        self.played: list[int] = []
+        self.gain = 10 ** (-cancelled_db / 20.0)
+        self.leak: dict[int, list[str]] = {}
+
+    def record(self, clip: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        self.played.append(int(clip[0]))
+        cancelled = np.round(clip * self.gain).astype(np.int16)
+        # The first sample survives, so that `listen` knows whose clip it was.
+        cancelled[0] = clip[0]
+        return clip, cancelled
+
+    def listen(self, recording: np.ndarray) -> list[str]:
+        return self.leak.get(int(recording[0]), [])
+
+
+def clip(marker: int) -> np.ndarray:
+    samples = tone(0.5)
+    samples[0] = marker
+    return samples
+
+
+def test_the_playback_test_plays_each_personas_clip_ten_times_on_a_fake_device() -> (
+    None
+):
+    device = FakeDevice()
+    said: list[str] = []
+    voices = measure(
+        {"reflex": clip(1), "mother": clip(2)},
+        device.record,
+        device.listen,
+        ["autobot"],
+        REFLEXES,
+        said.append,
+    )
+    assert [voiced.persona for voiced in voices] == ["reflex", "mother"]
+    assert device.played == [1] * 10 + [2] * 10
+    for voiced in voices:
+        assert len(voiced.plays) == 10
+        assert all(29.0 < play.attenuation_db < 31.0 for play in voiced.plays)
+        assert all(play.heard == () for play in voiced.plays)
+    outcome = verdict(Results(voices, tries(10)))
+    assert outcome.passed
+    # Two blocks, one a persona, and the plays are said as they come.
+    assert sum(line.startswith("reflex:") for line in outcome.lines) == 2
+    assert sum(line.startswith("mother:") for line in outcome.lines) == 2
+    assert (
+        said[0] == "The reflex voice, 10 times:"
+        and said[11] == "The mother voice, 10 times:"
+    )
+    assert said[1].startswith("  play 1 of 10: 30.0 dB lower; set off nothing")
+
+
+def test_a_reflex_heard_in_mothers_clip_on_the_fake_device_fails_the_check() -> None:
+    device = FakeDevice()
+    device.leak[2] = ["Autobot, stop talking."]
+    voices = measure(
+        {"reflex": clip(1), "mother": clip(2)},
+        device.record,
+        device.listen,
+        ["autobot"],
+        REFLEXES,
+        lambda line: None,
+    )
+    reflex, mother = voices
+    assert all(play.heard == () for play in reflex.plays)
+    assert all(play.heard == ('reflex "stop talking"',) for play in mother.plays)
+    outcome = verdict(Results(voices, tries(10)))
+    assert not outcome.passed
+    assert outcome.lines[3].startswith("mother: self-triggers: 10 of 10 plays")
+    # And the other way round: autobot's own clip setting off a wake.
+    device.leak = {1: ["autobot"]}
+    voices = measure(
+        {"reflex": clip(1), "mother": clip(2)},
+        device.record,
+        device.listen,
+        ["autobot"],
+        REFLEXES,
+        lambda line: None,
+    )
+    assert voices[0].plays[0].heard == ('wake "autobot"',)
+    assert not verdict(Results(voices, tries(10))).passed
+
+
+def test_each_persona_has_a_clip_of_its_own() -> None:
+    assert fixture_path("reflex") == Path("tests/fixtures/audio/echo-check.wav")
+    assert fixture_path("mother") == Path("tests/fixtures/audio/echo-check-mother.wav")
+    assert fixture_path("fleet").name == "echo-check-fleet.wav"
 
 
 # --- the refusals and the fixture -------------------------------------------
@@ -203,9 +361,25 @@ def test_main_refuses_while_the_listener_runs(
     assert "needs the listener down (it runs as pid 4242)" in err
 
 
-def test_the_committed_fixture_is_16_khz_mono_speech() -> None:
-    samples = read_fixture(
-        Path(__file__).parent / "fixtures" / "audio" / "echo-check.wav", RATE
-    )
+@pytest.mark.parametrize("persona", ["reflex", "mother"])
+def test_the_committed_fixture_of_each_persona_is_16_khz_mono_speech(
+    persona: str,
+) -> None:
+    root = Path(__file__).parent.parent
+    samples = read_fixture(root / fixture_path(persona), RATE)
     assert len(samples) > 5 * RATE
     assert np.abs(samples).max() > 3000
+
+
+def test_the_two_committed_clips_are_two_voices() -> None:
+    root = Path(__file__).parent.parent
+    reflex = read_fixture(root / fixture_path("reflex"), RATE)
+    mother = read_fixture(root / fixture_path("mother"), RATE)
+    assert len(reflex) != len(mother) or not np.array_equal(reflex, mother)
+
+
+def test_a_missing_clip_says_how_to_make_one_for_each_persona(tmp_path: Path) -> None:
+    with pytest.raises(EchoCheckError) as refused:
+        read_fixture(tmp_path / "echo-check-mother.wav", RATE)
+    assert "echo-check-mother.wav" in str(refused.value)
+    assert "synthesise.py --only echo-check" in str(refused.value)

@@ -42,8 +42,12 @@ AGENT_WEATHER = "weather"
 AGENT_TIME = "time"
 AGENT_CAMERA = "camera"
 AGENT_INTRODUCE = "introduce"
-# The conversational agent: the default when no route is admitted (IS-19).
-AGENT_CORE = "core"
+# Mother, the core agent: the conversation the owner falls through to when
+# no route is admitted, or asks for by name (IS-19, MO-1). She is Tier 2;
+# autobot's own voice, the reflexes and the commands are Tier 1 (MO-2).
+AGENT_MOTHER = "mother"
+# What the core agent was named before it was Mother: refused, with a hint.
+_OLD_CORE_NAME = "core"
 ROUTE_AGENTS = (
     AGENT_ECHO,
     AGENT_QUESTION,
@@ -51,7 +55,7 @@ ROUTE_AGENTS = (
     AGENT_TIME,
     AGENT_CAMERA,
     AGENT_INTRODUCE,
-    AGENT_CORE,
+    AGENT_MOTHER,
 )
 # The mode the `forecast` rule hands the weather agent (AG-7).
 MODE_FORECAST = "forecast"
@@ -143,8 +147,69 @@ class WakePhraseConfig:
 
 @dataclass(frozen=True)
 class AckConfig:
+    # Spoken in the `reflex` persona's voice, `[voices] reflex` (MO-5, MO-7).
     text: str = "Yes?"
-    voice: str = "en_US-joe-medium"
+
+
+# The personas: who speaks (MO-5). autobot himself, Tier 1, is `reflex`;
+# Mother, Tier 2, is `mother`. Both must be named in `[voices]`.
+PERSONA_REFLEX = "reflex"
+PERSONA_MOTHER = "mother"
+REQUIRED_PERSONAS = (PERSONA_REFLEX, PERSONA_MOTHER)
+# A persona's name, as a key of `[voices]`.
+_PERSONA_NAME = re.compile(r"[a-z][a-z0-9_]*")
+# A piper voice: `<ll>_<CC>-<name>-<quality>`, as `en_US-joe-medium`.
+_PIPER_VOICE = re.compile(r"[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+")
+DEFAULT_VOICES = (
+    (PERSONA_REFLEX, "en_US-joe-medium"),
+    (PERSONA_MOTHER, "en_US-lessac-medium"),
+)
+
+
+@dataclass(frozen=True)
+class VoicesConfig:
+    """The `[voices]` table: each persona and the piper voice it speaks in (MO-5).
+
+    An agent names a persona, not a file, so changing a persona's voice
+    is one edit. No two personas share a voice: the change of voice is
+    what makes the boundary between the tiers audible.
+    """
+
+    # (persona, piper voice), in the file's order.
+    personas: tuple[tuple[str, str], ...] = DEFAULT_VOICES
+
+    def voice(self, persona: str) -> str:
+        """The piper voice of `persona`; KeyError when `[voices]` does not name it."""
+        for name, voice in self.personas:
+            if name == persona:
+                return voice
+        raise KeyError(persona)
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The personas, in the file's order."""
+        return tuple(name for name, _ in self.personas)
+
+    @property
+    def reflex(self) -> str:
+        """autobot's own voice: the acknowledgement, the confirmations, the asides."""
+        return self.voice(PERSONA_REFLEX)
+
+    @property
+    def mother(self) -> str:
+        """Mother's voice."""
+        return self.voice(PERSONA_MOTHER)
+
+
+@dataclass(frozen=True)
+class TimingConfig:
+    """The `[timing]` table: timings tuned once the face is running (MO-12)."""
+
+    # The silence Mother waits for before she takes a later turn, in seconds.
+    turn_quiet_seconds: float = 1.2
+    # The budget for her first spoken word after the owner stops speaking,
+    # in seconds (IS-4). A turn over it is a detail line, not an error.
+    first_word_budget_seconds: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -172,6 +237,8 @@ class RouteConfig:
 # The rules when the file has no `[[routes]]`, in the order of the tree:
 # one per agent, and the aliases `forecast` and `cameras` (AG-7).
 DEFAULT_ROUTES = (
+    # Asking for Mother by name comes first (MO-14).
+    RouteConfig(command="mother", agent=AGENT_MOTHER),
     RouteConfig(command="question", agent=AGENT_QUESTION),
     RouteConfig(command="weather", agent=AGENT_WEATHER),
     RouteConfig(command="forecast", agent=AGENT_WEATHER, mode=MODE_FORECAST),
@@ -288,6 +355,7 @@ _AGENT_KEYS = (
     "confirm_request",
     "confirm_request_question",
     "listening",
+    "voice",
     "model",
     "fallback",
     "parameters",
@@ -347,6 +415,8 @@ class AgentConfig:
     confirm_request_question: str = DEFAULT_REQUEST_QUESTION
     # Whether the face listens while the agent's running view is shown (AG-15).
     listening: bool = True
+    # The persona the agent speaks as: a key of `[voices]` (MO-6).
+    voice: str = PERSONA_REFLEX
     # The model behind the agent, one of `AGENT_MODELS` (IS-18).
     model: str = MODEL_NONE
     # What the agent falls back to, in order, when its model cannot answer:
@@ -392,14 +462,19 @@ When you ask me a question, only the words I heard go out to a language model.
 Say cancel at any time to go back a step.
 """
 
-# The core agent's personality: its system prompt (IS-19). It asks for the
-# two parts of AG-4, as the question agent's prompt does.
-CORE_PROMPT = """\
-You are autobot, a friendly voice assistant on the owner's computer at home.
-You talk with the owner out loud, one turn at a time, and remember what was
-said earlier in the conversation.
-Keep each reply short and plain: one to three sentences that are easy to
-hear, with no lists, symbols or markup.
+# Mother's personality: the core agent's system prompt (IS-19, MO-3). It
+# names her as Mother, sets her register (MO-19), and asks for every answer
+# in two parts, which AG-4's summary and detail carry (MO-27).
+MOTHER_PROMPT = """\
+You are Mother, the part of autobot that the owner talks with when no
+command fits. You talk with the owner out loud, one turn at a time, and
+remember what was said earlier in the conversation.
+Answer every time in two parts. The first is a narrative to be spoken
+aloud: one to three short, calm sentences in plain words, with no lists,
+symbols or markup. The second is the content to show on your screen beside
+it: a few short lines, or nothing when the narrative says it all. The
+narrative is the summary and the content is the detail.
+Stay level and plain. Use no catchphrases and make no references to films.
 When a question needs more knowledge or reasoning than you have, hand it to
 one of the agents you are given, with the question that agent should get.
 """
@@ -452,13 +527,14 @@ DEFAULT_AGENTS = (
         prompt=INTRODUCE_SCRIPT,
     ),
     AgentConfig(
-        name=AGENT_CORE,
+        name=AGENT_MOTHER,
         description=(
-            "autobot himself: talks with you when no command matches, on the "
-            "inference server's language model."
+            "Mother: the part of autobot you talk with when no command matches, "
+            "or when you ask for her by name."
         ),
-        prompt=CORE_PROMPT,
+        prompt=MOTHER_PROMPT,
         listening=True,
+        voice=PERSONA_MOTHER,
         model=MODEL_LOCAL,
         fallback=(MODEL_GEMINI, CORE_AWAY_LINE),
     ),
@@ -639,6 +715,9 @@ class Config:
     audio: AudioConfig
     wake_phrases: tuple[WakePhraseConfig, ...]
     ack: AckConfig
+    # The personas and their voices (MO-5).
+    voices: VoicesConfig = VoicesConfig()
+    timing: TimingConfig = TimingConfig()
     tui: TuiConfig = TuiConfig()
     # The routing rules, in the order they are tried.
     routes: tuple[RouteConfig, ...] = DEFAULT_ROUTES
@@ -725,6 +804,8 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
             "server",
             "reflexes",
             "session",
+            "voices",
+            "timing",
         ),
     )
 
@@ -764,11 +845,14 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
     wake_phrases = _wake_phrases(data)
 
     ack_table = _table(data, "ack", required=False)
-    _reject_unknown(ack_table, "ack", ("text", "voice"))
+    if "voice" in ack_table:
+        # One value in one place: the acknowledgement speaks as `reflex` (MO-5).
+        raise ConfigError("[ack] voice has moved: put its value in [voices] reflex")
+    _reject_unknown(ack_table, "ack", ("text",))
     ack = AckConfig(
         text=_str(ack_table, "ack", "text", default=AckConfig.text, non_empty=True),
-        voice=_str(ack_table, "ack", "voice", default=AckConfig.voice, non_empty=True),
     )
+    voices = _voices(data)
 
     tui_table = _table(data, "tui", required=False)
     _reject_unknown(tui_table, "tui", ("theme",))
@@ -784,10 +868,12 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
         audio=audio,
         wake_phrases=wake_phrases,
         ack=ack,
+        voices=voices,
+        timing=_timing(data),
         tui=TuiConfig(theme=theme),
         routes=routes,
         gcp=_gcp(data),
-        agents=_agents(data),
+        agents=_agents(data, voices),
         words=_words(data),
         server=_server(data),
         reflexes=_reflexes(data, routes),
@@ -988,12 +1074,61 @@ def _examples(item: Mapping[str, object], where: str) -> tuple[str, ...]:
     return phrases
 
 
-def _agents(data: Mapping[str, object]) -> tuple[AgentConfig, ...]:
+def _voices(data: Mapping[str, object]) -> VoicesConfig:
+    """The `[voices]` table (MO-5); the two built-in personas when absent."""
+    if "voices" not in data:
+        return VoicesConfig()
+    table = _table(data, "voices", required=False)
+    personas: list[tuple[str, str]] = []
+    for name, value in table.items():
+        if not _PERSONA_NAME.fullmatch(name):
+            raise ConfigError(
+                f"[voices] {name!r} is not a persona's name: lower-case letters, "
+                "digits and underscores"
+            )
+        if not isinstance(value, str) or not _PIPER_VOICE.fullmatch(value.strip()):
+            raise ConfigError(
+                f"[voices] {name} = {value!r} is not a piper voice: a voice is named "
+                "<ll>_<CC>-<name>-<quality>, as en_US-joe-medium"
+            )
+        personas.append((name, value.strip()))
+    for required in REQUIRED_PERSONAS:
+        if required not in table:
+            raise ConfigError(f"[voices] must name the {required} persona's voice")
+    seen: dict[str, str] = {}
+    for name, voice in personas:
+        if voice in seen:
+            raise ConfigError(
+                f"[voices] {seen[voice]} and {name} are both {voice}: each persona "
+                "needs a voice of its own"
+            )
+        seen[voice] = name
+    return VoicesConfig(personas=tuple(personas))
+
+
+def _timing(data: Mapping[str, object]) -> TimingConfig:
+    """The `[timing]` table (MO-12); each timing its default when absent."""
+    table = _table(data, "timing", required=False)
+    keys = ("turn_quiet_seconds", "first_word_budget_seconds")
+    _reject_unknown(table, "timing", keys)
+    defaults = TimingConfig()
+    return TimingConfig(
+        **{
+            key: _positive_number(table, "timing", key, default=getattr(defaults, key))
+            for key in keys
+        }
+    )
+
+
+def _agents(
+    data: Mapping[str, object], voices: VoicesConfig | None = None
+) -> tuple[AgentConfig, ...]:
     """The `[[agents]]` entries, then the default of every agent not among them."""
     raw = data.get("agents", [])
     if not isinstance(raw, list):
         raise ConfigError("[[agents]] must be one or more tables")
     defaults = {definition.name: definition for definition in DEFAULT_AGENTS}
+    personas = (voices or VoicesConfig()).names
     owned = {key for keys in AGENT_SETTINGS.values() for key in keys}
     entries: list[AgentConfig] = []
     for number, item in enumerate(raw, start=1):
@@ -1001,6 +1136,10 @@ def _agents(data: Mapping[str, object]) -> tuple[AgentConfig, ...]:
         if not isinstance(item, dict):
             raise ConfigError(f"[[agents]] entry #{number} must be a table")
         name = _str(item, where, "name", non_empty=True).strip()
+        if name == _OLD_CORE_NAME:
+            raise ConfigError(
+                f"[{where}] name = 'core': the core agent is now named mother"
+            )
         if name not in ROUTE_AGENTS:
             raise ConfigError(
                 f"[{where}] name = {name!r} is not one of: {', '.join(ROUTE_AGENTS)}"
@@ -1030,6 +1169,12 @@ def _agents(data: Mapping[str, object]) -> tuple[AgentConfig, ...]:
             raise ConfigError(
                 f"[{where}] model = {model!r} is not one of: {', '.join(AGENT_MODELS)}"
             )
+        voice = _str(item, where, "voice", default=default.voice).strip()
+        if voice not in personas:
+            raise ConfigError(
+                f"[{where}] voice = {voice!r} is not a persona of [voices]: "
+                f"{', '.join(personas)}"
+            )
         entries.append(
             AgentConfig(
                 name=name,
@@ -1058,6 +1203,7 @@ def _agents(data: Mapping[str, object]) -> tuple[AgentConfig, ...]:
                     non_empty=True,
                 ).strip(),
                 listening=_bool(item, where, "listening", default=default.listening),
+                voice=voice,
                 model=model,
                 fallback=_fallback(item, where, default.fallback),
                 parameters=(

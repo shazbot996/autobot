@@ -14,8 +14,9 @@ def test_the_hints_are_the_wake_phrase_the_routes_and_the_word_lists(
     tmp_path: Path,
 ) -> None:
     hints = build_hints(config_with(tmp_path))
-    assert hints[:9] == (
+    assert hints[:10] == (
         "autobot",
+        "mother",
         "question",
         "weather",
         "forecast",
@@ -25,9 +26,9 @@ def test_the_hints_are_the_wake_phrase_the_routes_and_the_word_lists(
         "introduce",
         "echo",
     )
-    # An agent no rule names, the yes and no words, and the action keywords.
-    assert hints[9] == "core"
+    # The yes and no words, and the action keywords.
     assert hints[10:13] == ("yes", "yeah", "yep")
+    assert list(hints).count("mother") == 1
     assert "never mind" in hints and hints[-1] == "cancel"
     assert len(set(hints)) == len(hints)
 
@@ -51,7 +52,7 @@ mode = "forecast"
 def test_the_hints_are_cut_at_the_cap(tmp_path: Path) -> None:
     config = config_with(tmp_path, hint_chars=30)
     hints = build_hints(config)
-    assert hints == ("autobot", "question", "weather")
+    assert hints == ("autobot", "mother", "question")
     assert len(SEPARATOR.join(hints)) <= 30
     assert build_hints(config_with(tmp_path, hint_chars=3)) == ()
 

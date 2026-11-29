@@ -53,6 +53,9 @@ INDEX = "index.html"
 STATIC_FILES = {
     "/static/console.js": ("console.js", "text/javascript; charset=utf-8"),
     "/static/console.css": ("console.css", "text/css; charset=utf-8"),
+    # The display type, served by the console itself: nothing is loaded
+    # from outside (IC-3, IC-21, MO-18). Its SIL OFL licence is beside it.
+    "/static/michroma.woff2": ("michroma.woff2", "font/woff2"),
 }
 HTML_TYPE = "text/html; charset=utf-8"
 # Where the session's token goes in the page.

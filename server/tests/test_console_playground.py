@@ -286,7 +286,7 @@ def test_the_installed_route_is_the_servers_answer_and_its_seconds(
     (sent,) = trial.desk.link.routes
     assert sent["transcript"] == "what's the weather tomorrow"
     names = [agent["name"] for agent in sent["agents"]]
-    assert "weather" in names and "core" not in names
+    assert "weather" in names and "mother" not in names
     assert trial.ollama_sent() == [] and trial.desk.link.holds == 0
 
 
@@ -622,3 +622,18 @@ def test_the_default_format_text_is_what_an_untouched_candidate_sends(
         "role": "user",
         "content": "x",
     }
+
+
+def test_the_playgrounds_chat_is_titled_mother_and_drawn_as_her_panel(
+    tmp_path: Path,
+) -> None:
+    trial = Trial(tmp_path)
+    shown = trial.playground.screen()
+    assert shown["chat"] == {"title": "Mother", "panel": "crt"}
+    # Her prompt goes with every chat, and names her.
+    trial.desk.http.answers["/api/chat"] = chat_chunks()
+    events(trial.chat(CANDIDATE))
+    (sent,) = trial.ollama_sent()
+    assert sent["messages"][0]["content"].startswith(
+        "You are Mother, the part of autobot"
+    )

@@ -30,6 +30,8 @@ from autobot.agents.tree import Node, Tree
 from autobot.config import (
     AGENT_INTRODUCE,
     AGENT_MODELS,
+    PERSONA_MOTHER,
+    PERSONA_REFLEX,
     AgentConfig,
     ParameterConfig,
     RouteConfig,
@@ -48,6 +50,8 @@ MULTI_LINE = "multi-line"
 LIST = "list"
 LIST_SEPARATOR = ";"
 SECRET = "secret"
+# One of a closed set of values: Enter takes the next, and writes it at once.
+CHOICE = "choice"
 
 COMMANDS_NOTE = "edited on the Agent routing screen"
 SECRET_NOTE = "stored in Secret Manager; never shown"
@@ -182,7 +186,7 @@ class Field:
     """One row of the editor view: a part of the agent, and how it is changed."""
 
     label: str
-    # One of READ_ONLY, TEXT, TOGGLE, MULTI_LINE, SECRET.
+    # One of READ_ONLY, TEXT, TOGGLE, MULTI_LINE, LIST, SECRET, CHOICE.
     kind: str
     # What the definition holds now; for a secret, the secret's name only.
     value: str | int | bool = ""
@@ -194,11 +198,13 @@ class Field:
     note: str = ""
     # The one-line complaint for a typed value; None accepts every text.
     check: Complaint | None = None
+    # The values a CHOICE takes, in the order Enter goes through them.
+    choices: tuple[str, ...] = ()
 
     @property
     def editable(self) -> bool:
         """Whether the field writes a key of the definition."""
-        return self.kind in (TEXT, TOGGLE, MULTI_LINE, LIST)
+        return self.kind in (TEXT, TOGGLE, MULTI_LINE, LIST, CHOICE)
 
     @property
     def text(self) -> str:
@@ -210,6 +216,8 @@ class Field:
     @property
     def shown(self) -> str:
         """The value on one line, as the field's row shows it."""
+        if self.kind == CHOICE:
+            return f"{self.text}  (one of: {', '.join(self.choices)})"
         if self.kind != MULTI_LINE:
             return self.text
         lines = self.text.splitlines()
@@ -229,11 +237,22 @@ class Field:
         if self.kind == TOGGLE:
             turn = "off" if self.value else "on"
             return f"Enter turns {where} {turn}, written at once"
+        if self.kind == CHOICE:
+            return f"Enter changes {where} to {self.next_choice}, written at once"
         if self.kind == MULTI_LINE:
             return f"Enter opens the text; Esc closes it and writes {where}"
         if self.kind == SECRET:
             return "Enter opens a masked field: paste the key for Secret Manager only"
         return self.note or CODE_NOTE
+
+    @property
+    def next_choice(self) -> str:
+        """The choice after the field's value, wrapping; the first for a value not among them."""
+        if not self.choices:
+            return self.text
+        if self.text not in self.choices:
+            return self.choices[0]
+        return self.choices[(self.choices.index(self.text) + 1) % len(self.choices)]
 
     def complaint(self, text: str) -> str | None:
         """The one line that says why `text` is refused; None when it is accepted."""
@@ -247,6 +266,12 @@ class Field:
         """
         if self.kind == TOGGLE:
             return Change(TABLE, self.key, not self.value, self.index)
+        if self.kind == CHOICE:
+            # The choice named, or the next one when none is.
+            chosen = text.strip() or self.next_choice
+            if chosen not in self.choices:
+                raise ValueError(f"{self.label} is one of: {', '.join(self.choices)}")
+            return Change(TABLE, self.key, chosen, self.index)
         if self.kind == MULTI_LINE:
             return Change(TABLE, self.key, text, self.index)
         if self.kind == LIST:
@@ -289,11 +314,13 @@ def fields(
     definition: AgentConfig,
     index: int,
     routes: Sequence[RouteConfig] = (),
+    personas: Sequence[str] = (PERSONA_REFLEX, PERSONA_MOTHER),
 ) -> list[Field]:
     """The editor view's rows for one agent, in order (AG-10).
 
     `index` is the number of the agent's `[[agents]]` table in the config
-    file, and `routes` the rules its commands are read from.
+    file, `routes` the rules its commands are read from, and `personas` the
+    keys of `[[voices]]`, which its `voice` is chosen among (MO-6).
     """
     rows = [
         Field("Name", READ_ONLY, definition.name),
@@ -367,6 +394,17 @@ def fields(
             ),
         ]
     rows.append(Field("Listening", TOGGLE, definition.listening, "listening", index))
+    # The persona the agent speaks as: a choice among `[voices]` (MO-6).
+    rows.append(
+        Field(
+            "Voice",
+            CHOICE,
+            definition.voice,
+            "voice",
+            index,
+            choices=tuple(personas),
+        )
+    )
     rows += [_setting(key, definition, index) for key in agent.settings]
     return rows
 

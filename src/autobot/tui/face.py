@@ -92,7 +92,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from autobot.audio_check import AudioCheckError, resolve_device
-from autobot.config import Config, ReflexConfig
+from autobot.config import PERSONA_REFLEX, Config, ReflexConfig, VoicesConfig
 from autobot.reflexes import match_reflex, scrub
 from autobot.server.client import InFlight
 from autobot.tui.audio import AudioBackend, AudioError, Capture, Clip
@@ -314,11 +314,17 @@ class Skill:
 
 
 class Voice:
-    """Lines rendered in autobot's voice in the background, each once.
+    """Lines rendered in a persona's voice in the background, each once.
 
     `prepare` starts a render with `Services.spawn`; `clip` gives it once it
     is ready, and `error` its one-line failure. A rendered line is kept for
     as long as the face is open, so it is spoken again at once.
+
+    Every line is asked for in a persona, `reflex` unless said: autobot's
+    own voice. A render is keyed by the persona and the line, so the same
+    words said by autobot and by Mother are two renders, each in its own
+    voice (MO-7). A persona whose voice cannot be rendered fails in its
+    own line: it is never rendered in another persona's voice (MO-8).
 
     What is rendered is the line scrubbed (`autobot.reflexes.scrub`, EC-15):
     a wake phrase directly followed by a reflex phrase is not said, so
@@ -331,7 +337,7 @@ class Voice:
         self,
         render: Callable[[str, str, Path], Clip],
         spawn: Callable[[Callable[[], object]], FunctionTask],
-        voice: str,
+        voices: VoicesConfig,
         models_root: Path,
         *,
         wake_phrases: Sequence[str] = (),
@@ -339,23 +345,43 @@ class Voice:
     ) -> None:
         self._render = render
         self._spawn = spawn
-        self.voice = voice
+        # The personas and the piper voice of each (MO-5).
+        self.voices = voices
         self.models_root = models_root
         self.wake_phrases = tuple(wake_phrases)
         self.reflexes = tuple(reflexes)
-        self._tasks: dict[str, FunctionTask] = {}
+        # A render to each (persona, line).
+        self._tasks: dict[tuple[str, str], FunctionTask] = {}
 
-    def prepare(self, text: str) -> None:
-        """Start rendering `text` scrubbed, unless it has been started already."""
-        if text not in self._tasks:
-            spoken = scrub(text, self.wake_phrases, self.reflexes)
-            self._tasks[text] = self._spawn(
-                lambda: self._render(spoken, self.voice, self.models_root)
-            )
+    def preload(self) -> None:
+        """Have every persona's voice loaded in the background (MO-12).
 
-    def clip(self, text: str) -> Clip | None:
+        Only a render that keeps its voices loaded can: a test's fake has
+        nothing to load.
+        """
+        preload = getattr(self._render, "preload", None)
+        if callable(preload):
+            preload([voice for _, voice in self.voices.personas], self.models_root)
+
+    def prepare(self, text: str, persona: str = PERSONA_REFLEX) -> None:
+        """Start rendering `text` scrubbed, in `persona`'s voice, unless it has been started."""
+        key = (persona, text)
+        if key in self._tasks:
+            return
+        spoken = scrub(text, self.wake_phrases, self.reflexes)
+        try:
+            voice = self.voices.voice(persona)
+        except KeyError:
+            # No voice of its own: the line fails; it borrows none (MO-8).
+            self._tasks[key] = self._spawn(lambda: _no_voice(persona))
+            return
+        self._tasks[key] = self._spawn(
+            lambda: self._render(spoken, voice, self.models_root)
+        )
+
+    def clip(self, text: str, persona: str = PERSONA_REFLEX) -> Clip | None:
         """The rendered `text`; None while it renders, or when it failed or was never asked for."""
-        task = self._tasks.get(text)
+        task = self._tasks.get((persona, text))
         if task is None:
             return None
         result = task.poll()
@@ -363,9 +389,9 @@ class Voice:
             return None
         return task.value
 
-    def error(self, text: str) -> str:
+    def error(self, text: str, persona: str = PERSONA_REFLEX) -> str:
         """The one line of a render of `text` that failed; empty otherwise."""
-        task = self._tasks.get(text)
+        task = self._tasks.get((persona, text))
         result = task.poll() if task is not None else None
         if result is None or result.ok:
             return ""
@@ -377,10 +403,14 @@ class Voice:
         A render's thread cannot be stopped; what it makes is never taken.
         A line asked for again later is rendered anew.
         """
-        for text, task in list(self._tasks.items()):
+        for key, task in list(self._tasks.items()):
             if task.poll() is None:
                 task.cancel()
-                del self._tasks[text]
+                del self._tasks[key]
+
+
+def _no_voice(persona: str) -> Clip:
+    raise FaceError(f"[voices] names no voice for the persona {persona}")
 
 
 # --- experiences ---------------------------------------------------------------
@@ -504,6 +534,16 @@ class FaceContext:
         # What the listener heard since the session began, oldest first: the
         # experience takes the lines it reads.
         self.heard: deque[str] = deque(maxlen=HEARD_LINES)
+        # When the owner stopped speaking the line last put in `heard`, on
+        # the face's clock: its arrival less the line's `latency_ms`. Mother
+        # counts her first spoken word from here (MO-12). None before any.
+        self.speech_ended_at: float | None = None
+        # What Mother's view shows (MO-26, MO-27): the narratives she has
+        # spoken this session, oldest first, and the content she chose to
+        # show beside the latest one. Her agent writes them; the screen
+        # lays them out in Mother mode.
+        self.narrative: list[str] = []
+        self.content: list[str] = []
         # The running experience's reactions; None plays the built-in set.
         self.reactions: ReactionSet | None = None
         # The seconds spent speaking asides so far, which the session's clock
@@ -569,14 +609,14 @@ class FaceContext:
         """Whether the skill `key` has been switched off with `disable_skill`."""
         return key in self._disabled_skills
 
-    def say(self, text: str) -> None:
-        """Show `text` in the summary and queue the same text to be spoken."""
+    def say(self, text: str, persona: str = PERSONA_REFLEX) -> None:
+        """Show `text` in the summary and queue the same text to be spoken as `persona`."""
         self.summary.add(text)
         self.speech.append(text)
-        self.voice.prepare(text)
+        self.voice.prepare(text, persona)
 
-    def respond(self, response: Response) -> Speaker:
-        """Answer in two parts (AG-4): say the summary, lay the detail out.
+    def respond(self, response: Response, persona: str = PERSONA_REFLEX) -> Speaker:
+        """Answer in two parts (AG-4): say the summary as `persona`, lay the detail out.
 
         The detail replaces what the panel holds, fitted to the panel as it
         was last shown, not scrolled into. The caller ticks the speaker it
@@ -589,7 +629,7 @@ class FaceContext:
         for line in layout(response, self.detail.page, self.detail.cols):
             self.detail.append(line)
         self.last_summary = response.summary
-        speaker = Speaker(response.summary)
+        speaker = Speaker(response.summary, persona=persona)
         speaker.start(self)
         return speaker
 
@@ -612,15 +652,17 @@ class FaceContext:
 
     # --- asides (EC-12) -----------------------------------------------------------
 
-    def aside(self, text: str) -> Speaker:
+    def aside(self, text: str, persona: str = PERSONA_REFLEX) -> Speaker:
         """Show `text` in the summary and speak it in the next gap, or at once.
 
         The line is never a turn and is never given to the experience. Its
-        length is left out of the session's clock once it plays.
+        length is left out of the session's clock once it plays. A side
+        task's answer is autobot's own, so it is `reflex` unless said, even
+        between Mother's sentences (MO-7).
         """
         from autobot.agents.speech import Speaker
 
-        speaker = Speaker(text, aside=True)
+        speaker = Speaker(text, aside=True, persona=persona)
         self.asides.append(speaker)
         speaker.start(self)
         self.mark(MARK_ASIDE)
@@ -788,7 +830,7 @@ class FaceModel:
             voice=Voice(
                 render,
                 spawn,
-                config.ack.voice,
+                config.voices,
                 models_root,
                 wake_phrases=[wake.phrase for wake in config.wake_phrases],
                 reflexes=config.reflexes,
@@ -810,6 +852,8 @@ class FaceModel:
         # transcript with its stretch: a wake belongs to that stretch.
         self._stretch: int | None = None
         self._transcript: tuple[int, str] | None = None
+        # When the owner stopped speaking that transcript, on the face's clock.
+        self._transcript_ended_at: float | None = None
         # The stretch of the wake that began the running experience.
         self.session_stretch: int | None = None
         # Tells when the inference server comes or goes (IS-23).
@@ -995,12 +1039,14 @@ class FaceModel:
             return
         self._stretch = stretch
         self._transcript = (stretch, text)
+        self._transcript_ended_at = _speech_ended_at(event, self.context.clock())
 
     def _turn(self, event: Event) -> None:
         """What the owner said in the session: the running experience hears it."""
         text = " ".join(str(event.get("text", "")).split())
         if text and self.experience is not None:
             self.context.heard.append(text)
+            self.context.speech_ended_at = _speech_ended_at(event, self.context.clock())
 
     def _waking_transcript(self) -> str:
         """The transcript of the stretch that woke the listener; empty when none came yet."""
@@ -1038,6 +1084,7 @@ class FaceModel:
             words = "" if self.ticker.muted else self._waking_words(phrase)
             if words:
                 self.context.heard.append(words)
+                self.context.speech_ended_at = self._transcript_ended_at
             return
         face = self.context
         if self._woken_by_reflex():
@@ -1051,10 +1098,13 @@ class FaceModel:
         face.detail.clear()
         face.speech.clear()
         face.heard.clear()
+        face.narrative.clear()
+        face.content.clear()
         face._confirmation = None
         words = self._waking_words(phrase)
         if words:
             face.heard.append(words)
+            face.speech_ended_at = self._transcript_ended_at
         experience = self._make()
         self.experience = experience
         self.session_stretch = self._stretch
@@ -1227,6 +1277,19 @@ class FaceModel:
             self.experience = None
             self.context.reactions = None
             self.context._disabled_skills.clear()
+
+
+def _speech_ended_at(event: Event, arrived: float) -> float:
+    """When the owner stopped speaking the line of `event`, on the face's clock.
+
+    The line's arrival less its `latency_ms`, the time the listener measured
+    from the stretch's last voiced frame to the publish (MO-12). A line that
+    carries none is taken to have ended when it arrived.
+    """
+    latency = event.get("latency_ms")
+    if isinstance(latency, bool) or not isinstance(latency, int | float) or latency < 0:
+        return arrived
+    return arrived - latency / 1000.0
 
 
 def _stretch_id(event: Event) -> int | None:

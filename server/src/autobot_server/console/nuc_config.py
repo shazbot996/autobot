@@ -1,7 +1,7 @@
 """The NUC's agents and routes, read from the checkout's `config/autobot.toml` (IC-15, IC-20).
 
 The console shows what the NUC would send: the agent list of a routing
-request, and the core agent's system prompt and tools. Those come from the
+request, and the system prompt and tools of Mother, the core agent. Those come from the
 `[[agents]]` and `[[routes]]` tables of the one configuration file, which
 this checkout has too. The console cannot import the NUC's reader (IC-7),
 so this module reads those two tables with `tomllib` into small shapes, and
@@ -27,7 +27,12 @@ from pathlib import Path
 from autobot_server.contract import Parameter, Tool
 
 # The agent the NUC answers conversation with, and never routes to.
-AGENT_CORE = "core"
+AGENT_MOTHER = "mother"
+# How the console names her, and how it draws her parts: the CRT panel is
+# Mother's own and is used for nothing else (MO-17, MO-18).
+MOTHER_TITLE = "Mother"
+MOTHER_PANEL = "crt"
+NO_MOTHER = "the config file defines no Mother agent"
 # The model of an agent the core agent can hand a request to (IS-20).
 MODEL_GEMINI = "gemini"
 

@@ -10,11 +10,13 @@ from autobot.agents.tree import build_tree
 from autobot.config import (
     AgentConfig,
     Config,
+    ConfigError,
     ParameterConfig,
     ToolConfig,
     parse_config,
 )
 from autobot.tui.agent_edit import (
+    CHOICE,
     COMMANDS_NOTE,
     LIST,
     MULTI_LINE,
@@ -35,7 +37,7 @@ from autobot.tui.agent_edit import (
     tools_text,
     zip_code_complaint,
 )
-from autobot.tui.config_edit import Change
+from autobot.tui.config_edit import Change, apply_changes
 
 # The file defines three agents; the others are the defaults.
 AGENTS_TEXT = """
@@ -101,15 +103,20 @@ def test_the_selection_stops_at_the_ends_of_a_level_and_of_the_tree() -> None:
     selection.right()
     assert selection.current.name == "autobot"
     selection.down()
-    selection.down()
     selection.left()
     assert selection.current.name == "question"
     for _ in range(9):
         selection.right()
-    # The core agent stands last: the default of the level (IS-19).
-    assert selection.current.name == "core"
-    selection.left()
     assert selection.current.name == "echo"
+    # Past the agents is the boss, on a level of her own (MO-23).
+    selection.down()
+    assert selection.current.name == "mother"
+    selection.down()
+    selection.right()
+    selection.left()
+    assert selection.current.name == "mother"
+    selection.up()
+    assert selection.current.name in ("question", "echo")
 
 
 def test_a_selection_keeps_its_place_on_a_tree_built_again() -> None:
@@ -120,7 +127,7 @@ def test_a_selection_keeps_its_place_on_a_tree_built_again() -> None:
     again = Selection(tree, selection.level, selection.column)
     assert again.current.name == "weather"
     # A place the tree no longer has is the nearest it does have.
-    assert Selection(tree, 7, 99).current.name == "core"
+    assert Selection(tree, 7, 99).current.name == "mother"
 
 
 # --- the fields -----------------------------------------------------------------
@@ -141,6 +148,7 @@ def test_the_weather_agents_fields_end_in_its_own_settings() -> None:
         "Confirm before a request",
         "Question",
         "Listening",
+        "Voice",
         "zip_code",
         "daily_limit",
         "minute_limit",
@@ -175,6 +183,7 @@ def test_the_request_confirmation_is_offered_only_to_an_agent_that_sends_request
         "Confirm on the way in",
         "Question",
         "Listening",
+        "Voice",
     ]
     assert labels("camera")[-2:] == ["folder", "commands"]
     assert field("camera", "commands").kind == MULTI_LINE
@@ -400,7 +409,7 @@ def test_the_model_is_a_text_field_that_takes_one_of_the_three() -> None:
 
 def test_the_fallback_is_typed_on_one_line_and_written_as_a_list() -> None:
     core = AgentConfig(
-        name="core", model="local", fallback=("gemini", "the server is away")
+        name="mother", model="local", fallback=("gemini", "the server is away")
     )
     rows = fields(AGENTS["question"], core, 6)
     fallback = next(row for row in rows if row.label == "Fallback")
@@ -443,3 +452,83 @@ def test_the_parameters_and_tools_are_shown_and_edited_in_the_file() -> None:
     assert "[[agents.tools]]" in rows["Tools"].hint
     assert parameters_text(()) == "(none)" and tools_text(()) == "(none)"
     assert field("time", "Parameters").text == "(none)"
+
+
+# --- the voice: a choice among the personas (MO-6) -------------------------------
+
+
+def test_the_voice_is_a_choice_among_the_personas_of_voices() -> None:
+    voice = field("time", "Voice", 4)
+    assert (voice.kind, voice.key, voice.value) == (CHOICE, "voice", "reflex")
+    assert voice.choices == ("reflex", "mother") and voice.editable
+    assert voice.shown == "reflex  (one of: reflex, mother)"
+    assert voice.hint == "Enter changes [[agents]] voice to mother, written at once"
+    # Enter takes the next persona, and wraps; a name may be given instead.
+    assert voice.change() == Change("agents", "voice", "mother", 4)
+    assert voice.change("reflex") == Change("agents", "voice", "reflex", 4)
+    with pytest.raises(ValueError, match="Voice is one of: reflex, mother"):
+        voice.change("fleet")
+    # Mother's own definition names her persona.
+    mother = field("mother", "Voice")
+    assert mother.value == "mother" and mother.next_choice == "reflex"
+
+
+def test_the_choice_follows_the_voices_table() -> None:
+    settings = parse_config(
+        tomllib.loads(CONFIG_TEXT + AGENTS_TEXT)
+        | {
+            "voices": {
+                "reflex": "en_US-joe-medium",
+                "mother": "en_US-lessac-medium",
+                "fleet": "en_US-amy-low",
+            }
+        }
+    )
+    rows = fields(
+        AGENTS["time"],
+        settings.agent("time"),
+        0,
+        settings.routes,
+        settings.voices.names,
+    )
+    voice = next(row for row in rows if row.label == "Voice")
+    assert voice.choices == ("reflex", "mother", "fleet")
+    assert voice.next_choice == "mother"
+
+
+def test_setting_the_time_agents_voice_writes_it_to_its_table_with_the_comments_kept() -> (
+    None
+):
+    text = (
+        CONFIG_TEXT
+        + AGENTS_TEXT
+        + """
+# The time agent: it says the time.
+[[agents]]
+name = "time"
+# What it is for.
+description = "Says the time."
+"""
+    )
+    index = table_index(text, "time")
+    assert index == 3
+    settings = parse_config(tomllib.loads(text))
+    rows = fields(AGENTS["time"], settings.agent("time"), index, settings.routes)
+    voice = next(row for row in rows if row.label == "Voice")
+    written = apply_changes(text, [voice.change()])
+    table = tomllib.loads(written)["agents"][index]
+    assert table == {"name": "time", "description": "Says the time.", "voice": "mother"}
+    assert 'voice = "mother"' in written
+    # Only that line was added: every comment and every other line is kept.
+    assert [line for line in written.splitlines() if line not in text.splitlines()] == [
+        'voice = "mother"'
+    ]
+    assert (
+        "# The time agent: it says the time." in written
+        and "# What it is for." in written
+    )
+    # Reloading accepts it, and the agent now speaks as Mother.
+    assert parse_config(tomllib.loads(written)).agent("time").voice == "mother"
+    # A persona `[voices]` does not name is never written.
+    with pytest.raises(ConfigError, match="is not a persona of"):
+        apply_changes(text, [Change("agents", "voice", "fleet", index)])

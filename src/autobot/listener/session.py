@@ -129,6 +129,8 @@ class _Turn:
     # What goes to the server, while it waits to be sent; dropped once sent.
     audio: bytes = b""
     seconds: float = 0.0
+    # The monotonic time of the stretch's last voiced frame; None when not known.
+    voiced_at: float | None = None
 
 
 def _quiet(message: str) -> None:
@@ -307,7 +309,13 @@ class SessionCapture:
         for turn in ready:
             text = " ".join(turn.text.split())
             if text and turn.source is not None:
-                events.append(TurnEvent(turn.stretch, text, turn.source, at))
+                # How long ago the owner stopped speaking (MO-12).
+                latency = (
+                    None
+                    if turn.voiced_at is None
+                    else max(0, round((self._monotonic() - turn.voiced_at) * 1000))
+                )
+                events.append(TurnEvent(turn.stretch, text, turn.source, at, latency))
         return events
 
     def _decide(self, stretch: HeardStretch) -> None:
@@ -339,6 +347,7 @@ class SessionCapture:
                 None,
                 wav_bytes(frames, self._sample_rate),
                 len(frames) * self._frame_seconds,
+                stretch.voiced_at,
             )
             self._turns.append(turn)
             self._jobs.append(turn)
@@ -346,7 +355,13 @@ class SessionCapture:
             return
         self.local_turns += 1
         self._turns.append(
-            _Turn(self._session, stretch.stretch, stretch.text, LOCAL_SOURCE)
+            _Turn(
+                self._session,
+                stretch.stretch,
+                stretch.text,
+                LOCAL_SOURCE,
+                voiced_at=stretch.voiced_at,
+            )
         )
 
     def _spoken_over(self, at: float) -> bool:

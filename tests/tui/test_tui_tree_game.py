@@ -4,7 +4,14 @@ import itertools
 
 import pytest
 
-from autobot.agents.tree import LEVEL_AGENTS, LEVEL_ROOT, Picture, build_tree, layout
+from autobot.agents.tree import (
+    LEVEL_AGENTS,
+    LEVEL_BOSS,
+    LEVEL_ROOT,
+    Picture,
+    build_tree,
+    layout,
+)
 from autobot.config import load_config
 from autobot.tui.face_reactions import ACROSS, LEVELS, LIDS, Pose
 from autobot.tui.tree_game import (
@@ -205,12 +212,53 @@ def test_the_tier_that_decided_is_marked_while_the_command_stands(
     game.follow(WAKE, START)
     assert game.tier_mark() == ""
     game.follow(Position(LEVEL_AGENTS, "weather", PHASE_COMMAND, 2), START)
-    assert game.tier_mark() == "tier 2"
+    assert game.tier_mark() == "cascade tier 2"
     game.follow(Position(LEVEL_AGENTS, "weather", PHASE_RUNNING, 3), START)
-    assert game.tier_mark() == "tier 3"
+    assert game.tier_mark() == "cascade tier 3"
     # The core agent was chosen by no tier, and a session that is over has none.
-    game.follow(Position(LEVEL_AGENTS, "core", PHASE_RUNNING), START)
+    game.follow(Position(LEVEL_AGENTS, "mother", PHASE_RUNNING), START)
     assert game.tier_mark() == ""
     game.follow(Position(LEVEL_ROOT, "", PHASE_DONE, 2), START)
     assert game.tier_mark() == ""
     assert Position().tier == 0
+
+
+# --- the boss at the end of the map (MO-23) --------------------------------------
+
+MOTHER = Position(LEVEL_AGENTS, "mother", PHASE_COMMAND, 1)
+MOTHER_RUNNING = Position(LEVEL_AGENTS, "mother", PHASE_RUNNING, 1)
+
+
+def test_he_walks_to_the_boss_cell_by_cell_in_one_travel(picture: Picture) -> None:
+    game = Game(picture)
+    boss = picture.tree.boss
+    assert boss is not None
+    game.follow(WAKE, START)
+    later = START + TRAVEL_SECONDS
+    game.follow(MOTHER, later)
+    # Along the tree, one cell at a time: up to the edges, and down hers.
+    for (r1, c1), (r2, c2) in itertools.pairwise(game.route):
+        assert abs(r1 - r2) + abs(c1 - c2) == 1
+    assert game.route[-1] == picture.centre(boss)
+    # He is under way through the travel, and there at its end.
+    seen = [game.cell(later + TRAVEL_SECONDS * step / 20) for step in range(21)]
+    assert seen[0] != picture.centre(boss) and seen[10] != picture.centre(boss)
+    assert all(cell in game.route for cell in seen)
+    assert [game.route.index(cell) for cell in seen] == sorted(
+        game.route.index(cell) for cell in seen
+    )
+    end = later + TRAVEL_SECONDS
+    assert not game.arrived(end - 0.05) and game.arrived(end)
+    assert game.cell(end) == picture.centre(boss) == centred(game, end)
+    assert game.highlight(end) == "mother"
+    assert game.tier_mark() == "cascade tier 1"
+
+
+def test_a_position_on_the_boss_level_stands_on_her_too(picture: Picture) -> None:
+    game = Game(picture)
+    boss = picture.tree.boss
+    assert boss is not None
+    game.follow(Position(LEVEL_BOSS, "mother", PHASE_RUNNING), START)
+    assert game.cell(START + TRAVEL_SECONDS) == picture.centre(boss)
+    # A fall-through carries no cascade tier, and no mark.
+    assert game.tier_mark() == ""

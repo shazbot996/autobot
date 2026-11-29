@@ -35,14 +35,20 @@ a `Speaker` and its detail laid out in the panel (`FaceContext.respond`). A
 summary that cannot be spoken is still shown, with the reason as one detail
 line, so the answer is never lost with the voice.
 
-The voice is the face's local piper voice: no text leaves the machine to be
-spoken (`CN-2`).
+Every line is spoken as a persona (MO-7): `reflex`, autobot's own voice,
+unless the line is an agent's answer and the agent's `voice` names another.
+A confirmation question and a side task's answer are always `reflex`,
+whoever's session it is.
+
+The voices are the face's local piper voices: no text leaves the machine to
+be spoken (`CN-2`).
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from autobot.config import PERSONA_REFLEX
 from autobot.tui.audio import Clip
 from autobot.tui.face import FaceContext, FaceError
 from autobot.tui.runner import Task
@@ -74,10 +80,14 @@ def _unqueue(face: FaceContext, text: str) -> None:
 
 
 class Speaker:
-    """One line said in autobot's voice, from its render to the end of its playback."""
+    """One line said in a persona's voice, from its render to the end of its playback."""
 
-    def __init__(self, text: str, *, aside: bool = False) -> None:
+    def __init__(
+        self, text: str, *, aside: bool = False, persona: str = PERSONA_REFLEX
+    ) -> None:
         self.text = text
+        # Who says it: a key of `[voices]` (MO-7).
+        self.persona = persona
         # True for a side task's answer: it plays in a gap of the others (EC-12).
         self.aside = aside
         # When playback began, on the face's clock; None before.
@@ -102,12 +112,12 @@ class Speaker:
             return
         self._started = True
         self._hushes = face.hushes
-        face.voice.prepare(self.text)
-        error = face.voice.error(self.text)
+        face.voice.prepare(self.text, self.persona)
+        error = face.voice.error(self.text, self.persona)
         if error:
             self._fail(face, error)
             return
-        face.say(self.text)
+        face.say(self.text, self.persona)
         self.tick(face)
 
     def tick(self, face: FaceContext) -> None:
@@ -117,9 +127,9 @@ class Speaker:
             self._hushed(face)
             return
         if self._clip is None:
-            clip = face.voice.clip(self.text)
+            clip = face.voice.clip(self.text, self.persona)
             if clip is None:
-                error = face.voice.error(self.text)
+                error = face.voice.error(self.text, self.persona)
                 if error:
                     self._fail(face, error)
                 return
@@ -177,9 +187,13 @@ NOT_SPOKEN = "voice: {reason}"
 class Reply:
     """An agent's answer on the face, from the first word to the end of its playback."""
 
-    def __init__(self, face: FaceContext, response: Response) -> None:
+    def __init__(
+        self, face: FaceContext, response: Response, persona: str = PERSONA_REFLEX
+    ) -> None:
         self.response = response
-        self._speaker = face.respond(response)
+        # The persona of the agent whose answer it is (MO-7).
+        self.persona = persona
+        self._speaker = face.respond(response, persona)
         self._done = False
         self.tick(face)
 

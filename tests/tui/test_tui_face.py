@@ -16,7 +16,7 @@ from tui_fakes import (
 )
 
 from autobot.audio_check import resolve_device
-from autobot.config import Config, WordsConfig, parse_config
+from autobot.config import Config, VoicesConfig, WordsConfig, parse_config
 from autobot.tui.face import (
     SKILL_CANCEL,
     DetailPanel,
@@ -480,7 +480,7 @@ def reflex(stretch: int, phrase: str = "cancel", action: str = "cancel") -> Any:
 
 def test_a_render_still_under_way_is_discarded(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
-    voice = Voice(rig.voice, Unfinished, "en_US-joe-medium", tmp_path)
+    voice = Voice(rig.voice, Unfinished, VoicesConfig(), tmp_path)
     voice.prepare("Go ahead.")
     voice.discard_pending()
     assert voice.clip("Go ahead.") is None and voice.error("Go ahead.") == ""
@@ -693,3 +693,45 @@ def test_the_reflex_heard_is_the_heard_skill_while_its_status_shows(
     rig.frames(40.0)
     assert rig.model.reflex_status() == []
     assert not any(skill.heard for skill in rig.model.skills())
+
+
+# --- when the owner stopped speaking (MO-12) -------------------------------------
+
+
+def test_the_speech_ended_exactly_its_latency_before_the_turn_arrived(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path, seconds=60.0)
+    assert rig.model.context.speech_ended_at is None
+    rig.model.feed(heard("hey autobot", 1))
+    rig.frames(1.0)
+    rig.clock.now = 50.0
+    turn = {
+        "event": "turn",
+        "stretch": 2,
+        "text": "why is the sky blue",
+        "source": "local:tiny.en",
+        "latency_ms": 640,
+        "at": AT,
+    }
+    rig.model.feed([turn])
+    face = rig.model.context
+    assert list(face.heard)[-1] == "why is the sky blue"
+    assert face.speech_ended_at == 50.0 - 0.640
+    # A line that carries no latency ended when it arrived.
+    rig.clock.now = 60.0
+    later = {key: value for key, value in turn.items() if key != "latency_ms"}
+    rig.model.feed([{**later, "stretch": 3, "text": "and at night"}])
+    assert face.speech_ended_at == 60.0
+
+
+def test_the_words_after_the_wake_ended_their_transcripts_latency_ago(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path, seconds=60.0)
+    rig.clock.now = 20.0
+    said = {**transcript("autobot why is the sky blue", 1), "latency_ms": 900}
+    rig.model.feed([said, score(1), wake()])
+    face = rig.model.context
+    assert list(face.heard) == ["why is the sky blue"]
+    assert face.speech_ended_at == 20.0 - 0.900

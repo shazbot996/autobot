@@ -4,9 +4,13 @@ It refuses on any host other than `host.nuc_hostname`, with the same line as
 the listener's (TS-11), and it refuses while the listener runs, so that the
 listener's reflexes do not act on the check's playback.
 
-**The playback test.** It plays the committed fixture
-`tests/fixtures/audio/echo-check.wav`, autobot's piper voice saying the wake
-phrase followed by each reflex phrase, to `[audio] output_device`, ten times.
+**The playback test.** It plays one committed fixture for each persona of
+`[voices]` (MO-20): `tests/fixtures/audio/echo-check.wav`, autobot's own
+piper voice, the `reflex` persona's, and `echo-check-mother.wav`, Mother's.
+Each says the wake phrase followed by each reflex phrase, and each is
+played to `[audio] output_device` ten times: every voice the speaker
+plays is checked against exactly the speech that could make autobot hear
+itself.
 During each play it records the microphone before echo cancellation
 (`[audio] raw_input_device`) and after it (`[audio] input_device`) at once. For
 each play it reports how many decibels the cancelled recording is below the
@@ -22,9 +26,12 @@ playback; it reports whether the reflex was recognised and how fast: the
 gate's closing run of quiet frames and the transcription, which is what the
 listener's `latency_ms` measures (EC-16).
 
-**The verdict.** `verdict` passes when all three of EC-4 hold: the playback
-is at least 20 dB lower in every cancelled recording, ten plays cause no wake
-and no reflex, and at least nine of ten double-talk tries are recognised.
+**The verdict.** `verdict` reports each persona's voice on its own: how far
+its playback was cancelled, and whether a wake or a reflex was heard in
+it. It passes when all three of EC-4 hold, the first two for every
+persona: the playback is at least 20 dB lower in every cancelled
+recording, ten plays cause no wake and no reflex, and at least nine of ten
+double-talk tries are recognised.
 Without `--talk` the third is not measured, and the check does not pass.
 
 **Nothing is kept.** The recordings are held in memory for the length of one
@@ -46,7 +53,7 @@ import sys
 import threading
 import time
 import wave
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -56,6 +63,7 @@ import numpy.typing as npt
 
 from autobot.audio_check import AudioCheckError, resolve_device
 from autobot.config import (
+    PERSONA_REFLEX,
     Config,
     ConfigError,
     ReflexConfig,
@@ -69,8 +77,11 @@ from autobot.listener.engines.text_match import (
 )
 from autobot.reflexes import match_reflex
 
-# The committed fixture the playback test plays (`synthesise.py` makes it).
-FIXTURE = Path("tests/fixtures/audio/echo-check.wav")
+# The committed fixtures the playback test plays, one a persona
+# (`synthesise.py` makes them): the `reflex` persona's keeps the first name.
+FIXTURE_DIR = Path("tests/fixtures/audio")
+FIXTURE_NAME = "echo-check"
+FIXTURE = FIXTURE_DIR / f"{FIXTURE_NAME}.wav"
 # EC-4's pass conditions.
 PLAYS = 10
 TRIES = 10
@@ -86,6 +97,13 @@ HANGOVER_FRAMES = 6
 
 class EchoCheckError(Exception):
     """The echo check cannot run. The message is one line."""
+
+
+def fixture_path(persona: str) -> Path:
+    """The clip of `persona`'s voice: `echo-check.wav` for `reflex`, else `echo-check-<persona>.wav`."""
+    if persona == PERSONA_REFLEX:
+        return FIXTURE
+    return FIXTURE_DIR / f"{FIXTURE_NAME}-{persona}.wav"
 
 
 # --- the measures: no audio ---------------------------------------------------
@@ -154,10 +172,24 @@ class Try:
 
 
 @dataclass(frozen=True)
-class Results:
+class Voiced:
+    """The plays of one persona's clip."""
+
+    persona: str
     plays: tuple[Play, ...]
+
+
+@dataclass(frozen=True)
+class Results:
+    # Each persona's plays, in the order of `[voices]` (MO-20).
+    voices: tuple[Voiced, ...]
     # None when the double-talk test was not run.
     tries: tuple[Try, ...] | None = None
+
+    @property
+    def plays(self) -> tuple[Play, ...]:
+        """Every play, of every persona's clip."""
+        return tuple(play for voiced in self.voices for play in voiced.plays)
 
 
 @dataclass(frozen=True)
@@ -175,24 +207,24 @@ def _db(value: float) -> str:
     return "inf dB" if math.isinf(value) else f"{value:.1f} dB"
 
 
-def verdict(results: Results) -> Verdict:
-    """Whether the canceller passes EC-4's three conditions, with a line for each."""
-    plays = results.plays
+def _persona_lines(voiced: Voiced) -> tuple[bool, list[str]]:
+    """Whether one persona's clip passes EC-4's first two conditions, with a line for each."""
+    plays = voiced.plays
+    who = voiced.persona
     lines: list[str] = []
-
     if plays:
         values = [play.attenuation_db for play in plays]
         worst = min(values)
         mean = sum(values) / len(values)
         attenuated = len(plays) >= PLAYS and worst >= MIN_ATTENUATION_DB
         lines.append(
-            f"attenuation: worst {_db(worst)}, mean {_db(mean)} over {len(plays)} "
-            f"plays (needs at least {MIN_ATTENUATION_DB:g} dB in {PLAYS}): "
-            f"{_pass(attenuated)}"
+            f"{who}: attenuation: worst {_db(worst)}, mean {_db(mean)} over "
+            f"{len(plays)} plays (needs at least {MIN_ATTENUATION_DB:g} dB in "
+            f"{PLAYS}): {_pass(attenuated)}"
         )
     else:
         attenuated = False
-        lines.append("attenuation: no plays: fail")
+        lines.append(f"{who}: attenuation: no plays: fail")
 
     triggers = [
         f"play {number}: {', '.join(play.heard)}"
@@ -202,14 +234,31 @@ def verdict(results: Results) -> Verdict:
     quiet = len(plays) >= PLAYS and not triggers
     if triggers:
         lines.append(
-            f"self-triggers: {len(triggers)} of {len(plays)} plays "
+            f"{who}: self-triggers: {len(triggers)} of {len(plays)} plays "
             f"({'; '.join(triggers)}): fail"
         )
     else:
         lines.append(
-            f"self-triggers: none in {len(plays)} plays "
+            f"{who}: self-triggers: none in {len(plays)} plays "
             f"(needs none in {PLAYS}): {_pass(quiet)}"
         )
+    return attenuated and quiet, lines
+
+
+def verdict(results: Results) -> Verdict:
+    """Whether the canceller passes EC-4's three conditions, with a line for each.
+
+    The first two are held for every persona's voice, each reported in a
+    block of its own (MO-20): one persona that fails either fails the check.
+    """
+    lines: list[str] = []
+    played = bool(results.voices)
+    if not played:
+        lines.append("attenuation: no plays: fail")
+    for voiced in results.voices:
+        passed, block = _persona_lines(voiced)
+        played = played and passed
+        lines += block
 
     if results.tries is None:
         talked = False
@@ -224,9 +273,54 @@ def verdict(results: Results) -> Verdict:
             f"(needs at least {MIN_RECOGNISED} of {TRIES}): {_pass(talked)}"
         )
 
-    passed = attenuated and quiet and talked
+    passed = played and talked
     lines.append(f"echo-check: {_pass(passed)}")
     return Verdict(passed=passed, lines=tuple(lines))
+
+
+# Plays a clip once and records the microphone before and after cancellation.
+type Recorder = Callable[
+    [npt.NDArray[np.int16]], tuple[npt.NDArray[Any], npt.NDArray[Any]]
+]
+# The transcripts of the stretches heard in a recording.
+type Listener = Callable[[npt.NDArray[Any]], Sequence[str]]
+
+
+def measure(
+    clips: Mapping[str, npt.NDArray[np.int16]],
+    record: Recorder,
+    listen: Listener,
+    wake_phrases: Sequence[str],
+    reflexes: Sequence[ReflexConfig],
+    say: Callable[[str], None] = print,
+) -> tuple[Voiced, ...]:
+    """The playback test: each persona's clip played `PLAYS` times and measured.
+
+    `clips` maps a persona to its clip. `record` plays a clip and gives the
+    raw and the cancelled recording, and `listen` the transcripts of what
+    was heard in a recording: the hardware and the models, or a test's fakes.
+    The recordings are dropped after each play.
+    """
+    voices: list[Voiced] = []
+    for persona, clip in clips.items():
+        say(f"The {persona} voice, {PLAYS} times:")
+        plays: list[Play] = []
+        for number in range(1, PLAYS + 1):
+            raw, cancelled = record(clip)
+            lower = attenuation_db(raw, cancelled)
+            set_off = tuple(
+                what
+                for text in listen(cancelled)
+                if (what := heard(text, wake_phrases, reflexes)) is not None
+            )
+            del raw, cancelled
+            plays.append(Play(lower, set_off))
+            say(
+                f"  play {number} of {PLAYS}: {_db(lower)} lower; "
+                f"{'heard ' + ', '.join(set_off) if set_off else 'set off nothing'}"
+            )
+        voices.append(Voiced(persona, tuple(plays)))
+    return tuple(voices)
 
 
 # --- the run: the NUC's audio hardware ----------------------------------------
@@ -258,7 +352,8 @@ def read_fixture(path: Path, sample_rate: int) -> npt.NDArray[np.int16]:
     if not path.is_file():
         raise EchoCheckError(
             f"the echo-check fixture is missing: {path} "
-            "(tests/fixtures/audio/synthesise.py --only echo-check makes it)"
+            "(tests/fixtures/audio/synthesise.py --only echo-check makes one for "
+            "each persona of [voices])"
         )
     with wave.open(str(path), "rb") as wav:
         if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
@@ -390,7 +485,14 @@ def run_check(config: Config, *, talk: bool) -> Results:
         raise EchoCheckError(
             "echo-check needs a wake phrase and at least one reflex in config/autobot.toml"
         )
-    fixture = read_fixture(resolve_repo_path(FIXTURE), audio.sample_rate)
+    # One clip for each persona's voice: every voice the speaker plays (MO-20).
+    clips = {
+        persona: read_fixture(
+            resolve_repo_path(fixture_path(persona)), audio.sample_rate
+        )
+        for persona in config.voices.names
+    }
+    fixture = clips[PERSONA_REFLEX]
     try:
         hearing = _Hearing(config, SileroVad(audio.sample_rate), shared_transcriber())
     except (ModelMissingError, VadError) as error:
@@ -406,25 +508,21 @@ def run_check(config: Config, *, talk: bool) -> Results:
         print(f"Raw input:       {devices[raw_index]['name']}")
         print(f"Cancelled input: {devices[cancelled_index]['name']}")
         print(f"Output:          {devices[output_index]['name']}")
-        print(f"Playing {FIXTURE.name} {PLAYS} times; keep the room quiet.")
+        names = ", ".join(fixture_path(persona).name for persona in clips)
+        print(f"Playing {names}, each {PLAYS} times; keep the room quiet.")
 
-        plays: list[Play] = []
-        for number in range(1, PLAYS + 1):
+        def record(
+            clip: npt.NDArray[np.int16],
+        ) -> tuple[npt.NDArray[Any], npt.NDArray[Any]]:
             raw, cancelled = _record_while_playing(
-                sd, config, fixture, (raw_index, cancelled_index), output_index
+                sd, config, clip, (raw_index, cancelled_index), output_index
             )
-            lower = attenuation_db(raw, cancelled)
-            set_off = tuple(
-                what
-                for stretch in hearing.stretches(cancelled)
-                if (what := heard(stretch.text, wake_phrases, reflexes)) is not None
-            )
-            del raw, cancelled
-            plays.append(Play(lower, set_off))
-            print(
-                f"  play {number} of {PLAYS}: {_db(lower)} lower; "
-                f"{'heard ' + ', '.join(set_off) if set_off else 'set off nothing'}"
-            )
+            return raw, cancelled
+
+        def listen(recording: npt.NDArray[Any]) -> list[str]:
+            return [stretch.text for stretch in hearing.stretches(recording)]
+
+        voices = measure(clips, record, listen, wake_phrases, reflexes)
 
         tries: list[Try] | None = None
         if talk:
@@ -454,7 +552,7 @@ def run_check(config: Config, *, talk: bool) -> Results:
                     print("    not recognised")
     except sd.PortAudioError as error:
         raise EchoCheckError(f"audio device error: {error}") from None
-    return Results(tuple(plays), None if tries is None else tuple(tries))
+    return Results(voices, None if tries is None else tuple(tries))
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -79,7 +79,7 @@ def definition(rig: AgentRig) -> AgentConfig:
 
 def test_the_chain_is_the_model_then_the_fallback() -> None:
     core = AgentConfig(
-        name="core", model="local", fallback=("gemini", "the server is away")
+        name="mother", model="local", fallback=("gemini", "the server is away")
     )
     assert chain(core) == ("local", "gemini", "the server is away")
     assert chain(AgentConfig(name="time")) == ("none",)

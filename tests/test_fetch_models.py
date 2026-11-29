@@ -62,7 +62,12 @@ def test_a_piper_voice_url_follows_the_voice_name() -> None:
 
 
 def test_the_runtime_assets_are_what_the_listener_loads() -> None:
-    paths = {str(asset.path) for asset in fetch_models.runtime_assets("en_US-amy-low")}
+    paths = {
+        str(asset.path)
+        for asset in fetch_models.runtime_assets(
+            ("en_US-amy-low", "en_US-lessac-medium")
+        )
+    }
     assert paths == {
         "openwakeword/melspectrogram.onnx",
         "openwakeword/embedding_model.onnx",
@@ -73,11 +78,16 @@ def test_the_runtime_assets_are_what_the_listener_loads() -> None:
         "faster-whisper/tiny.en/vocabulary.txt",
         "piper/en_US-amy-low.onnx",
         "piper/en_US-amy-low.onnx.json",
+        "piper/en_US-lessac-medium.onnx",
+        "piper/en_US-lessac-medium.onnx.json",
     }
 
 
 def test_the_trained_model_is_never_fetched() -> None:
-    assets = [*fetch_models.runtime_assets("x-y-z"), *fetch_models.training_assets(3)]
+    assets = [
+        *fetch_models.runtime_assets(("x-y-z",)),
+        *fetch_models.training_assets(3),
+    ]
     assert not [asset for asset in assets if "wakeword/autobot" in str(asset.path)]
 
 
@@ -364,16 +374,23 @@ def test_the_command_names_the_listeners_files(
     monkeypatch.setattr(fetch_models, "fetch", fake_fetch)
     monkeypatch.setattr(fetch_models, "fetch_sherpa_kws", lambda models: False)
     monkeypatch.setattr(fetch_models, "fetch_geo", lambda models: True)
-    monkeypatch.setattr(fetch_models, "ack_voice", lambda: "en_US-joe-medium")
+    monkeypatch.setattr(
+        fetch_models,
+        "persona_voices",
+        lambda: ("en_US-joe-medium", "en_US-lessac-medium"),
+    )
     monkeypatch.setattr(fetch_models, "resolve_repo_path", lambda path: tmp_path)
     assert fetch_models.main([]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "  fetched  models/piper/en_US-joe-medium.onnx" in lines
     assert "  have     models/piper/en_US-joe-medium.onnx.json" in lines
+    # Mother's voice is fetched beside Joe's: a voice per persona (MO-8).
+    assert "  have     models/piper/en_US-lessac-medium.onnx" in lines
+    assert "  have     models/piper/en_US-lessac-medium.onnx.json" in lines
     assert "  have     models/silero/silero_vad.onnx" in lines
     assert "  have     models/sherpa-kws/ (5 files: the sherpa_kws baseline)" in lines
     assert "  have     models/embedding/all-MiniLM-L6-v2/model_int8.onnx" in lines
-    assert lines[-1].endswith("(1 fetched now, 10 already there)")
+    assert lines[-1].endswith("(1 fetched now, 12 already there)")
     assert (
         "  fetched  models/geo/zcta.tsv (the zip-code centroids: the weather agent)"
         in lines
@@ -391,3 +408,18 @@ def test_the_embedding_model_is_fetched_beside_its_tokenizer() -> None:
     assert ServerConfig().embedding_model == f"models/{assets[0].path}"
     assert all(asset.url.startswith("https://huggingface.co/") for asset in assets)
     assert all(asset.limit is None for asset in assets)
+
+
+def test_every_personas_voice_is_in_the_fetch_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Joe for `reflex` and Lessac for `mother`: a voice never borrows another's (MO-8)."""
+    monkeypatch.delenv("AUTOBOT_CONFIG", raising=False)
+    voices = fetch_models.persona_voices()
+    assert voices == ("en_US-joe-medium", "en_US-lessac-medium")
+    paths = {str(asset.path) for asset in fetch_models.runtime_assets(voices)}
+    for voice in voices:
+        assert f"piper/{voice}.onnx" in paths and f"piper/{voice}.onnx.json" in paths
+    # With no configuration to read, the two built-in personas are fetched.
+    monkeypatch.setenv("AUTOBOT_CONFIG", "/nonexistent/autobot.toml")
+    assert fetch_models.persona_voices() == voices

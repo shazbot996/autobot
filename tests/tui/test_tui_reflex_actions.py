@@ -511,7 +511,7 @@ def test_check_progress_is_spoken_between_two_sentences(tmp_path: Path) -> None:
     rig.frames(2.0)
     messages = list(core.messages)
     rig.feed(reflex("check progress", "progress", rig.next_stretch()))
-    line = "The core agent is thinking, for 2 seconds."
+    line = "Mother is thinking, for 2 seconds."
     assert rig.summary[-1] == line
     aside = rig.face.asides[0]
     # The sentence being spoken is not cut.
@@ -539,7 +539,7 @@ def test_an_aside_moves_the_core_agents_listen_deadline(tmp_path: Path) -> None:
     listen = rig.face.config.server.core_listen_seconds
     began = rig.clock.now
     rig.feed(reflex("check progress", "progress", rig.next_stretch()))
-    line = "The core agent is listening, for 0 seconds, waiting on you."
+    line = "Mother is listening, for 0 seconds, waiting on you."
     assert rig.summary[-1] == line
     # autobot was silent: it is spoken at once.
     assert len(rig.audio.played) == 3
@@ -637,11 +637,11 @@ def test_a_cancel_drops_an_aside_not_yet_spoken(tmp_path: Path) -> None:
 
 def test_progress_lines() -> None:
     assert progress_line(None) == NOTHING_RUNNING
-    assert progress_line(Progress("core", "handoff", 1.2, "Gemini")) == (
-        "The core agent is handing off, for 1 second, waiting on Gemini."
+    assert progress_line(Progress("mother", "handoff", 1.2, "Gemini")) == (
+        "Mother is handing off, for 1 second, waiting on Gemini."
     )
-    assert progress_line(Progress("core", "tools", 3.0, "a tool")) == (
-        "The core agent is running a tool, for 3 seconds, waiting on a tool."
+    assert progress_line(Progress("mother", "tools", 3.0, "a tool")) == (
+        "Mother is running a tool, for 3 seconds, waiting on a tool."
     )
     assert progress_line(Progress("weather", "lookup", 0.4)) == (
         "The weather agent is at its lookup stage, for 0 seconds."

@@ -1116,6 +1116,7 @@ def run(
         Acknowledgement(
             render(
                 config.ack,
+                config.voices.reflex,
                 wake_phrases=[phrase.phrase for phrase in config.wake_phrases],
                 reflexes=config.reflexes,
             ),

@@ -38,7 +38,7 @@ model = "gemini"
 prompt = "Answer briefly."
 
 [[agents]]
-name = "core"
+name = "mother"
 description = "Talks."
 model = "local"
 prompt = """
@@ -88,14 +88,14 @@ def config(tmp_path: Path, text: str = TEXT) -> NucConfig:
 
 def test_the_agents_and_routes_are_read_and_nothing_else(tmp_path: Path) -> None:
     read = config(tmp_path)
-    assert [agent.name for agent in read.agents] == ["weather", "question", "core"]
+    assert [agent.name for agent in read.agents] == ["weather", "question", "mother"]
     weather = read.agent("weather")
     assert weather == NucAgent(
         name="weather",
         description="Says the weather.",
         parameters=(Parameter(name="day", values=("today", "tomorrow")),),
     )
-    core = read.agent("core")
+    core = read.agent("mother")
     assert core is not None
     assert core.model == "local" and core.prompt == "You are autobot.\n\nBe brief.\n\n"
     assert core.tools == (
@@ -156,7 +156,7 @@ def test_the_core_prompt_is_the_personality_then_the_format_text(
     tmp_path: Path,
 ) -> None:
     read = config(tmp_path)
-    core = read.agent("core")
+    core = read.agent("mother")
     assert core is not None
     handoff = render.handoff_agents(read)
     # Only an agent whose model is `gemini` can be handed to.
@@ -189,13 +189,13 @@ def test_a_format_text_of_the_owners_is_rendered_the_same_way() -> None:
     )
     # A text with no placeholder and single braces is left as it is.
     assert render.format_text('{"summary": ""}', agents) == '{"summary": ""}'
-    core = NucAgent(name="core", prompt="Hi.\n\n\n")
+    core = NucAgent(name="mother", prompt="Hi.\n\n\n")
     assert render.core_system_prompt(core, (), "Plain.\n") == "Hi.\n\nPlain.\n"
 
 
 def test_the_shipped_file_has_every_agent_and_a_core_one() -> None:
     read = nuc_config.read(SHIPPED)
-    assert read.agent("core") is not None
+    assert read.agent("mother") is not None
     names = [agent.name for agent in render.route_agents(read)]
-    assert "core" not in names and {"weather", "question", "time"} <= set(names)
+    assert "mother" not in names and {"weather", "question", "time"} <= set(names)
     assert all(agent.commands for agent in render.route_agents(read))

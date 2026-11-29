@@ -790,7 +790,7 @@ def test_the_prompts_screen_shows_the_two_texts_and_the_nucs_prompt_whole(
     # The route prompt as the model reads it: the agent list in place.
     preview = shown["route_preview"]
     assert "{agents}" not in preview and "- weather: " in preview
-    assert "Modes: forecast." in preview and "- core:" not in preview
+    assert "Modes: forecast." in preview and "- mother:" not in preview
     assert preview.startswith(ROUTE_SYSTEM.split("{agents}")[0])
     # The core agent's whole prompt: personality, format, the handoff list.
     core = shown["core_prompt"]
@@ -924,3 +924,38 @@ def test_every_screen_is_a_get_and_every_change_a_post_from_the_page(
     assert app.handle("GET", "/api/profiles/install", HOST, b"").status == 405
     pulled = send("/api/models/pull", {"tag": "qwen3:8b"})
     assert pulled.status == 200 and not isinstance(pulled.body, bytes)
+
+
+# --- Mother on the console (MO-1, MO-18) -----------------------------------------------
+
+
+def test_the_prompts_screen_titles_her_prompt_mother_and_draws_it_as_her_panel(
+    desk: Desk,
+) -> None:
+    shown = screens.prompts(desk.console)
+    assert shown["core"] == {"title": "Mother", "panel": "crt"}
+    # Her prompt names her as Mother, and never as autobot (MO-3).
+    assert shown["core_prompt"].startswith("You are Mother, the part of autobot")
+    assert "You are autobot" not in shown["core_prompt"]
+    # The route prompt is the router's, not hers: it carries no panel.
+    assert "panel" not in {key for key in shown if key != "core"}
+
+
+def test_the_status_screen_marks_the_chat_job_as_mothers_and_no_other(
+    desk: Desk,
+) -> None:
+    jobs = {job["name"]: job for job in screens.status(desk.console)["jobs"]}
+    assert (jobs["chat"]["title"], jobs["chat"]["panel"]) == ("Mother", "crt")
+    # The same model routes, and that is not Mother (MO-2).
+    assert "panel" not in jobs["route"] and "title" not in jobs["route"]
+    assert "panel" not in jobs["stt"]
+
+
+def test_a_file_without_her_says_so_by_her_name(desk: Desk) -> None:
+    text = desk.store.path.read_text(encoding="utf-8")
+    start = text.index("# Mother is the core agent")
+    end = text.index("# The acknowledgement, spoken in the")
+    desk.store.path.write_text(text[:start] + text[end:], encoding="utf-8")
+    assert screens.prompts(desk.console)["nuc_error"] == (
+        "the config file defines no Mother agent"
+    )

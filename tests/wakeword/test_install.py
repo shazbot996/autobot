@@ -38,7 +38,10 @@ target = "ack"
 
 [ack]
 text = "Yes?"
-voice = "en_US-joe-medium"
+
+[voices]
+reflex = "en_US-joe-medium"
+mother = "en_US-lessac-medium"
 
 [tui]
 # The colour theme.

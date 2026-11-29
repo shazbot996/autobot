@@ -197,4 +197,7 @@ def test_the_server_package_has_the_dev_extra_and_ships_the_page() -> None:
         "index.html",
         "console.js",
         "console.css",
+        # The display type and its licence: served from here, never from outside.
+        "michroma.woff2",
+        "michroma-OFL.txt",
     }

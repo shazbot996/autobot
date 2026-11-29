@@ -58,7 +58,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import TracebackType
 from typing import Self
 
@@ -96,6 +96,8 @@ class HeardStretch:
     text: str
     # Whether it was a reflex.
     reflex: bool
+    # The monotonic time of its last voiced frame; None when not known.
+    voiced_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -225,7 +227,9 @@ class ReflexListener:
                 with self._heard_lock:
                     self._heard.append(_Heard(None, heard.reflex, stretch, voiced_at))
             self._hand_on(job, whole_transcript, heard)
-            return [] if heard.transcript is None else [heard.transcript]
+            if heard.transcript is None:
+                return []
+            return [replace(heard.transcript, latency_ms=self._latency(voiced_at))]
         self._queue(job)
         return []
 
@@ -236,10 +240,10 @@ class ReflexListener:
             self._heard.clear()
         events: list[TranscriptEvent | ReflexEvent] = []
         for heard in ready:
+            latency = self._latency(heard.voiced_at)
             if heard.transcript is not None:
-                events.append(heard.transcript)
+                events.append(replace(heard.transcript, latency_ms=latency))
             if heard.reflex is not None:
-                latency = max(0, round((self._monotonic() - heard.voiced_at) * 1000))
                 events.append(
                     ReflexEvent(
                         heard.stretch,
@@ -250,6 +254,10 @@ class ReflexListener:
                     )
                 )
         return events
+
+    def _latency(self, voiced_at: float) -> int:
+        """From the last voiced frame at `voiced_at` to now, in whole milliseconds."""
+        return max(0, round((self._monotonic() - voiced_at) * 1000))
 
     def reset(self) -> None:
         """Audio was dropped: the open stretch ends here, unheard.
@@ -313,6 +321,7 @@ class ReflexListener:
                     job.ended_at,
                     text,
                     heard.reflex is not None,
+                    job.voiced_at,
                 )
             )
 

@@ -15,6 +15,13 @@ background is never bold.
   yellow headings.
 - *sun*: for a bright room. Black page, bold white and bold yellow text and
   nothing dim: the highest contrast the eight colours give.
+
+Four roles are the same in every theme (MO-17, MO-18). The voice tiers map
+to the eight colours: `tier1`, autobot, is yellow, the nearest to the
+publication's orange; `tier2`, Mother, is green; `tier3`, the fleet, is
+blue; each on the theme's page, but for Tier 3 in *dark*, whose page is
+itself blue: there it is blue on black. `crt` is Mother's own panel, green
+on black, and is used for nothing else.
 """
 
 from __future__ import annotations
@@ -88,6 +95,10 @@ LIGHT = Palette(
         "badge_error": Ink(WHITE, RED, True),
         "badge_info": Ink(BLACK, CYAN),
         "wake": Ink(RED, WHITE, True),
+        "tier1": Ink(YELLOW, WHITE),
+        "tier2": Ink(GREEN, WHITE),
+        "tier3": Ink(BLUE, WHITE),
+        "crt": Ink(GREEN, BLACK),
     },
 )
 
@@ -123,6 +134,12 @@ DARK = Palette(
         "badge_error": Ink(WHITE, RED, True),
         "badge_info": Ink(BLACK, CYAN),
         "wake": Ink(RED, BLUE, True),
+        "tier1": Ink(YELLOW, BLUE, True),
+        "tier2": Ink(GREEN, BLUE, True),
+        # This theme's page is blue, where blue cannot show: Tier 3 is blue
+        # on black here, the one tier ink not on the page.
+        "tier3": Ink(BLUE, BLACK, True),
+        "crt": Ink(GREEN, BLACK),
     },
 )
 
@@ -159,6 +176,10 @@ SUN = Palette(
         "badge_error": Ink(WHITE, RED, True),
         "badge_info": Ink(BLACK, WHITE),
         "wake": Ink(RED, BLACK, True),
+        "tier1": Ink(YELLOW, BLACK, True),
+        "tier2": Ink(GREEN, BLACK, True),
+        "tier3": Ink(BLUE, BLACK, True),
+        "crt": Ink(GREEN, BLACK),
     },
 )
 

@@ -117,19 +117,20 @@ def test_a_value_the_editor_cannot_rewrite_is_refused() -> None:
 
 def test_an_edit_that_would_disturb_other_data_is_refused() -> None:
     # A line separator inside a comment makes the rest of it look like a key.
-    text = CONFIG_TEXT.replace("[ack]\n", '[ack]\n# note voice = "decoy"\n')
-    assert tomllib.loads(text)["ack"]["voice"] == "en_US-joe-medium"
+    text = CONFIG_TEXT.replace("[voices]\n", '[voices]\n# note\u2028reflex = "decoy"\n')
+    assert tomllib.loads(text)["voices"]["reflex"] == "en_US-joe-medium"
     with pytest.raises(ConfigEditError, match="refusing to write"):
-        apply_changes(text, [Change("ack", "voice", "other")])
+        apply_changes(text, [Change("voices", "reflex", "en_US-amy-medium")])
 
 
 def test_a_key_line_inside_another_keys_multi_line_string_is_skipped() -> None:
     text = CONFIG_TEXT.replace(
-        'text = "Yes?"', 'text = """\nvoice = "decoy"\n"""  # the reply'
+        'text = "Yes?"', 'text = """\ntheme = "decoy"\n"""  # the reply'
     )
-    new = apply_changes(text, [Change("ack", "voice", "other")])
-    assert tomllib.loads(new)["ack"] == {"text": 'voice = "decoy"\n', "voice": "other"}
-    assert new == text.replace('voice = "en_US-joe-medium"', 'voice = "other"')
+    new = apply_changes(text, [Change("tui", "theme", "dark")])
+    assert tomllib.loads(new)["ack"] == {"text": 'theme = "decoy"\n'}
+    assert tomllib.loads(new)["tui"] == {"theme": "dark"}
+    assert new == text.replace('theme = "light"', 'theme = "dark"')
 
 
 def test_set_value_keeps_crlf_line_endings() -> None:

@@ -25,7 +25,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from autobot.agents.tree import LEVEL_AGENTS, LEVEL_ROOT, Cell, Node, Picture
+from autobot.agents.tree import (
+    LEVEL_AGENTS,
+    LEVEL_BOSS,
+    LEVEL_ROOT,
+    Cell,
+    Node,
+    Picture,
+)
 from autobot.tui.face_reactions import ACROSS, Pose
 from autobot.tui.ui import Glyphs
 
@@ -55,7 +62,8 @@ _EPSILON = 1e-9
 class Position:
     """Where the session stands on the tree."""
 
-    # `root` or `agents`, from `autobot.agents.tree.LEVELS`.
+    # `root`, `agents` or `boss`, from `autobot.agents.tree.LEVELS`. A
+    # position that names the boss stands on her, whichever it says.
     level: str = LEVEL_ROOT
     # The agent the command reached; empty while listening for one.
     node: str = ""
@@ -125,11 +133,15 @@ class Game:
         return self._target.name
 
     def tier_mark(self) -> str:
-        """The mark on the edge into the node the command reached: `tier 2`; else empty."""
+        """The mark on the edge into the node the command reached: `cascade tier 2`; else empty.
+
+        A cascade tier is a step of routing; Tier 1, 2 and 3 are the voice
+        tiers, which this mark never names (MO-4).
+        """
         position = self.position
         if not position.tier or not position.node or position.phase == PHASE_DONE:
             return ""
-        return f"tier {position.tier}"
+        return f"cascade tier {position.tier}"
 
     def level_view(self, now: float) -> bool:
         """Whether the face shows the agent's running view instead of the map.
@@ -139,6 +151,19 @@ class Game:
         """
         return self.position.phase == PHASE_RUNNING and self.arrived(now)
 
+    def mother_mode(self, now: float) -> bool:
+        """Whether the face is in Mother mode: she runs, and he has reached her node (MO-24).
+
+        The walk to the boss is seen first; when she ends, it is false
+        again and the screen is the map.
+        """
+        boss = self.picture.tree.boss
+        return (
+            boss is not None
+            and self.position.node == boss.name
+            and self.level_view(now)
+        )
+
     def _target_of(self, position: Position) -> Node | None:
         """The node `position` stands on: None for the agents' level before a command."""
         tree = self.picture.tree
@@ -147,7 +172,8 @@ class Game:
             PHASE_DONE,
         ):
             return tree.root
-        if position.level == LEVEL_AGENTS and position.node:
+        if position.level in (LEVEL_AGENTS, LEVEL_BOSS) and position.node:
+            # An agent, or the boss at the end of the map (MO-23).
             try:
                 node = tree.node(position.node)
             except KeyError:

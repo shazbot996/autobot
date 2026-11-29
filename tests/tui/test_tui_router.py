@@ -29,6 +29,8 @@ from autobot.tui.router import (
     NOT_CONFIRMED,
     NOTHING_HEARD,
     ROUTED,
+    ROUTED_MOTHER,
+    TO_CORE,
     WAITING,
     Router,
 )
@@ -173,6 +175,7 @@ class Rig:
         self.clock = FakeClock()
         self.agents: list[FakeAgent] = []
         self.routers: list[Router] = []
+        self.voice = FakeVoice()
 
         def agent() -> FakeAgent:
             made = FakeAgent(reactions)
@@ -193,7 +196,7 @@ class Rig:
             experience=router,
             audio=FakeAudio(),
             runner=FakeRunner(),
-            render=FakeVoice(),
+            render=self.voice,
             spawn=lambda function: FunctionTask(function, inline=True),
             repo=tmp_path,
             models_root=tmp_path,
@@ -222,7 +225,7 @@ class Rig:
 
 def test_the_echo_agent_runs_the_echo(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
-    launch = Launch(rig.model.context.config.agent("echo"), "", "echo")
+    launch = Launch(rig.model.context.config.agent("echo"), "", "echo", command="echo")
     assert isinstance(AGENTS["echo"].make(launch), Echo)
 
 
@@ -234,7 +237,12 @@ def test_the_agent_is_launched_with_its_definition_and_the_transcript(
     rig.model.feed([turn("please echo that", 2)])
     rig.model.tick()
     assert rig.echo.launches == [
-        Launch(rig.model.context.config.agent("echo"), "", "please echo that")
+        Launch(
+            rig.model.context.config.agent("echo"),
+            "",
+            "please echo that",
+            command="echo",
+        )
     ]
 
 
@@ -262,7 +270,7 @@ def test_a_command_among_other_words_starts_its_agent(tmp_path: Path) -> None:
     assert rig.router.match.number == 1
     assert ROUTED.format(agent="echo") in rig.summary
     assert rig.detail[-1] == (
-        'tier 1: rule 1: "echo" -> echo agent, heard "Could you echo my voice?"'
+        'cascade tier 1: rule 1: "echo" -> echo agent, heard "Could you echo my voice?"'
     )
     # The router passes the frames to the agent; the session ends with it.
     rig.frames(1.0)
@@ -275,7 +283,7 @@ def test_a_command_in_the_waking_transcript_routes_at_once(tmp_path: Path) -> No
     rig.model.feed(woke("Hey autobot, echo this.", 1))
     assert len(rig.agents) == 1 and rig.agents[0].started
     assert rig.detail[-1] == (
-        'tier 1: rule 1: "echo" -> echo agent, heard "echo this."'
+        'cascade tier 1: rule 1: "echo" -> echo agent, heard "echo this."'
     )
 
 
@@ -301,6 +309,9 @@ def test_words_no_rule_matches_are_a_detail_line(tmp_path: Path) -> None:
     rig.model.tick()
     assert rig.detail[-1] == NO_MATCH.format(text="what time is it")
     assert rig.model.running and rig.agents == []
+    # autobot says, in his own voice, that he did not catch it (MO-7).
+    assert rig.summary[-1] == DID_NOT_CATCH
+    rig.frames(4.0)
     # It keeps listening: a later command still routes.
     rig.model.feed([turn("echo", 3)])
     rig.model.tick()
@@ -379,7 +390,12 @@ def test_under_an_openwakeword_phrase_a_command_still_routes(tmp_path: Path) -> 
     rig.model.feed([turn("autobot, echo that", 2, "server:large-v3-turbo")])
     rig.model.tick()
     assert rig.echo.launches == [
-        Launch(rig.model.context.config.agent("echo"), "", "autobot, echo that")
+        Launch(
+            rig.model.context.config.agent("echo"),
+            "",
+            "autobot, echo that",
+            command="echo",
+        )
     ]
 
 
@@ -604,6 +620,8 @@ def test_cancel_disabled_at_the_agents_level_does_not_end_the_session(
     assert CANCELLED not in rig.summary
     assert rig.detail[-1] == 'heard "cancel": no rule matched'
     assert rig.place == ("agents", "", "wake")
+    # "I didn't catch that." is said, and then the face hears again.
+    rig.frames(4.0)
     # Enabled again, the keyword ends the session.
     rig.model.context.enable_skill(SKILL_CANCEL)
     rig.say("cancel")
@@ -823,7 +841,7 @@ def cascade_rig(
     embedder: FakeEmbedder | None = None,
     watch: FakeWatch | None = None,
     route: dict[str, Any] | None = None,
-    agents: Sequence[str] = ("weather", "core"),
+    agents: Sequence[str] = ("weather", "mother"),
 ) -> tuple[Rig, FakeTransport]:
     """The router on the default rules, with a fake embedder and a fake server."""
     transport = FakeTransport()
@@ -854,7 +872,7 @@ def test_a_sentence_with_no_keyword_routes_to_weather_by_tier_2(
     assert rig.defs["weather"].launches == [
         Launch(rig.model.context.config.agent("weather"), "", OUTSIDE)
     ]
-    assert rig.detail[-1] == f'tier 2: 0.81 -> weather agent, heard "{OUTSIDE}"'
+    assert rig.detail[-1] == f'cascade tier 2: 0.81 -> weather agent, heard "{OUTSIDE}"'
     assert ROUTED.format(agent="weather") in rig.summary
     position = rig.model.position
     assert (position.node, position.tier) == ("weather", 2)
@@ -905,7 +923,7 @@ values = ["today", "tomorrow"]
     (launch,) = rig.defs["weather"].launches
     assert (launch.mode, launch.parameters) == ("forecast", {"day": "tomorrow"})
     assert rig.detail[-1] == (
-        "tier 3: 0.90 -> weather agent (forecast) [day=tomorrow], "
+        "cascade tier 3: 0.90 -> weather agent (forecast) [day=tomorrow], "
         'heard "will I need an umbrella tomorrow"'
     )
     assert rig.model.position.tier == 3
@@ -918,16 +936,19 @@ def test_an_agent_the_config_does_not_have_is_refused_and_core_takes_it(
     rig, transport = cascade_rig(tmp_path, embedder=FakeEmbedder(), route=answer)
     say(rig, "turn the lights on")
     assert transport.paths() == ["/v1/route"]
-    assert "tier 3: lights refused: lights is not an agent" in rig.detail
+    assert "cascade tier 3: lights refused: lights is not an agent" in rig.detail
     assert rig.defs["weather"].launches == []
-    (launch,) = rig.defs["core"].launches
-    assert (launch.definition.name, launch.transcript) == ("core", "turn the lights on")
-    assert rig.detail[-1] == (
-        'no tier matched -> core agent, heard "turn the lights on"'
+    (launch,) = rig.defs["mother"].launches
+    assert (launch.definition.name, launch.transcript) == (
+        "mother",
+        "turn the lights on",
     )
-    assert ROUTED.format(agent="core") in rig.summary
+    assert rig.detail[-1] == (
+        'no cascade tier matched -> Mother, heard "turn the lights on"'
+    )
+    assert ROUTED_MOTHER in rig.summary
     # No tier chose the core agent: his edge carries no tier.
-    assert (rig.model.position.node, rig.model.position.tier) == ("core", 0)
+    assert (rig.model.position.node, rig.model.position.tier) == ("mother", 0)
 
 
 def test_with_the_server_down_the_same_words_are_not_caught(tmp_path: Path) -> None:
@@ -938,7 +959,12 @@ def test_with_the_server_down_the_same_words_are_not_caught(tmp_path: Path) -> N
     assert rig.summary[-1] == DID_NOT_CATCH == "I didn't catch that."
     assert NO_MATCH.format(text="turn the lights on") in rig.detail
     assert transport.sent == []
-    assert rig.defs["core"].launches == [] and rig.defs["weather"].launches == []
+    assert rig.defs["mother"].launches == [] and rig.defs["weather"].launches == []
+    # It is spoken as `reflex`, autobot's own voice: no model is involved (MO-7).
+    rig.frames(4.0)
+    assert (DID_NOT_CATCH, "en_US-joe-medium") in [
+        (text, voice) for text, voice, _root in rig.voice.calls
+    ]
     # The router keeps listening: a command still routes.
     say(rig, "weather", 3)
     assert len(rig.defs["weather"].launches) == 1
@@ -953,9 +979,9 @@ def test_core_is_not_asked_while_chat_is_not_ready(tmp_path: Path) -> None:
     say(rig, "tell me a joke")
     # Routing was ready and was asked; chat was not, so core was not started.
     assert transport.paths() == ["/v1/route"]
-    assert "tier 3: no agent fits" in rig.detail
+    assert "cascade tier 3: no agent fits" in rig.detail
     assert rig.summary[-1] == DID_NOT_CATCH
-    assert rig.defs["core"].launches == []
+    assert rig.defs["mother"].launches == []
 
 
 def test_with_no_embedder_and_no_server_nothing_is_spawned(tmp_path: Path) -> None:
@@ -1002,3 +1028,50 @@ def test_the_router_waits_for_a_decision_that_is_still_being_made(
     rig.model.tick()
     assert len(rig.defs["weather"].launches) == 1
     assert rig.model.position.tier == 2
+
+
+# --- asking for Mother by name (MO-14, MO-15) ------------------------------------
+
+
+def test_the_mother_command_reaches_her_at_cascade_tier_1_with_the_whole_utterance(
+    tmp_path: Path,
+) -> None:
+    embedder = FakeEmbedder()
+    rig, transport = cascade_rig(tmp_path, embedder=embedder)
+    say(rig, "ask mother why the sky is blue")
+    mother = rig.model.context.config.agent("mother")
+    assert rig.defs["mother"].launches == [
+        Launch(mother, "", "ask mother why the sky is blue", command="mother")
+    ]
+    decision = rig.router.decision
+    assert decision is not None and (decision.agent, decision.tier) == ("mother", 1)
+    # Cascade tiers 2 and 3 were never asked.
+    assert embedder.calls == [] and transport.sent == []
+    assert (
+        'cascade tier 1: rule 1: "mother" -> Mother, heard "ask mother why the sky is blue"'
+        in rig.detail
+    )
+    assert ROUTED_MOTHER in rig.summary
+    assert rig.router.position.tier == 1
+
+
+def test_with_the_server_away_the_mother_command_still_starts_her(
+    tmp_path: Path,
+) -> None:
+    rig, transport = cascade_rig(
+        tmp_path, embedder=FakeEmbedder(), watch=FakeWatch(SERVER_DOWN)
+    )
+    say(rig, "mother")
+    # A route launch is not gated on the server's chat: her chain decides (MO-15).
+    (launch,) = rig.defs["mother"].launches
+    assert (launch.transcript, launch.command) == ("mother", "mother")
+    assert DID_NOT_CATCH not in rig.summary and transport.sent == []
+
+
+def test_a_fall_through_reaches_her_without_a_command(tmp_path: Path) -> None:
+    rig, _transport = cascade_rig(tmp_path, embedder=FakeEmbedder())
+    say(rig, "turn the lights on")
+    (launch,) = rig.defs["mother"].launches
+    assert (launch.transcript, launch.command) == ("turn the lights on", "")
+    assert TO_CORE == "no cascade tier matched -> Mother"
+    assert f'{TO_CORE}, heard "turn the lights on"' in rig.detail

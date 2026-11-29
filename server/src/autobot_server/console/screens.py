@@ -24,7 +24,7 @@ for each change.
   candidate, explained, beside the model's own default and the value the
   server uses today.
 - **Prompts** (IC-15): the candidate's route prompt and format text, the
-  route prompt as the model reads it, and the core agent's whole system
+  route prompt as the model reads it, and Mother's whole system
   prompt and tools, read-only.
 
 Only the candidate is edited, and only while it is neither the installed
@@ -545,6 +545,11 @@ def status(console: Console) -> dict[str, Any]:
             {"name": name, **getattr(health.jobs, name).to_json()}
             for name in ("stt", "route", "chat")
         ]
+        # The `chat` job is Mother's: titled so, and drawn as her panel (MO-18).
+        # The `route` job is the same model, and is not her (MO-2).
+        shown["jobs"][-1].update(
+            title=nuc_config.MOTHER_TITLE, panel=nuc_config.MOTHER_PANEL
+        )
         shown["hold"] = health.hold
         shown["gpu"] = health.gpu.to_json()
         budget = health.budget
@@ -853,6 +858,12 @@ def prompts(console: Console) -> dict[str, Any]:
         "route_preview": "",
         "core_prompt": "",
         "core_tools": [],
+        # The core agent is Mother: her prompt is titled so, and drawn as her
+        # panel (MO-18).
+        "core": {
+            "title": nuc_config.MOTHER_TITLE,
+            "panel": nuc_config.MOTHER_PANEL,
+        },
         "nuc_error": "",
         "note": FORMAT_NOTE,
     }
@@ -864,9 +875,9 @@ def prompts(console: Console) -> dict[str, Any]:
     answer["route_preview"] = render.route_preview(
         shown.route_prompt, render.route_agents(config)
     )
-    core = config.agent(nuc_config.AGENT_CORE)
+    core = config.agent(nuc_config.AGENT_MOTHER)
     if core is None:
-        answer["nuc_error"] = "the config file defines no core agent"
+        answer["nuc_error"] = nuc_config.NO_MOTHER
         return answer
     answer["core_prompt"] = render.core_system_prompt(
         core, render.handoff_agents(config), shown.format_text

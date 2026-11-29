@@ -337,16 +337,22 @@ class RigRunner:
 
 
 class RigVoice:
-    """autobot's voice without piper: every line is a short silence, and is kept."""
+    """The voices without piper: every line is a short silence, and is kept.
+
+    `said` holds the lines, and `voices` each line with the piper voice it
+    was rendered in, which tells whose persona spoke it (MO-7).
+    """
 
     def __init__(self) -> None:
         self.said: list[str] = []
+        self.voices: list[tuple[str, str]] = []
         self.error: Exception | None = None
 
     def __call__(self, text: str, voice: str, models_root: Path) -> Clip:
         if self.error is not None:
             raise self.error
         self.said.append(text)
+        self.voices.append((text, voice))
         samples = np.zeros(int(16000 * SPOKEN_SECONDS), dtype=np.int16)
         return Clip(samples, 16000)
 

@@ -11,8 +11,10 @@ Without options it fetches what the listener and the tests need:
 - openWakeWord's two feature models (`models/openwakeword/`),
 - Silero VAD (`models/silero/`),
 - faster-whisper `tiny.en` (`models/faster-whisper/tiny.en/`),
-- the acknowledgement's piper voice, Joe Medium (`en_US-joe-medium`, unless
-  `[ack] voice` names another), into `models/piper/`,
+- the piper voice of every persona of `[voices]`, into `models/piper/`:
+  Joe Medium (`en_US-joe-medium`) for `reflex`, autobot's own voice, and
+  Lessac Medium (`en_US-lessac-medium`) for `mother`, unless the table
+  names others,
 - the sherpa-onnx keyword-spotting model of the `sherpa_kws` kind
   (`models/sherpa-kws/`): a 17 MB archive, of which five files are kept,
 - the Census Bureau's gazetteer of zip-code centroids, which the weather
@@ -48,6 +50,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,7 +61,7 @@ from autobot.agents.weather_api import (
     GEO_TABLE,
     GEO_ZIP_COLUMN,
 )
-from autobot.config import AckConfig, ConfigError, load_config, resolve_repo_path
+from autobot.config import ConfigError, VoicesConfig, load_config, resolve_repo_path
 from autobot.listener.engines.sherpa_kws import (
     SHERPA_KWS_DIR,
     SHERPA_KWS_FILES,
@@ -163,7 +166,7 @@ def acav_bytes(gigabytes: float) -> int:
     return ACAV_HEADER_BYTES + rows * ACAV_ROW_BYTES
 
 
-def runtime_assets(ack_voice: str) -> list[Asset]:
+def runtime_assets(voices: Sequence[str]) -> list[Asset]:
     """What the listener and the tests need."""
     assets = [
         Asset(f"{OPENWAKEWORD_RELEASE}/{name}", Path("openwakeword") / name)
@@ -174,7 +177,10 @@ def runtime_assets(ack_voice: str) -> list[Asset]:
         Asset(f"{WHISPER_URL}/{name}", Path("faster-whisper") / "tiny.en" / name)
         for name in WHISPER_FILES
     ]
-    return assets + voice_assets(ack_voice)
+    # Every persona's voice: a voice never borrows another's (MO-8).
+    for voice in voices:
+        assets += voice_assets(voice)
+    return assets
 
 
 def embedding_assets() -> list[Asset]:
@@ -442,12 +448,13 @@ def fetch_geo(models: Path) -> bool:
     return True
 
 
-def ack_voice() -> str:
-    """The configured acknowledgement voice; the default when there is no config."""
+def persona_voices() -> tuple[str, ...]:
+    """The piper voice of every persona of `[voices]`; the defaults when there is no config."""
     try:
-        return load_config().ack.voice
+        voices = load_config().voices
     except ConfigError:
-        return AckConfig.voice
+        voices = VoicesConfig()
+    return tuple(voice for _persona, voice in voices.personas)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -474,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     models = resolve_repo_path(MODELS_DIR)
     try:
-        runtime = [*runtime_assets(ack_voice()), *embedding_assets()]
+        runtime = [*runtime_assets(persona_voices()), *embedding_assets()]
         assets = list(runtime)
         if args.training:
             assets += training_assets(args.acav_gb)

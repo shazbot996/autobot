@@ -5,13 +5,13 @@ built by the NUC's own code, which this host does not have (IC-7), so the
 three renderings are made again here, from the agents and routes of the
 checkout's configuration file:
 
-- `core_system_prompt`: the core agent's whole system prompt, as
+- `core_system_prompt`: the whole system prompt of Mother, the core agent, as
   `autobot.agents.core.system_prompt` builds it: its personality, then the
   format text, with the list of the agents it can hand to.
-- `core_tools`: the core agent's tools, as `tools_of` gives them.
+- `core_tools`: Mother's tools, as `tools_of` gives them.
 - `route_agents`: the closed list of a routing request, as
   `autobot.cascade.route_request` builds it.
-- `response_schema`: the JSON schema of the core agent's answer, as
+- `response_schema`: the JSON schema of Mother's answer, as
   `autobot.agents.core.response_schema` gives it.
 - `two_parts`: an answer taken apart into its spoken summary and its
   detail lines, as `autobot.agents.response.parse_model_response` does
@@ -36,7 +36,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from autobot_server.console.nuc_config import (
-    AGENT_CORE,
+    AGENT_MOTHER,
     MODEL_GEMINI,
     NucAgent,
     NucConfig,
@@ -50,11 +50,11 @@ _SENTINEL = "\x00agents\x00"
 
 
 def handoff_agents(config: NucConfig) -> tuple[NucAgent, ...]:
-    """The agents the core agent can hand to: every one whose model is `gemini` (IS-20)."""
+    """The agents Mother can hand to: every one whose model is `gemini` (IS-20)."""
     return tuple(
         agent
         for agent in config.agents
-        if agent.model == MODEL_GEMINI and agent.name != AGENT_CORE
+        if agent.model == MODEL_GEMINI and agent.name != AGENT_MOTHER
     )
 
 
@@ -70,7 +70,7 @@ def format_text(text: str, agents: Sequence[NucAgent]) -> str:
 
 
 def core_system_prompt(core: NucAgent, agents: Sequence[NucAgent], text: str) -> str:
-    """The core agent's system prompt: its personality, then the format text.
+    """Mother's system prompt: her personality, then the format text.
 
     `agents` are the ones it can hand to, and `text` the format text. With
     no agent to hand to, the NUC leaves its handoff part out; the format
@@ -82,12 +82,16 @@ def core_system_prompt(core: NucAgent, agents: Sequence[NucAgent], text: str) ->
 
 
 def core_tools(core: NucAgent) -> tuple[Tool, ...]:
-    """The core agent's tools, as the schemas a chat request carries (IS-21)."""
+    """Mother's tools, as the schemas a chat request carries (IS-21)."""
     return core.tools
 
 
 def route_agents(config: NucConfig) -> tuple[RouteAgent, ...]:
-    """The closed list of a routing request: every agent but the core one (IS-9)."""
+    """The closed list of a routing request: every agent but Mother (IS-9).
+
+    Mother is asked for by her command, at cascade tier 1, or is where what
+    nothing takes goes: no model routes to her (MO-14).
+    """
     return tuple(
         RouteAgent(
             name=agent.name,
@@ -97,7 +101,7 @@ def route_agents(config: NucConfig) -> tuple[RouteAgent, ...]:
             parameters=agent.parameters,
         )
         for agent in config.agents
-        if agent.name != AGENT_CORE
+        if agent.name != AGENT_MOTHER
     )
 
 
@@ -107,7 +111,7 @@ def route_preview(prompt: str, agents: tuple[RouteAgent, ...]) -> str:
 
 
 def response_schema(handoff: Sequence[str]) -> dict[str, Any]:
-    """The JSON schema of the core agent's answer: AG-4's two parts and a handoff (IS-20)."""
+    """The JSON schema of Mother's answer: AG-4's two parts and a handoff (IS-20)."""
     properties: dict[str, Any] = {
         "summary": {"type": "string"},
         "detail": {"type": "array", "items": {"type": "string"}},

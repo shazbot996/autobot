@@ -5,13 +5,13 @@ from typing import Any
 import pytest
 
 from autobot.config import (
-    AGENT_CORE,
+    AGENT_MOTHER,
     CONFIG_ENV_VAR,
-    CORE_PROMPT,
     DEFAULT_AGENTS,
     DEFAULT_ENTRY_QUESTION,
     DEFAULT_REQUEST_QUESTION,
     MODE_FORECAST,
+    MOTHER_PROMPT,
     ROUTE_AGENTS,
     AgentConfig,
     ConfigError,
@@ -49,7 +49,7 @@ def test_the_committed_config_defines_the_seven_agents(
         "time",
         "camera",
         "introduce",
-        "core",
+        "mother",
     )
     forecast = [route for route in config.routes if route.command == "forecast"]
     assert [(route.agent, route.mode) for route in forecast] == [
@@ -63,14 +63,18 @@ def test_the_committed_core_agent_talks_on_the_local_model(
 ) -> None:
     monkeypatch.delenv(CONFIG_ENV_VAR, raising=False)
     config = load_config()
-    core = config.agent(AGENT_CORE)
+    core = config.agent(AGENT_MOTHER)
     assert core.model == "local"
     assert core.fallback == ("gemini", "the server is away")
-    assert core.prompt == CORE_PROMPT
+    assert core.prompt == MOTHER_PROMPT
     assert core.listening
-    assert core == next(agent for agent in DEFAULT_AGENTS if agent.name == "core")
-    # The core agent is the default when no rule matches, not a command.
-    assert all(route.agent != AGENT_CORE for route in config.routes)
+    assert core == next(agent for agent in DEFAULT_AGENTS if agent.name == "mother")
+    # She is the default when no rule matches, and the first rule asks for
+    # her by name (MO-14); she speaks as the `mother` persona (MO-6).
+    assert core.voice == "mother"
+    first = config.routes[0]
+    assert (first.command, first.agent, first.mode) == ("mother", AGENT_MOTHER, "")
+    assert [route.agent for route in config.routes].count(AGENT_MOTHER) == 1
     assert config.agent("question").model == "gemini"
     for name in ("echo", "weather", "time", "camera", "introduce"):
         assert config.agent(name).model == "none", name
@@ -123,7 +127,7 @@ def test_an_agent_the_file_does_not_define_keeps_its_default() -> None:
         "time",
         "camera",
         "introduce",
-        "core",
+        "mother",
     ]
     weather = config.agent("weather")
     assert (weather.zip_code, weather.daily_limit, weather.minute_limit) == (
@@ -265,18 +269,20 @@ def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
             r"\[agents #1\] model = 'openai' is not one of: none, local, gemini",
         ),
         (
-            with_agents({"name": "core", "fallback": ["the server is away", "gemini"]}),
+            with_agents(
+                {"name": "mother", "fallback": ["the server is away", "gemini"]}
+            ),
             (
                 r"\[agents #1\] fallback entry #1 'the server is away' is not one "
                 r"of: none, local, gemini; a spoken line can only be last"
             ),
         ),
         (
-            with_agents({"name": "core", "fallback": "gemini"}),
+            with_agents({"name": "mother", "fallback": "gemini"}),
             r"\[agents #1\] fallback must be a list of models and, last, a spoken line",
         ),
         (
-            with_agents({"name": "core", "fallback": ["gemini", " "]}),
+            with_agents({"name": "mother", "fallback": ["gemini", " "]}),
             r"\[agents #1\] fallback must be a list",
         ),
         (
@@ -341,21 +347,21 @@ def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
             r"\[agents #1\] \[\[agents.parameters\]\] must be one or more tables",
         ),
         (
-            with_agents({"name": "core", "tools": [{"description": "x"}]}),
+            with_agents({"name": "mother", "tools": [{"description": "x"}]}),
             r"\[agents #1 tools #1\] missing key: name",
         ),
         (
-            with_agents({"name": "core", "tools": [{"name": "a"}, {"name": "a"}]}),
+            with_agents({"name": "mother", "tools": [{"name": "a"}, {"name": "a"}]}),
             r"\[agents #1\] \[\[agents.tools\]\] 'a' is defined more than once",
         ),
         (
-            with_agents({"name": "core", "tools": [{"name": "a", "run": "rm"}]}),
+            with_agents({"name": "mother", "tools": [{"name": "a", "run": "rm"}]}),
             r"\[agents #1 tools #1\] unknown key: run",
         ),
         (
             with_agents(
                 {
-                    "name": "core",
+                    "name": "mother",
                     "tools": [
                         {"name": "a", "parameters": [{"name": "b", "type": "list"}]}
                     ],
@@ -364,7 +370,7 @@ def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
             r"\[agents #1 tools #1 agents.tools.parameters #1\] type = 'list' is not",
         ),
         (
-            with_agents({"name": "core", "tools": ["a"]}),
+            with_agents({"name": "mother", "tools": ["a"]}),
             r"\[agents #1\] \[\[agents.tools\]\] entry #1 must be a table",
         ),
         (
@@ -417,12 +423,12 @@ def test_the_word_lists_are_read_and_tidied() -> None:
 def test_a_fallback_may_end_in_a_spoken_line_or_in_a_model() -> None:
     config = parse_config(
         with_agents(
-            {"name": "core", "fallback": ["gemini", "none", "local"]},
+            {"name": "mother", "fallback": ["gemini", "none", "local"]},
             {"name": "question", "fallback": ["the server is away"]},
             {"name": "time", "fallback": []},
         )
     )
-    assert config.agent("core").fallback == ("gemini", "none", "local")
+    assert config.agent("mother").fallback == ("gemini", "none", "local")
     assert config.agent("question").fallback == ("the server is away",)
     assert config.agent("time").fallback == ()
 

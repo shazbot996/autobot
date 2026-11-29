@@ -49,7 +49,7 @@ def test_the_committed_config_names_the_server_and_its_settings(
     assert server.llm_context == 8192
     assert (server.runtime, server.runtime_url) == ("ollama", "http://127.0.0.1:11434")
     assert server.embedding_path.name.endswith(".onnx")
-    assert config.agent("core").model == "local"
+    assert config.agent("mother").model == "local"
 
 
 def test_a_file_without_the_table_loads_the_defaults() -> None:

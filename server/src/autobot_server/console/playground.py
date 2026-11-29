@@ -6,12 +6,12 @@ the installed profile or for the candidate:
 - **Routing.** A typed transcript, with the agent list the NUC would send.
   The answer is the agent, the mode, the confidence, the parameters and the
   seconds it took.
-- **Chat.** The page's conversation, with the core agent's system prompt
+- **Chat.** The page's conversation with Mother, with her system prompt
   rendered as the NUC renders it, its response schema and its tools. The
   answer is streamed. The console adds the seconds to the first token and,
   at the end, the summary and the detail as AG-4 takes them apart, and the
   tokens used.
-- **Dry run.** A typed request with the core agent's tools, or a tool
+- **Dry run.** A typed request with Mother's tools, or a tool
   schema the owner types. The answer is the tool calls the model asks for.
   Nothing is run and no result is sent back: tools belong to the NUC.
 
@@ -144,9 +144,9 @@ class Playground:
             config = nuc_config.read(self.console.store.path)
         except nuc_config.NucConfigError as error:
             raise StoreError(str(error)) from None
-        core = config.agent(nuc_config.AGENT_CORE)
+        core = config.agent(nuc_config.AGENT_MOTHER)
         if core is None:
-            raise StoreError("the config file defines no core agent")
+            raise StoreError(nuc_config.NO_MOTHER)
         return config, core
 
     # --- the screen ------------------------------------------------------------------
@@ -166,6 +166,11 @@ class Playground:
             "note": SHARED_NOTE,
             "dry_run_note": DRY_RUN_NOTE,
             "held": self.link.held,
+            # The chat is with Mother: titled so, and drawn as her panel (MO-18).
+            "chat": {
+                "title": nuc_config.MOTHER_TITLE,
+                "panel": nuc_config.MOTHER_PANEL,
+            },
             "core_tools": [],
             "nuc_error": "",
         }
@@ -229,7 +234,7 @@ class Playground:
     def chat(
         self, choice: str, messages: tuple[Message, ...], on_end: Callable[[], None]
     ) -> Response:
-        """Stream the core agent's answer to the page's conversation."""
+        """Stream Mother's answer to the page's conversation."""
         settings = self.console.store.load()
         profile = self._chosen(settings, choice)
         request = self._chat_request(profile, messages, None, stream=True)
@@ -379,7 +384,7 @@ def _messages(raw: object) -> tuple[Message, ...]:
 
 
 def _tools(raw: object) -> tuple[Tool, ...] | None:
-    """A typed tool schema, one tool or a list of them; None for the core agent's own."""
+    """A typed tool schema, one tool or a list of them; None for Mother's own."""
     if raw is None or raw == "" or raw == []:
         return None
     entries = raw if isinstance(raw, list) else [raw]

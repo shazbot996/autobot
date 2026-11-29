@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from autobot.agents.core import handoff_agents, system_prompt, tools_of
 from autobot.cascade import route_request
-from autobot.config import AGENT_CORE, load_config, repo_root
+from autobot.config import AGENT_MOTHER, load_config, repo_root
 from autobot_server.console import nuc_config, render
 from autobot_server.contract import RouteRequest
 from autobot_server.profiles import DEFAULT_FORMAT_TEXT
@@ -26,12 +26,12 @@ SHIPPED = repo_root() / "config" / "autobot.toml"
 def test_the_core_agents_system_prompt_is_the_nucs() -> None:
     config = load_config(SHIPPED)
     read = nuc_config.read(SHIPPED)
-    core = read.agent(nuc_config.AGENT_CORE)
-    assert core is not None and nuc_config.AGENT_CORE == AGENT_CORE
+    core = read.agent(nuc_config.AGENT_MOTHER)
+    assert core is not None and nuc_config.AGENT_MOTHER == AGENT_MOTHER
     rendered = render.core_system_prompt(
         core, render.handoff_agents(read), DEFAULT_FORMAT_TEXT
     )
-    assert rendered == system_prompt(config.agent(AGENT_CORE), handoff_agents(config))
+    assert rendered == system_prompt(config.agent(AGENT_MOTHER), handoff_agents(config))
     # The handoff list is the same agents, in the same order.
     assert [agent.name for agent in render.handoff_agents(read)] == [
         agent.name for agent in handoff_agents(config)
@@ -40,10 +40,10 @@ def test_the_core_agents_system_prompt_is_the_nucs() -> None:
 
 def test_the_core_agents_tools_are_the_nucs() -> None:
     config = load_config(SHIPPED)
-    core = nuc_config.read(SHIPPED).agent(nuc_config.AGENT_CORE)
+    core = nuc_config.read(SHIPPED).agent(nuc_config.AGENT_MOTHER)
     assert core is not None
     assert [tool.to_json() for tool in render.core_tools(core)] == [
-        tool.to_json() for tool in tools_of(config.agent(AGENT_CORE))
+        tool.to_json() for tool in tools_of(config.agent(AGENT_MOTHER))
     ]
 
 
@@ -100,3 +100,21 @@ def test_an_answer_is_taken_apart_as_the_nuc_takes_it() -> None:
     ):
         theirs = parse_model_response(text)
         assert render.two_parts(text) == (theirs.summary, theirs.detail), text
+
+
+def test_the_console_names_the_core_agent_as_the_nuc_does() -> None:
+    """Both call her `mother`, and the console finds her in the shipped file (MO-1, IC-24)."""
+    assert nuc_config.AGENT_MOTHER == AGENT_MOTHER == "mother"
+    read = nuc_config.read(SHIPPED)
+    mother = read.agent(nuc_config.AGENT_MOTHER)
+    assert mother is not None
+    config = load_config(SHIPPED)
+    assert mother.prompt == config.agent(AGENT_MOTHER).prompt
+    assert mother.description == config.agent(AGENT_MOTHER).description
+    # She is not in the closed list a model routes among, on either side.
+    names = [agent.name for agent in render.route_agents(read)]
+    assert "mother" not in names
+    assert "mother" not in [agent.name for agent in route_request("x", config).agents]
+    # Her rule is in the file, first, as the NUC's reader has it.
+    assert (read.routes[0].command, read.routes[0].agent) == ("mother", "mother")
+    assert config.routes[0].command == "mother"

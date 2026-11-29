@@ -32,6 +32,7 @@ from autobot.config import Config
 from autobot.gcp.client import GcpError
 from autobot.gcp.secrets import store_secret
 from autobot.tui.agent_edit import (
+    CHOICE,
     LIST,
     MULTI_LINE,
     SECRET,
@@ -177,11 +178,7 @@ class AgentTreeScreen(View):
         canvas.rule(rect, 0, theme.frame)
         if node.root:
             head = f"{node.name}: the wake phrase"
-            words = ", ".join(self.tree.keywords) or "(none)"
-            lines = [
-                "Say it, then one of the commands on the lines below it.",
-                f"Heard at every level: {words}",
-            ]
+            lines = ["Say it, then one of the commands on the lines below it."]
         else:
             head = f"{node.name} agent: {commands_text(node.name, config.routes)}"
             lines = textwrap.wrap(config.agent(node.name).description, width)
@@ -257,7 +254,9 @@ class AgentView(View):
             self.in_file = found is not None
             if found is not None:
                 index = found
-        self.fields = fields(self.agent, definition, index, config.routes)
+        self.fields = fields(
+            self.agent, definition, index, config.routes, config.voices.names
+        )
         self.cursor = min(self.cursor, len(self.fields) - 1)
 
     def leave(self) -> None:
@@ -295,7 +294,8 @@ class AgentView(View):
             change = field.change(typed)
             if change.value != field.value:
                 self.save(change)
-        elif field.kind == TOGGLE:
+        elif field.kind in (TOGGLE, CHOICE):
+            # A toggle is flipped, and a choice takes its next value (MO-6).
             self.save(field.change())
         elif field.kind == MULTI_LINE:
             self.editing = field

@@ -170,12 +170,11 @@ def test_zero_from_the_main_menu_shows_the_tree_with_autobot_selected(
         "│ time │",
         "forecast (forecast)",
         "autobot: the wake phrase",
-        "Heard at every level: cancel",
         "The arrows walk the tree; Down goes to the agents",
     ):
         assert screen.saw(text), text
-    # The keywords stand beside the levels where the terminal is wide enough.
-    assert screen.saw("[cancel]") == (cols == 120)
+    # The global keywords are not on the tree: the face's Skills panel lists them.
+    assert not screen.saw("[cancel]") and not screen.saw("Heard at every level")
     # The root's box, frame and all, is the selection.
     assert probe.seen == [["┌─────────┐", "│ autobot │", "└────┬────┘"]]
     assert all(
@@ -452,3 +451,20 @@ def test_a_read_only_field_says_where_it_is_edited(tmp_path: Path) -> None:
     assert screen.saw("Commands: edited on the Agent routing screen")
     assert screen.saw("Up, Down       move between the fields")
     assert harness.config_text() == TEXT
+
+
+def test_enter_on_the_voice_takes_the_next_persona_and_writes_it(
+    tmp_path: Path,
+) -> None:
+    """The weather agent's `voice` is a choice among `[voices]` (MO-6)."""
+    keys: list[Key] = [*WEATHER, *[DOWN] * 13, -1, ENTER, -1, *LEAVE]
+    harness = harness_with(tmp_path, keys)
+    assert harness.run() == 0
+    assert harness.screen.saw("Voice")
+    assert harness.screen.saw("reflex  (one of: reflex, mother)")
+    assert harness.screen.saw('Saved: [agents #3] voice = "mother"')
+    table = agents_table(harness.config_text(), 3)
+    assert table["voice"] == "mother" and table["name"] == "weather"
+    # The file still loads, and its comments are kept.
+    assert "# Only the secret's name is configuration" in harness.config_text()
+    assert harness.screen.saw("mother  (one of: reflex, mother)")

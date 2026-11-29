@@ -97,6 +97,7 @@ from typing import TYPE_CHECKING
 
 from autobot.agents.confirm import Confirmation
 from autobot.config import (
+    AGENT_MOTHER,
     DEFAULT_REFLEX_QUESTIONS,
     REFLEX_CANCEL,
     REFLEX_PROGRESS,
@@ -218,7 +219,11 @@ def progress_line(progress: Progress | None) -> str:
         doing = f"is {stage}"
     else:
         doing = f"is at its {stage} stage"
-    who = f"The {progress.agent} agent" if progress.agent else "Autobot"
+    # Mother is named, as on every surface (MO-1); the others by their role.
+    if progress.agent == AGENT_MOTHER:
+        who = "Mother"
+    else:
+        who = f"The {progress.agent} agent" if progress.agent else "Autobot"
     line = f"{who} {doing}, for {_seconds(progress.seconds)}"
     if progress.waiting_on:
         line += f", waiting on {progress.waiting_on}"

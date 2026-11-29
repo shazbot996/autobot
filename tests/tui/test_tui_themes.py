@@ -85,8 +85,10 @@ def test_every_palette_colours_the_wake_pop_bold_red_on_its_page() -> None:
             if role != "wake"
         }
         assert (wake.foreground, wake.background) in others, name
-    # So the terminal needs no more colour pairs than before.
-    assert PAIRS_NEEDED == 14
+    # The wake pop needs no pair of its own. The tier colours and Mother's
+    # panel brought the count up from 14.
+    assert PAIRS_NEEDED == max(palette.pairs() for palette in PALETTES.values())
+    assert 14 <= PAIRS_NEEDED <= 20
     assert Theme.mono().wake == curses.A_REVERSE | curses.A_BOLD
 
 
@@ -394,3 +396,53 @@ def test_the_facts_are_framed_when_there_is_room_and_ruled_when_not(
     assert "┌─ Devices " not in tight
     assert "Input device         'pipewire'  (#3 pipewire)" in tight
     assert "Clip   (none recorded yet)" in tight
+
+
+# --- the voice tiers and Mother's panel (MO-17, MO-18) --------------------------
+
+
+def test_the_tier_colours_and_the_crt_are_the_same_in_every_theme() -> None:
+    assert {"tier1", "tier2", "tier3", "crt"} <= set(theme_roles())
+    pages = {
+        "light": curses.COLOR_WHITE,
+        "dark": curses.COLOR_BLUE,
+        "sun": curses.COLOR_BLACK,
+    }
+    for name, palette in PALETTES.items():
+        inks = palette.inks
+        page = inks["normal"].background
+        assert page == pages[name]
+
+        colours = {
+            role: (ink.foreground, ink.background) for role, ink in inks.items()
+        }.__getitem__
+
+        # T1 yellow, the nearest to orange; T2 green; T3 blue: on the theme's page.
+        assert colours("tier1") == (curses.COLOR_YELLOW, page)
+        assert colours("tier2") == (curses.COLOR_GREEN, page)
+        # Tier 3 is on the page too, but where the page is itself blue.
+        tier3_page = curses.COLOR_BLACK if page == curses.COLOR_BLUE else page
+        assert colours("tier3") == (curses.COLOR_BLUE, tier3_page)
+        # Mother's panel is green on black, whatever the theme.
+        assert colours("crt") == (curses.COLOR_GREEN, curses.COLOR_BLACK)
+        # No role is ever drawn in one colour on itself.
+        for role in ("tier1", "tier2", "tier3", "crt"):
+            assert inks[role].foreground != inks[role].background
+
+
+def test_a_theme_made_from_a_palette_has_the_four_roles() -> None:
+    pairs: dict[int, tuple[int, int]] = {}
+    theme = Theme.from_palette(
+        PALETTES["sun"],
+        init_pair=lambda number, fg, bg: pairs.__setitem__(number, (fg, bg)),
+        colour_pair=lambda number: number << 8,
+    )
+    for role in ("tier1", "tier2", "tier3", "crt"):
+        assert getattr(theme, role) != 0
+    assert pairs[theme.crt >> 8] == (curses.COLOR_GREEN, curses.COLOR_BLACK)
+    assert pairs[(theme.tier2 & ~curses.A_BOLD) >> 8] == (
+        curses.COLOR_GREEN,
+        curses.COLOR_BLACK,
+    )
+    mono = Theme.mono()
+    assert mono.crt and mono.tier1 and mono.tier2 and mono.tier3

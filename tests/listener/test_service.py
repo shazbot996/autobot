@@ -160,7 +160,7 @@ def test_the_ack_command_refuses_to_run_off_the_nuc(
 
 
 def test_the_acknowledgement_renders_once_to_memory(ack_voice: str) -> None:
-    clip = ack.render(AckConfig(text="Yes?", voice=ack_voice))
+    clip = ack.render(AckConfig(text="Yes?"), ack_voice)
     assert clip.samples.dtype == np.int16
     assert clip.samples.ndim == 1
     assert 0.2 < clip.seconds < 3.0
@@ -169,7 +169,7 @@ def test_the_acknowledgement_renders_once_to_memory(ack_voice: str) -> None:
 
 def test_a_missing_voice_is_one_clear_line() -> None:
     with pytest.raises(ModelMissingError) as error:
-        ack.render(AckConfig(text="Yes?", voice="en_XX-nobody-medium"))
+        ack.render(AckConfig(text="Yes?"), "en_XX-nobody-medium")
     assert "piper voice 'en_XX-nobody-medium' model file is missing" in str(error.value)
     assert "\n" not in str(error.value)
 

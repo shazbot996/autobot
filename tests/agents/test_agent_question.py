@@ -27,7 +27,7 @@ from autobot.agents.question import (
 )
 from autobot.agents.registry import AGENTS
 from autobot.config import (
-    AGENT_CORE,
+    AGENT_MOTHER,
     AGENT_QUESTION,
     QUESTION_PROMPT,
     ROUTE_AGENTS,
@@ -358,13 +358,13 @@ def test_the_question_agent_reasons_and_sends_requests() -> None:
 def test_all_seven_agents_are_registered_in_the_one_shape() -> None:
     # Every agent a definition can name has its code, the core agent last.
     assert set(AGENTS) == set(ROUTE_AGENTS)
-    assert tuple(AGENTS)[-1] == AGENT_CORE
+    assert tuple(AGENTS)[-1] == AGENT_MOTHER
     assert [name for name, agent in AGENTS.items() if agent.uses_model] == [
         "question",
-        "core",
+        "mother",
     ]
     assert [name for name, agent in AGENTS.items() if agent.sends_requests] == [
         "question",
         "weather",
-        "core",
+        "mother",
     ]

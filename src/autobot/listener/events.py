@@ -86,7 +86,7 @@ the socket only, never to the log. The face acts on it:
 edge control plane spec EC-14). It goes to the socket only, never to the
 log. The face routes it and hands it to the running agent:
 
-    {"event": "turn", "stretch": 9, "text": "Echo that.", "source": "server:large-v3-turbo", "at": "2026-11-26T18:02:13.020+00:00"}
+    {"event": "turn", "stretch": 9, "text": "Echo that.", "source": "server:large-v3-turbo", "latency_ms": 840, "at": "2026-11-26T18:02:13.020+00:00"}
 
 - A session is open from the listener's own wake until the face closes it
   or stops renewing it (`autobot.listener.session`). A stretch that ends in
@@ -101,6 +101,11 @@ log. The face routes it and hands it to the running agent:
   is switched off, or failed.
 - `stretch` is the identifier of the stretch: the same as its `transcript`
   lines of kind `reflex`.
+- `latency_ms` is the time from the stretch's last voiced frame to the
+  publish, in whole milliseconds, as `reflex` carries it: how long ago the
+  owner stopped speaking. The face counts Mother's first spoken word from
+  there (MO-12). A `transcript` of kind `reflex` carries it too; a line
+  whose maker does not know the last voiced frame leaves it out.
 - `at` is when the line was published. A turn the server transcribes comes
   after it answers; turns are published in the order of their stretches.
 
@@ -189,6 +194,10 @@ class TranscriptEvent:
     stretch: int
     # When the transcript was published: timezone-aware, UTC.
     at: datetime
+    # From the stretch's last voiced frame to the publish, in milliseconds,
+    # as `reflex` carries it (MO-12); None when its maker does not know
+    # the last voiced frame.
+    latency_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +212,9 @@ class TurnEvent:
     source: str
     # When the turn was published: timezone-aware, UTC.
     at: datetime
+    # From the stretch's last voiced frame to the publish, in milliseconds:
+    # how long ago the owner stopped speaking (MO-12). None when not known.
+    latency_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -237,6 +249,11 @@ type Event = (
 )
 
 
+def _latency(latency_ms: int | None) -> dict[str, int]:
+    """The `latency_ms` key of a line, when its maker measured one."""
+    return {} if latency_ms is None else {"latency_ms": latency_ms}
+
+
 def to_json_line(event: Event) -> str:
     """The event as its one JSON line, without the newline."""
     if isinstance(event, TurnEvent):
@@ -246,6 +263,7 @@ def to_json_line(event: Event) -> str:
                 "stretch": event.stretch,
                 "text": event.text,
                 "source": event.source,
+                **_latency(event.latency_ms),
                 "at": event.at.isoformat(timespec="milliseconds"),
             }
         )
@@ -277,6 +295,7 @@ def to_json_line(event: Event) -> str:
                 "kind": event.kind,
                 "text": event.text,
                 "stretch": event.stretch,
+                **_latency(event.latency_ms),
                 "at": event.at.isoformat(timespec="milliseconds"),
             }
         )

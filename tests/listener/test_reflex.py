@@ -9,6 +9,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+from dataclasses import replace
 
 import numpy as np
 import numpy.typing as npt
@@ -129,10 +130,11 @@ def test_a_reflex_said_alone_is_published_with_its_action_and_latency() -> None:
     monotonic.now = 1.0
     events = reflexes.drain()
     assert events == [
+        # From frame 8, the last voiced one (0.64 s), to the drain at 1.0 s:
+        # the transcript carries it as the reflex does (MO-12).
         TranscriptEvent(
-            "autobot", KIND_REFLEX, "Autobot, stop talking.", 4, FIXED_TIME
+            "autobot", KIND_REFLEX, "Autobot, stop talking.", 4, FIXED_TIME, 360
         ),
-        # From frame 8, the last voiced one (0.64 s), to the drain at 1.0 s.
         ReflexEvent(4, "stop talking", REFLEX_QUIET, 360, FIXED_TIME),
     ]
     assert transcriber.calls == 1
@@ -186,11 +188,12 @@ def test_a_stretch_the_detector_transcribed_whole_is_not_transcribed_again() -> 
         given = reflexes.hear(frame, score, 2, "Autobot, cancel." if ended else None)
         if ended:
             # Returned at once, to go out among the frame's transcripts.
-            assert given == [
-                TranscriptEvent(
-                    "autobot", KIND_REFLEX, "Autobot, cancel.", 2, FIXED_TIME
-                )
-            ]
+            (taken,) = given
+            assert replace(taken, latency_ms=None) == TranscriptEvent(
+                "autobot", KIND_REFLEX, "Autobot, cancel.", 2, FIXED_TIME
+            )
+            # Measured from its last voiced frame, as every transcript's is.
+            assert taken.latency_ms is not None and taken.latency_ms >= 0
         else:
             assert given == []
     assert reflexes.waiting == 0

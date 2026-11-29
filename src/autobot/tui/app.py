@@ -61,7 +61,7 @@ from autobot.gcp.secrets import clear
 from autobot.tui.audio import FIXTURE_DIR, AudioBackend, Clip, SoundDeviceBackend
 from autobot.tui.config_edit import Change, ConfigEditError, ConfigStore
 from autobot.tui.face import Seams
-from autobot.tui.face_voice import synthesise
+from autobot.tui.face_voice import VOICES
 from autobot.tui.menu import Menu, MenuItem
 from autobot.tui.monitor import SOCKET_PATH, EventSource, EventStream
 from autobot.tui.pipewire import PipeWire
@@ -206,9 +206,10 @@ class Services:
     spawn: Callable[[Callable[[], object]], FunctionTask] = spawn_function
     # The directory the model files are looked for under: `repo` unless given.
     models_root: Path = field(default=None)  # type: ignore[assignment]
-    # autobot's voice: renders (text, piper voice, models root) into a clip,
-    # locally; tests give a fake that loads no model.
-    voice: Callable[[str, str, Path], Clip] = synthesise
+    # The voices: renders (text, piper voice, models root) into a clip,
+    # locally, with each persona's voice of `[voices]` loaded once and kept
+    # (MO-5, MO-12); tests give a fake that loads no model.
+    voice: Callable[[str, str, Path], Clip] = VOICES
     # Connects to Google Cloud as the service account, or raises `GcpError`
     # (the Google Cloud screen); tests give a fake Google Cloud.
     gcp_connect: Callable[[Config, Path], GoogleCloud] = gcp_connect

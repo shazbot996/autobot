@@ -512,3 +512,49 @@ def test_the_console_never_imports_the_nucs_package_and_the_server_never_imports
     # The server never depends on the console (IC-5).
     for path in sorted(CONSOLE_DIR.parent.glob("*.py")):
         assert not any("console" in name for name in _imports(path)), path
+
+
+# --- Mother's look: the font the console serves itself (MO-17, MO-18) ---------------
+
+
+def test_michroma_is_served_by_the_console_with_the_csp() -> None:
+    page = Page()
+    response = page.get("/static/michroma.woff2")
+    assert response.status == 200
+    assert header(response, "Content-Type") == "font/woff2"
+    assert header(response, "Content-Security-Policy") == "default-src 'self'"
+    assert isinstance(response.body, bytes)
+    # A WOFF2 file, the one in the package.
+    assert response.body[:4] == b"wOF2"
+    assert response.body == (STATIC_DIR / "michroma.woff2").read_bytes()
+    assert page.log[-1] == "GET /static/michroma.woff2 200 0.000"
+    # Its SIL Open Font License is committed beside it.
+    licence = (STATIC_DIR / "michroma-OFL.txt").read_text(encoding="utf-8")
+    assert "SIL OPEN FONT LICENSE Version 1.1" in licence
+    assert "Michroma" in licence
+    # The licence is in the package, and is not a page of the console.
+    assert page.get("/static/michroma-OFL.txt").status == 404
+
+
+def test_the_stylesheet_has_the_grid_the_tier_colours_and_mothers_panel() -> None:
+    css = (STATIC_DIR / "console.css").read_text(encoding="utf-8")
+    # The font comes from the console, with a system sans-serif behind it.
+    assert 'src: url("/static/michroma.woff2") format("woff2");' in css
+    assert '--display: "Michroma", system-ui, sans-serif;' in css
+    # The tier colours of the publication.
+    for colour in ("--tier1: #e8501c;", "--tier2: #0f9d6b;", "--tier3: #1f5fd6;"):
+        assert colour in css
+    # The fine grid, and the CRT panel with its scan lines.
+    assert "background-size: 24px 24px;" in css
+    assert ".crt {" in css and "repeating-linear-gradient(" in css
+    # Nothing is loaded from outside: no address but the console's own.
+    assert "http://" not in css and "https://" not in css and "@import" not in css
+
+
+def test_the_script_draws_the_crt_only_where_an_answer_says_so() -> None:
+    script = (STATIC_DIR / "console.js").read_text(encoding="utf-8")
+    # The class is never written into the script: it comes from an answer's `panel`.
+    assert '"crt"' not in script and "'crt'" not in script
+    assert "data.core.panel" in script and "data.chat.panel" in script
+    assert "job.panel" in script
+    assert "core agent" not in script

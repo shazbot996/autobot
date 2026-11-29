@@ -38,6 +38,9 @@ class Launch:
     # The slots the route filled for the agent, by name (IS-18); empty when
     # a keyword or a semantic match routed it.
     parameters: Mapping[str, ParameterValue] = field(default_factory=dict)
+    # The command of the rule that matched, when a keyword rule routed it;
+    # empty for a fall-through and for the other cascade tiers (MO-14).
+    command: str = ""
 
 
 class Agent(Protocol):

@@ -20,6 +20,9 @@ provenance:
   - run: schiele/0230
     at: 2026-11-29T13:31:18.897Z
     mode: revise
+  - run: schiele/0231
+    at: 2026-11-29T13:36:05.996Z
+    mode: revise
 ---
 
 # Mother: the Tier 2 persona and the control boundary
@@ -104,6 +107,8 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
 
    A handed-off answer is spoken in the voice of the agent that handed off, not in the voice of the agent asked. When the `question` agent is reached by its own keyword it speaks as `reflex`. When Mother hands to it, she speaks its answer.
 
+   No persona is defined for a Tier 3 agent. If a Tier 3 agent ever becomes a conversation the owner talks with directly, rather than a utility that returns data, a persona and voice for it are specified when that agent is; none exists today, and the publication marks it out of scope.
+
    Reason: the owner put the acknowledgement, the confirmations, the reflex questions and the side-task answers in Tier 1, and Mother "and everything she hands to the fleet" in Tier 2. A confirmation is deterministic control, so it keeps autobot's voice even inside Mother's session: that voice says no model is involved and that "autobot cancel" will work. Tier 3 has no voice in the publication's design.
 
 8. **MO-8. A voice never borrows another persona's voice.**
@@ -147,6 +152,7 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
     - **The route.** A `[[routes]]` entry with `command = "mother"` and `agent = "mother"`, ordered before the other routes.
     - **How it matches.** As any keyword rule does (FS-15), so "autobot, ask mother why the sky is blue" and "mother" alone after the wake both reach her at cascade tier 1. Cascade tiers 2 and 3 are never asked.
     - **Her first turn** is what was said after the wake phrase, as it was heard.
+    - **"Mother" said alone.** She says nothing before she listens: her session opens silently, with the panel cue (MO-11) as the only sign.
     - **What else holds.**
       - RR-1: a rule admits her.
       - EC-6 already refuses `mother` as a reflex phrase.
@@ -154,7 +160,7 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
       - The tree (AG-2) draws her node under an edge labelled `mother`.
     - **While she runs.** Each further turn of the session is hers (IS-19) and is not routed. A command word said to her is a turn, not a command. To reach another agent the owner says `cancel` (MO-16).
 
-    Reason: the owner wants to ask for Mother by name and skip the cascade. A keyword rule is how every other agent is reached, and it is the cheapest way through the cascade. Passing her the whole utterance loses nothing a language model could use. Routing her turns would undo what makes her conversational.
+    Reason: the owner wants to ask for Mother by name and skip the cascade. A keyword rule is how every other agent is reached, and it is the cheapest way through the cascade. Passing her the whole utterance loses nothing a language model could use. Routing her turns would undo what makes her conversational. When "mother" is said alone, the "Yes?" has already answered the wake, and MO-10 avoids preambles.
 
 15. **MO-15. When `GAMEON1` is away, `mother` still reaches her, through her fallback.**
     - **Asked for by name.** The command `mother` starts her session as usual. Her chain passes over the home model, and Gemini answers, then her spoken line if Gemini cannot (IS-18). Every answer is in her voice, and the detail panel names the model (MO-11).
@@ -308,6 +314,4 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
 
 ## Open Questions
 
-- **An earcon before Mother.** Should a short sound come before her first sentence? Recommended: no, as MO-13 ships, because her voice already marks the boundary, and an earcon costs time on every turn.
-- **"mother" said alone.** When the owner says only "mother" after the wake, should she say a short line in her voice before she listens, or listen silently while her panel opens? Recommended: listen silently with the panel cue, because the "Yes?" has already answered the wake, and MO-10 avoids preambles.
-- **A persona for Tier 3 conversations.** If a Tier 3 agent becomes a conversation the owner talks with directly, rather than a utility that returns data, should it get a persona and voice of its own? Recommended: leave it open until such an agent is specified, because none exists, and the publication marks it out of scope.
+None at present.

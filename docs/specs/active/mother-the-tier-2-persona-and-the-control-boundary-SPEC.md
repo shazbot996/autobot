@@ -23,11 +23,14 @@ provenance:
   - run: schiele/0231
     at: 2026-11-29T13:36:05.996Z
     mode: revise
+  - run: schiele/0233
+    at: 2026-11-29T13:55:47.579Z
+    mode: revise
 ---
 
 # Mother: the Tier 2 persona and the control boundary
 
-The core agent is the local language model on `GAMEON1` behind autobot's conversation (IS-19). From now on it is named **Mother**, after the ship's computer in *Alien*. The reference design is [Reflex, Mother, and the Fleet](../../publish/reflex-mother-and-the-fleet-a-three-tier-voice-architecture-PUB.html), which describes three tiers that each speak in their own voice. Tier 1 is autobot: the wake word, the reflexes, the commands and their confirmations, spoken by piper's Joe Medium. Tier 2 is Mother, spoken by a female piper voice. Tier 3 is the fleet of cloud utilities, which return data and have no voice. This spec covers six things: the name, a voice for each tier, how the owner can tell he has crossed from Tier 1 to Mother, how he asks for her on purpose, what holds while she speaks, and the look and register that go with her on every surface. Rules MO-1 to MO-22 govern this. They build on AG-1, AG-2, AG-3, AG-4, AG-10, AG-12, AG-13, AG-14, EC-3, EC-4 and EC-6 to EC-16, IS-4, IS-16, IS-17, IS-18, IS-19, IS-20, FS-6, FS-8, FS-12, FS-13, IC-3, IC-15, IC-21, RR-1, TS-5, `CN-1` and `CN-2`. They amend AG-1, AG-12 and FS-13, as "Changes needed elsewhere" lists. In this spec all speech is synthesised by piper on the NUC.
+The core agent is the local language model on `GAMEON1` behind autobot's conversation (IS-19). From now on it is named **Mother**, after the ship's computer in *Alien*. The reference design is [Reflex, Mother, and the Fleet](../../publish/reflex-mother-and-the-fleet-a-three-tier-voice-architecture-PUB.html), which describes three tiers that each speak in their own voice. Tier 1 is autobot: the wake word, the reflexes, the commands and their confirmations, spoken by piper's Joe Medium. Tier 2 is Mother, spoken by a female piper voice. Tier 3 is the fleet of cloud utilities, which return data and have no voice. This spec covers seven things: the name, a voice for each tier, how the owner can tell he has crossed from Tier 1 to Mother, how he asks for her on purpose, what holds while she speaks, the look and register that go with her on every surface, and how she appears on the face's game screen as the boss at the end of the map. Rules MO-1 to MO-27 govern this. They build on AG-1, AG-2, AG-3, AG-4, AG-10, AG-12, AG-13, AG-14, EC-3, EC-4 and EC-6 to EC-16, IS-4, IS-16, IS-17, IS-18, IS-19, IS-20, FS-6, FS-8, FS-12, FS-13, IC-3, IC-15, IC-21, RR-1, TS-5, `CN-1` and `CN-2`. They amend AG-1, AG-12 and FS-13, as "Changes needed elsewhere" lists. In this spec all speech is synthesised by piper on the NUC.
 
 ## Numbered rules, each with its reason
 
@@ -130,7 +133,7 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
     Reason: the owner wants the boundary "quick but obvious". A spoken preamble would spend the latency budget (MO-12) on words that carry no answer. An extra call would spend it on the network. The change of voice costs nothing and is heard in the first word.
 
 11. **MO-11. The face marks the tier.**
-    - **Her running view** (AG-3) is drawn as Mother's CRT panel (MO-17). It is the only panel drawn that way.
+    - **Her running view** (AG-3) is Mother mode (MO-24): her character panel is drawn as a CRT (MO-25) and her agent view as a 70s mainframe response (MO-26). The character panel is the only panel drawn as a CRT.
     - **On the map,** her node and the edge that reached it are drawn in Tier 2's colour. The detail panel says whether the fall-through or the `mother` command brought her.
     - **The answer** names the model of her chain that gave it, as the detail panel already does ("answered by the local model", "answered by the gemini model").
 
@@ -192,7 +195,7 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
       - spaced capitals in Michroma for display type;
       - thin rules;
       - the tier colours T1 orange `#e8501c`, T2 green `#0f9d6b` and T3 blue `#1f5fd6`.
-    - **The CRT panel** is green text on black with scan lines: the publication's `.crt`. It is Mother's own panel and is used for nothing else.
+    - **The CRT panel** is green text on black with scan lines: the publication's `.crt`. It is Mother's own panel and is used for nothing else. On the face it is her character panel (MO-25).
     - **Never** the dark, glossy, dripping xenomorph style of the film.
 
     Reason: the owner chose the console room where Mother is spoken to, not the creature, as the reference for the brand. The publication already draws it. A single owner for the CRT panel is what lets it mean Mother at a glance.
@@ -206,7 +209,7 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
       | T2 | green |
       | T3 | blue |
 
-      The same mapping holds in all three themes (`light`, `dark`, `sun`). Mother's panel is green on black in every theme, framed in the theme's line-drawing characters, with her name in spaced capitals as its header. Michroma does not exist in a terminal, and spaced capitals stand in for it.
+      The same mapping holds in all three themes (`light`, `dark`, `sun`). Mother's character panel is green on black in every theme, framed in the theme's line-drawing characters, with her name in spaced capitals as its header. Michroma does not exist in a terminal, and spaced capitals stand in for it.
     - **The inference server console.** The screens that show Mother are titled Mother, and her parts are drawn as the CRT panel:
       - the Prompts screen's read-only core prompt (IC-15);
       - the Playground's chat (IC-16);
@@ -244,30 +247,54 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
 
     Reason: the owner set these constraints for this spec as they are written today. A persona is a choice of voice, not a new path for speech.
 
+### Mother on the face's game screen
+
+23. **MO-23. Mother is the boss at the end of the map.**
+    - **Her node.** Beyond the agent tree, the map shows one more node: Mother, drawn as the end boss. It is clean, looks like a final boss, and is on theme, in Tier 2's colour (MO-18).
+    - **How it moves.** It animates like any other node on the map.
+    - **Her edge.** It is the edge that reaches her (MO-14, MO-11).
+
+    Reason: the map shows everything autobot can do, and Mother is what lies past all of it. Drawing her as a boss makes the owner's fall-through to her read as the last stage of the game, in the same language as the rest of the screen.
+
+24. **MO-24. When Mother runs, the screen shifts into Mother mode.**
+    - **The sequence.** When she launches, the small autobot on the map runs to her node. The screen then goes to a full-screen view of Mother.
+    - **What changes.** The map view becomes her agent view (MO-26), and the character panel changes to hers (MO-25).
+    - **autobot keeps listening.** The wake word, the reflexes and the commands stay on while she runs, and their answers stay in autobot's voice (MO-7, MO-16). Mother mode changes what is drawn, not what is listened for.
+    - **When she ends.** The screen returns to the map.
+
+    Reason: the owner wants her to have a dedicated view for the context she responds with, while Joe, who is autobot, stays in charge of control. A full-screen mode is the clearest cue after the voice (MO-10), and it costs no spoken word and no network call.
+
+25. **MO-25. Mother's character panel is a stylised circle on a 70s CRT.**
+    - **The character.** While Mother runs, the character panel shows a stylised circle in place of autobot's eyes. It nods to *2001* without copying it, and is never the creature (MO-17).
+    - **The bounce meter** is circular and concentric with the circle. It follows her speech as FS-6's mouth meter follows every persona's.
+    - **The rendering.** The circle and its meter are drawn as a raster projection, as though they had been rendered on a CRT in the 70s. The panel is the CRT panel of MO-17.
+
+    Reason: the owner wants a character for Mother that is distinct from autobot's, in the console-room look rather than the film's creature. A circle with a circular meter keeps the animation to a single shape that is easy to read from across the room.
+
+26. **MO-26. Her agent view is a 70s mainframe response, drawn by structure and style.**
+    - **Not a second CRT.** The character panel already is the CRT (MO-25), so the agent view is not drawn as one.
+    - **The register.** The view answers in the manner of a 70s mainframe's printout, in a 70s machine style.
+    - **Fonts.** The terminal controls the font and autobot cannot set it, so the machine style is made by structure, layout and the characters used, not by a typeface.
+    - **The transcript.** The left side of the screen is Mother's transcript: the written narrative she speaks aloud.
+    - **The visual content.** The main area of the view is the content she chooses to show beside her narrative (MO-27).
+
+    Reason: the owner wants the view to be on theme with the 70s machine look without repeating the CRT. A terminal fixes the font, so the style must come from the structure.
+
+27. **MO-27. Mother controls what her view shows.**
+    - **Her response.** Her prompt instructs her to answer always with two parts: a written narrative intended to be spoken aloud, and the main visual content for the screen. Only the narrative is spoken, and it keeps MO-19's register. The visual content is not spoken.
+    - **The contract.** A contract between her prompt and the display is the intended mechanism: she can be told to answer in certain structures for certain kinds of response, and the display, knowing a structure, formats it. A known set of structures can grow as her back-end tools and prompts are written.
+    - **Today.** No structure is defined yet. Mother composes her whole response, and she decides what the panel shows. Each structure is specified when it is built.
+
+    Reason: the owner decided that the right layer for the display is Mother herself. Leaving the contract unwritten until tools exist avoids inventing shapes before anything produces them, and leaves room to add them one by one.
+
 ## Settled without asking
 
-- **Derived (IS-19, IS-17).** "Core agent" stays as the name of the role, and Mother is the agent in it (MO-1). IS-17's fall-through still needs the server to be up (MO-15).
-- **Derived (EC-6, IS-16, AG-2).** `mother` is refused as a reflex phrase, is sent as an IS-16 hint, and appears as an edge on the tree. Each follows from the existing rule once it is a `[[routes]]` command (MO-14).
-- **Derived (`core.py`).** Mother's later turns are taken directly and not routed (MO-14, MO-16). This is how `_listening` already works.
-- **Derived (`speech.py`).** A line that cannot be rendered is shown and not spoken, with one detail line. MO-8 keeps that behaviour and forbids borrowing a voice.
-- **Derived (EC-16).** A turn over MO-12's budget is one detail line, not an error.
-- **Derived (IC-3, IC-21).** The console serves Michroma itself or falls back to a system sans-serif (MO-18).
-- **Derived (themes.py).** The terminal has eight colours, so T1 orange maps to yellow (MO-18).
-- **Derived (EC-4).** The echo check covers Mother's voice (MO-20).
-- **Default.** Mother's voice is `en_US-lessac-medium`, a clear, even female US English piper voice at the same quality as Joe's (MO-5). Changing it is one edit and a fetch.
-- **Default.** Her `[[agents]]` name becomes `mother`, which the brief's "name in `config/autobot.toml`" asks for (MO-1).
-- **Default.** `[ack] voice` moves to `[voices] reflex`, so that one value has one place to live (MO-5).
-- **Default.** `voice` defaults to `reflex`, so every existing agent sounds as it does today (MO-6).
-- **Default.** Confirmations keep autobot's voice inside Mother's session, because they are Tier 1 control (MO-7).
-- **Default.** A handed-off answer is spoken by the agent that handed off (MO-7).
-- **Default.** Two personas may not share a voice (MO-5).
-- **Default.** `[voices]` is edited in the file for now, as `[[reflexes]]` was at first. The Agent editor edits each agent's choice of persona (MO-6).
-- **Default.** Mother's first turn is the whole utterance after the wake phrase (MO-14).
-- **Default.** Her route is ordered before the others (MO-14).
-- **Default.** The mouth meter (FS-6) moves with every persona's speech, because it follows whatever is played. The tier mark of MO-11 says who is speaking.
-- **Default.** Publications use Inter for the body and IBM Plex Mono for code, as the reference does (MO-18).
-- **Default.** "Tier 1, 2 and 3" name the voice tiers, and "cascade tier" names the routing steps (MO-4).
-- **Not cited.** ADR 0007 is not in `docs/decisions/`, so this spec does not cite it.
+- **Derived (MO-16, MO-7).** Joe keeps listening in Mother mode, and his answers stay in his voice (MO-24).
+- **Derived (MO-17).** The CRT is Mother's own and is used for nothing else, so with it on her character panel, her agent view is not one (MO-26).
+- **Derived (MO-19).** Only the narrative is spoken, so the visual content is outside MO-19's register (MO-27).
+- **Resolved.** The transcript on the left and the content in the main area are read as the layout of the full-screen agent view (MO-26).
+- **Default.** The screen returns to the map when Mother ends (MO-24).
+- **Default.** The circle's meter follows every persona's speech as FS-6's mouth meter does, now concentric with the circle (MO-25).
 
 ## Changes needed elsewhere
 
@@ -275,12 +302,14 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
   - AG-1: the definition gains `voice`, the persona it speaks as (MO-6).
   - AG-10: the editor shows `voice` as a choice of personas.
   - AG-12: an agent speaks "through the face's local piper voice" in its persona's voice, not in one voice (MO-7).
-  - AG-2: Mother's node is reached by the edge `mother`.
+  - AG-2: Mother's node is reached by the edge `mother`, and is drawn as the end boss past the tree (MO-23).
+  - AG-3: Mother's running view is Mother mode, full screen (MO-24).
 - **docs/specs/active/autobot-the-face-SPEC.md.**
   - FS-13: speech is synthesised in the speaking persona's voice from `[voices]`, not in `[ack].voice` alone (MO-5, MO-7).
-  - FS-6: the mouth follows every persona's speech.
+  - FS-6: the mouth follows every persona's speech. While Mother runs, the meter is circular and her character replaces autobot's eyes (MO-25).
+  - The screen shifts into Mother mode and back (MO-24).
 - **docs/specs/active/autobot-gpu-inference-server-SPEC.md.**
-  - IS-19: the core agent is Mother, named `mother`, introduced as Mother (MO-1, MO-3).
+  - IS-19: the core agent is Mother, named `mother`, introduced as Mother (MO-1, MO-3). Her prompt asks for a narrative to speak and the visual content to show (MO-27).
   - IS-4: the 2.0 s row for a local chat reply counts the cascade for a fall-through (MO-12).
   - IS-17: "the core agent takes the request" reads "Mother".
 - **docs/specs/active/autobot-edge-control-plane-SPEC.md.** EC-4: the fixture holds the wake phrase and the reflexes in every persona's voice, not only `en_US-joe-medium` (MO-20).
@@ -297,20 +326,21 @@ The core agent is the local language model on `GAMEON1` behind autobot's convers
 - **docs/context/SCHEMA.md.** Add `[voices]` (`reflex`, `mother`) and its refusals. Add the agent field `voice`. Remove `[ack] voice`.
 - **config/autobot.toml.**
   - Add `[voices]` with `reflex = "en_US-joe-medium"` and `mother = "en_US-lessac-medium"`, and remove `[ack] voice`.
-  - The core agent's `name` becomes `mother`. Its description and prompt introduce her as Mother, in MO-19's register. It gains `voice = "mother"`.
+  - The core agent's `name` becomes `mother`. Its description and prompt introduce her as Mother, in MO-19's register, and instruct her to answer with a narrative to be spoken and the visual content to show (MO-27). It gains `voice = "mother"`.
   - Add the `[[routes]]` entry `command = "mother"`, `agent = "mother"` first.
   - The comment "The core agent is autobot himself" and the one saying it has no route are updated.
 - **docs/decisions/ (new ADR).** "Mother, and a voice per tier": the name, the personas, and the voice as the signal of the boundary. It is numbered after 0008, which the console spec reserves for the web console, unless it rides along in ADR 0007 when that is written.
 - **AGENTS.md.**
   - The agents list gains `mother`.
   - `make fetch-models` fetches every persona's piper voice, Mother's `en_US-lessac-medium` beside Joe's.
+  - The terminal user interface paragraph gains Mother as the boss on the map and her full-screen mode (MO-23, MO-24).
 - **docs/context/ARCH.md.** The spoken-response seam speaks in the persona of the agent whose session it is.
 - **docs/publish/reflex-mother-and-the-fleet-a-three-tier-voice-architecture-PUB.html.** Once this is built:
   - Mother's voice is `en_US-lessac-medium`.
   - Her prompt introduces her as Mother.
   - Q2 is answered: her Gemini fallback speaks in her voice.
   - The status row for her name and voice changes.
-- **CHANGELOG.md.** Record Mother, the personas, the `mother` command and the tier marks under Unreleased.
+- **CHANGELOG.md.** Record Mother, the personas, the `mother` command, the tier marks and her boss node and full-screen mode under Unreleased.
 
 ## Open Questions
 

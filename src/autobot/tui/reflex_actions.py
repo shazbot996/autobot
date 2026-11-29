@@ -68,6 +68,9 @@ every window of the session is lengthened by it. It is never added to the
 conversation, and it asks neither the server nor the cloud.
 
 A reflex whose action the face does not have is one detail line.
+A reflex whose skill is disabled (FS-16), whether on the context or by the
+running experience's `disabled_skills`, is one detail line too: its turn is
+still dropped, and it neither asks nor acts.
 
 **Timings** (EC-16). Each reflex heard is timed from the last voiced frame
 of its stretch: the face takes the event's `latency_ms` off its own clock
@@ -104,7 +107,7 @@ from autobot.config import (
 )
 from autobot.reflexes import match_reflex
 from autobot.routing import normalise
-from autobot.tui.face import MARK_CANCELLED, FaceContext, FaceModel
+from autobot.tui.face import MARK_CANCELLED, FaceContext, FaceModel, reflex_skill
 from autobot.tui.monitor import Event
 from autobot.tui.router import Progress
 from autobot.tui.server_state import describe
@@ -119,6 +122,8 @@ NOT_CONFIRMED = 'Not confirmed: "{phrase}" was not done.'
 NO_ANSWER = 'No answer: "{phrase}" was not done.'
 # The detail line of a reflex whose action the face does not have.
 NOT_BUILT = 'reflex "{phrase}": the {action} action is not built'
+# The detail line of a reflex whose skill is disabled (FS-16).
+SKILL_OFF = '"{phrase}" is off right now.'
 # What the side tasks say when there is nothing to tell (EC-12).
 NOTHING_RUNNING = "Nothing is running."
 SOMETHING_RUNNING = "A session is running."
@@ -234,6 +239,13 @@ def reflex_for(heard: Heard, reflexes: Sequence[ReflexConfig]) -> ReflexConfig:
     )
 
 
+def _skill_off(model: FaceModel, key: str) -> bool:
+    """Whether the skill `key` is disabled: what the skills panel shows off does not act."""
+    if model.context.skill_disabled(key):
+        return True
+    return any(skill.key == key and skill.disabled for skill in model.skills())
+
+
 class Pending:
     """A reflex heard whose confirmation is open."""
 
@@ -295,14 +307,18 @@ class Reflexes:
         heard = heard_from(event, face.clock())
         if heard is None:
             return
-        self.last = heard
         if heard.stretch not in self._stretches:
             self._stretches.append(heard.stretch)
+        reflex = reflex_for(heard, face.config.reflexes)
+        if _skill_off(model, reflex_skill(heard.action)):
+            # Its turn is still dropped; nothing else happens (FS-16).
+            face.detail.append(SKILL_OFF.format(phrase=reflex.phrase))
+            return
+        self.last = heard
         self._time(heard.action, ROW_RECOGNISED, heard.latency)
         if model.running and model.session_stretch == heard.stretch:
             # Nothing was routed in it: the reflex ends it before it acts.
             model.end_session()
-        reflex = reflex_for(heard, face.config.reflexes)
         if reflex.action not in self._actions:
             face.detail.append(
                 NOT_BUILT.format(phrase=reflex.phrase, action=reflex.action)

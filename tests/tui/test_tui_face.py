@@ -1,6 +1,7 @@
 """`autobot.tui.face`: the panels, what an experience drives, and the face's model."""
 
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,16 +16,19 @@ from tui_fakes import (
 )
 
 from autobot.audio_check import resolve_device
-from autobot.config import Config, parse_config
+from autobot.config import Config, WordsConfig, parse_config
 from autobot.tui.face import (
+    SKILL_CANCEL,
     DetailPanel,
     FaceContext,
     FaceError,
     FaceModel,
+    Skill,
     SummaryLine,
     SummaryPanel,
     Voice,
     prompt_text,
+    reflex_skill,
 )
 from autobot.tui.face_reactions import ReactionSet, reaction_set
 from autobot.tui.face_ticker import Cell
@@ -559,3 +563,133 @@ def test_a_hush_ends_a_line_unsaid_and_without_an_error(tmp_path: Path) -> None:
     after = Speaker("After.")
     after.start(face)
     assert face.playing and len(rig.audio.played) == 2
+
+
+# --- the skills (FS-16) ----------------------------------------------------------
+
+
+class SkillsOff(FakeExperience):
+    """An experience that switches skills off while it runs."""
+
+    def __init__(self, disabled: frozenset[str], seconds: float = 3.0) -> None:
+        super().__init__(seconds)
+        self.disabled_skills = disabled
+
+
+def test_the_skills_are_the_reflexes_in_order_then_cancel(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    skills = rig.model.skills()
+    assert [skill.key for skill in skills] == [
+        "reflex:cancel",
+        "reflex:progress",
+        "reflex:quiet",
+        "reflex:repeat",
+        "reflex:server",
+        SKILL_CANCEL,
+    ]
+    assert [skill.label for skill in skills] == [
+        "cancel",
+        "check progress",
+        "stop talking",
+        "repeat that",
+        "server status",
+        "cancel",
+    ]
+    assert all(skill.kind == "reflex" and skill.asks_first for skill in skills[:-1])
+    cancel = skills[-1]
+    assert (cancel.kind, cancel.action, cancel.asks_first) == (
+        "cancel",
+        "cancel",
+        False,
+    )
+    assert not any(skill.disabled or skill.heard for skill in skills)
+    assert reflex_skill("quiet") == "reflex:quiet"
+
+
+def test_the_cancel_skill_is_labelled_with_the_global_action_keywords(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    face = rig.model.context
+    face.config = replace(face.config, words=WordsConfig(actions=("cancel", "go back")))
+    assert rig.model.skills()[-1] == Skill(
+        key=SKILL_CANCEL, kind="cancel", label="cancel / go back", action="cancel"
+    )
+    # With no keyword configured, Cancel is still listed.
+    face.config = replace(face.config, words=WordsConfig(actions=()))
+    assert rig.model.skills()[-1].label == "cancel"
+
+
+def test_a_skill_switched_off_is_disabled_until_the_session_ends(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.model.feed(heard("hey autobot", 1))
+    face = rig.model.context
+    face.disable_skill("reflex:quiet")
+    assert face.skill_disabled("reflex:quiet")
+    assert [skill.key for skill in rig.model.skills() if skill.disabled] == [
+        "reflex:quiet"
+    ]
+    face.enable_skill("reflex:quiet")
+    assert not any(skill.disabled for skill in rig.model.skills())
+    face.disable_skill("reflex:quiet")
+    rig.model.end_session()
+    assert not face.skill_disabled("reflex:quiet")
+    assert not any(skill.disabled for skill in rig.model.skills())
+    # A session that ends by itself, and the face's close, clear it too.
+    rig.model.feed(heard("hey autobot", 2))
+    face.disable_skill(SKILL_CANCEL)
+    rig.frames(3.0)
+    assert not rig.model.running and not face.skill_disabled(SKILL_CANCEL)
+    face.disable_skill(SKILL_CANCEL)
+    rig.model.close()
+    assert not face.skill_disabled(SKILL_CANCEL)
+
+
+def test_an_experiences_disabled_skills_last_while_it_runs(tmp_path: Path) -> None:
+    clock = FakeClock()
+    made: list[SkillsOff] = []
+
+    def make() -> SkillsOff:
+        made.append(SkillsOff(frozenset({SKILL_CANCEL})))
+        return made[-1]
+
+    model = FaceModel(
+        config(),
+        experience=make,
+        audio=FakeAudio(),
+        runner=FakeRunner(),
+        render=FakeVoice(),
+        spawn=lambda function: FunctionTask(function, inline=True),
+        repo=tmp_path,
+        models_root=tmp_path,
+        hostname="nuc",
+        clock=clock,
+    )
+    assert not model.skills()[-1].disabled
+    model.feed(heard("hey autobot", 1))
+    assert [skill.key for skill in model.skills() if skill.disabled] == [SKILL_CANCEL]
+    # Only the face's own set is what `skill_disabled` reads.
+    assert not model.context.skill_disabled(SKILL_CANCEL)
+    for _ in range(round(3.0 / FRAME)):
+        clock.now += FRAME
+        model.tick()
+    assert made[0].done and not model.running
+    assert not any(skill.disabled for skill in model.skills())
+
+
+def test_the_reflex_heard_is_the_heard_skill_while_its_status_shows(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.model.feed(heard("hey autobot", 1))
+    rig.model.feed([reflex(2, "stop talking", "quiet")])
+    assert rig.model.reflex_status()
+    assert [skill.key for skill in rig.model.skills() if skill.heard] == [
+        "reflex:quiet"
+    ]
+    # Unanswered, the confirmation closes; the status goes a while after.
+    rig.frames(40.0)
+    assert rig.model.reflex_status() == []
+    assert not any(skill.heard for skill in rig.model.skills())

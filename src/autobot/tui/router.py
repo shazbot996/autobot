@@ -10,7 +10,9 @@ a `Position` each frame, which the game screen follows (AG-3):
    at once; otherwise each turn the listener publishes is tried in order
    (`FaceContext.heard`). A global action keyword is tried before the
    rules (AG-14): `cancel` here ends the session, since one level up is the
-   root. Then the routing cascade decides (IS-17, `autobot.cascade`): the
+   root. While the Cancel skill is disabled (FS-16) no keyword is tried, at
+   this level or while an agent listens, and the transcript goes on to the
+   rules. Then the routing cascade decides (IS-17, `autobot.cascade`): the
    keyword rules at once, in the frame; when none matches, the semantic
    match on the NUC and then the inference server's model, on a worker
    thread, while the router waits for their answer and hears nothing else.
@@ -85,7 +87,7 @@ from autobot.cascade import (
 )
 from autobot.config import AGENT_CORE
 from autobot.routing import Match, commands_text
-from autobot.tui.face import Experience, FaceContext
+from autobot.tui.face import SKILL_CANCEL, Experience, FaceContext
 from autobot.tui.face_reactions import ReactionSet
 from autobot.tui.runner import FunctionTask, Task
 from autobot.tui.tree_game import (
@@ -148,6 +150,13 @@ class Progress:
     seconds: float
     # What it waits on: `you`, the home model, Gemini, a tool; empty for nothing.
     waiting_on: str = ""
+
+
+def _keyword(text: str, face: FaceContext) -> str | None:
+    """The global action keyword `text` says; None while the Cancel skill is off (FS-16)."""
+    if face.skill_disabled(SKILL_CANCEL):
+        return None
+    return action_keyword(text, face.config)
 
 
 class Router:
@@ -313,7 +322,7 @@ class Router:
             self._decided(face)
         while face.heard and self._listening_for_a_command and self._deciding is None:
             text = face.heard.popleft()
-            keyword = action_keyword(text, face.config)
+            keyword = _keyword(text, face)
             if keyword is not None:
                 # One level up from here is the root: the session ends.
                 face.detail.append(KEYWORD.format(text=text, keyword=keyword))
@@ -464,7 +473,7 @@ class Router:
     def _cancelled(self, face: FaceContext) -> bool:
         """Whether a global action keyword was heard: the agent ends, one level back."""
         for text in face.heard:
-            keyword = action_keyword(text, face.config)
+            keyword = _keyword(text, face)
             if keyword is None:
                 continue
             face.detail.append(KEYWORD.format(text=text, keyword=keyword))

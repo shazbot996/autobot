@@ -356,11 +356,42 @@ confirm_entry_question = "{QUESTION}"
 )
 
 
-def map_rows(frame: str) -> list[str]:
-    """The rows of the detail panel of a frame, its title row first."""
+def panel_rows(frame: str, title: str) -> list[str]:
+    """The rows of the panel `title` of a frame, cut to its columns, its title row first."""
     lines = frame.splitlines()
-    top = next(index for index, line in enumerate(lines) if "┌─ Map " in line)
-    return lines[top:]
+    top = next(index for index, line in enumerate(lines) if f"┌─ {title} " in line)
+    left = lines[top].index(f"┌─ {title} ")
+    right = lines[top].index("┐", left) + 1
+    rows = []
+    for line in lines[top:]:
+        rows.append(line[left:right])
+        if line[left:right].startswith("└"):
+            break
+    return rows
+
+
+def map_rows(frame: str) -> list[str]:
+    """The rows of the Map panel of a frame, its title row first."""
+    return panel_rows(frame, "Map")
+
+
+def skills_text(frame: str) -> str:
+    """What the Skills panel of a frame says, its wrapped lines joined again."""
+    inside = [row[1:-1].strip() for row in panel_rows(frame, "Skills")[1:-1]]
+    return " ".join(row for row in inside if row)
+
+
+def skill_cell(harness: Harness, text: str) -> tuple[int, int]:
+    """Where a skill's row starts on the screen: the cell of its mark."""
+    lines = harness.screen.text().splitlines()
+    top = next(index for index, line in enumerate(lines) if "┌─ Skills " in line)
+    left = lines[top].index("┌─ Skills ")
+    right = lines[top].index("┐", left)
+    for row in range(top + 1, len(lines)):
+        at = lines[row].find(f" {text}", left, right)
+        if at >= 0:
+            return row, at - 1
+    raise AssertionError(f"no skill row reads {text!r}")
 
 
 def green_text(harness: Harness) -> str:
@@ -424,11 +455,22 @@ def test_the_protagonist_walks_the_tree_as_the_session_moves(
     idle = "\n".join(map_rows(seen["idle"]))
     assert "┌─ Map " in idle and "│ autobot │" in idle and "╭─╮╭─╮" in idle
     assert "autobot" in green["idle"]
-    assert "say [cancel] to go back" in map_rows(seen["idle"])[0]
-    # After the wake he stands on the agents' level, with the keyword beside it.
+    assert "say [cancel] to go back" not in seen["idle"]
+    # The skills are left of the map, and the map holds none of them (FS-16).
+    for shot in (seen["idle"], seen["agents"]):
+        top = next(line for line in shot.splitlines() if "┌─ Map " in line)
+        assert "┌─ Skills " in top
+        assert top.index("┌─ Skills ") < top.index("┌─ Map ")
+        skills = panel_rows(shot, "Skills")
+        always = next(i for i, row in enumerate(skills) if "Always" in row)
+        assert "● cancel" in skills[always + 1]
+        mapped = "\n".join(map_rows(shot))
+        for text in ("Always", "Reflexes", "stop talking", "check progress"):
+            assert text not in mapped, text
+    # After the wake he stands on the agents' level.
     agents = map_rows(seen["agents"])
     assert any("╭─╮╭─╮" in line for line in agents)
-    assert "say [cancel] to go back" in agents[0]
+    assert "say [cancel] to go back" not in agents[0]
     assert "autobot" not in green["agents"]
     # After the command the weather box is green, and its question is under it.
     weather = "\n".join(map_rows(seen["weather"]))
@@ -610,18 +652,24 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
     clock = FakeClock()
     harness.app.services.clock = clock
     shots: list[str] = []
+    lit: list[int] = []
 
     def frame() -> None:
         clock.now += FRAME
         shots.append(harness.screen.text())
 
+    def look() -> None:
+        lit.append(harness.screen.attr_at(*skill_cell(harness, "cancel ?")))
+
     harness.screen.keys = [
         FACE,
         -1,
         lambda: shots.append(harness.screen.text()),
+        look,
         lambda: harness.events.feed(reflex(1)),
         # The question is spoken, then its window of 5 s runs.
         *[frame] * 70,
+        look,
         # A second cancel, heard slower than its budget.
         lambda: harness.events.feed(reflex(2, latency_ms=1300)),
         *[frame] * 3,
@@ -629,31 +677,42 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
         "q",
     ]
     assert harness.run() == 0
-    # The five configured reflexes, each with its action, each asking first.
-    listed = "\n".join(map_rows(shots[0]))
-    for phrase, action in (
-        ("cancel", "cancel"),
-        ("check progress", "progress"),
-        ("stop talking", "quiet"),
-        ("repeat that", "repeat"),
-        ("server status", "server"),
+    # The five configured reflexes, under their heading, each asking first,
+    # and Cancel under `Always`, in the Skills panel and not on the map.
+    listed = skills_text(shots[0])
+    assert listed.startswith("Reflexes ")
+    for phrase in (
+        "cancel",
+        "check progress",
+        "stop talking",
+        "repeat that",
+        "server status",
     ):
-        assert f'"{phrase}" -> {action}, asks first' in listed, phrase
-    # The reflex heard, its recognition time, and its window counting down.
+        assert f"● {phrase} ?" in listed, phrase
+    assert listed.endswith("Always ● cancel")
+    # The reflex heard, lit, with its recognition time and its window
+    # counting down.
+    theme = harness.app.canvas.theme
+    assert lit == [theme.normal, theme.accent]
     heard = 'reflex "cancel" (cancel): recognised in 0.3 s'
-    assert any(heard in shot for shot in shots[1:])
+    assert any(heard in skills_text(shot) for shot in shots[1:])
     windows = [
         left
         for shot in shots
         for left in range(6)
-        if f'"Cancel everything?" yes or no: {left} s left' in shot
+        if f'"Cancel everything?" yes or no: {left} s left' in skills_text(shot)
     ]
     assert windows and windows[0] == 5 and windows[-1] < 5
     assert windows == sorted(windows, reverse=True)
     # A row over its budget is one line.
     over = "cancel: recognised after 1.3 s (budget 0.9 s)"
-    assert over in "\n".join(map_rows(shots[-1]))
-    assert 'reflex "cancel" (cancel): recognised in 1.3 s' in shots[-1]
+    assert over in skills_text(shots[-1])
+    assert 'reflex "cancel" (cancel): recognised in 1.3 s' in skills_text(shots[-1])
+    # The map holds none of it.
+    for shot in shots:
+        mapped = "\n".join(map_rows(shot))
+        for text in ("cancel ?", "check progress", "recognised", "yes or no"):
+            assert text not in mapped, text
     assert all(
         len(row) <= 120 for frame in harness.screen.frames for row in frame.splitlines()
     )
@@ -714,3 +773,93 @@ def test_a_barge_in_a_cancel_and_an_aside_each_leave_a_mark(tmp_path: Path) -> N
         line.startswith("║ server: ") or "│ server: " in line
         for line in aside.splitlines()
     )
+
+
+# --- the skills panel (FS-16) --------------------------------------------------
+
+
+@pytest.mark.parametrize(("rows", "cols"), [(MIN_HEIGHT, MIN_WIDTH), (40, 120)])
+def test_the_skills_panel_stays_while_an_agent_runs(
+    tmp_path: Path, rows: int, cols: int
+) -> None:
+    harness = make_harness(
+        tmp_path, [], hostname="nuc", rows=rows, cols=cols, config_text=TREE
+    )
+    clock = FakeClock()
+    harness.app.services.clock = clock
+
+    def frame() -> None:
+        clock.now += FRAME
+
+    shots: list[str] = []
+    harness.screen.keys = [
+        FACE,
+        -1,
+        lambda: harness.events.feed(*woke(1)),
+        -1,
+        lambda: harness.events.feed(turn("what time is it", 2)),
+        *[frame] * 10,
+        lambda: shots.append(harness.screen.text()),
+        ESC,
+        "q",
+    ]
+    assert harness.run() == 0
+    (running,) = shots
+    assert "┌─ Skills " in running and "┌─ time " in running
+    assert "┌─ Map " not in running
+    top = next(line for line in running.splitlines() if "┌─ time " in line)
+    assert top.index("┌─ Skills ") < top.index("┌─ time ")
+    assert "● stop talking ?" in skills_text(running)
+    # The agent's panel holds its own lines and none of the skills.
+    agent = "\n".join(panel_rows(running, "time"))
+    for text in ("Reflexes", "Always", "stop talking", "check progress", "cancel ?"):
+        assert text not in agent, text
+    assert all(
+        len(row) <= cols
+        for frame in harness.screen.frames
+        for row in frame.splitlines()
+    )
+
+
+def test_a_disabled_skill_is_shown_disabled(tmp_path: Path) -> None:
+    harness = make_harness(
+        tmp_path, [], hostname="nuc", rows=40, cols=120, config_text=TREE
+    )
+    drawn: list[tuple[str, int, str]] = []
+
+    def face() -> FaceScreen:
+        view = harness.app.views[-1]
+        assert isinstance(view, FaceScreen)
+        return view
+
+    def look() -> None:
+        row, col = skill_cell(harness, "stop talking")
+        line = harness.screen.text().splitlines()[row]
+        end = line.index("│", col)
+        drawn.append(
+            (line[col], harness.screen.attr_at(row, col + 2), line[col:end].rstrip())
+        )
+
+    harness.screen.keys = [
+        FACE,
+        -1,
+        look,
+        lambda: face().model.context.disable_skill("reflex:quiet"),
+        -1,
+        look,
+        lambda: face().model.context.enable_skill("reflex:quiet"),
+        -1,
+        look,
+        ESC,
+        "q",
+    ]
+    assert harness.run() == 0
+    theme = harness.app.canvas.theme
+    assert theme.dim != theme.normal
+    before, disabled, enabled = drawn
+    assert before == ("●", theme.normal, "● stop talking ?")
+    # Disabled: dim, with an `x` for its mark, and `off` at the row's end.
+    mark, attr, text = disabled
+    assert (mark, attr) == ("x", theme.dim)
+    assert text.startswith("x stop talking ?") and text.endswith(" off")
+    assert enabled == before

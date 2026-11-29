@@ -60,8 +60,12 @@
   is added to `aside_seconds`, which the session's clock leaves out. It is
   never a turn, and `last_summary`, the summary an agent last gave, is what
   the `repeat` reflex says again.
-- What the game screen shows of the control plane (EC-19):
-  `FaceModel.reflex_entries` lists the configured reflexes, and
+- What the game screen shows of the control plane (EC-19, FS-16):
+  `FaceModel.skills` lists what the face's skills panel shows, each
+  configured reflex and then Cancel, the global action keywords, with the
+  ones switched off marked disabled and the reflex heard marked heard. An
+  experience switches a skill off with `FaceContext.disable_skill`, or by
+  its `disabled_skills`, for no longer than the session. And
   `FaceModel.reflex_status` gives the reflex heard last, its open
   confirmation with the seconds left of its window, and a line for each of
   its rows over budget (EC-16). A reflex heard while autobot plays is a
@@ -156,12 +160,16 @@ BARGED_IN = 'Heard "{phrase}" over my speech.'
 # seconds: while its confirmation is open, and this long after (EC-19).
 REFLEX_SHOWN_SECONDS = 20.0
 # The game screen's lines for the reflexes (EC-19).
-REFLEX_ENTRY = '"{phrase}" -> {action}'
-ASKS_FIRST = ", asks first"
 REFLEX_HEARD = 'reflex "{phrase}" ({action}): recognised in {seconds:.1f} s'
 REFLEX_ASKING = 'asking: "{question}"'
 REFLEX_WINDOW = '"{question}" yes or no: {seconds} s left'
 OVER_BUDGET = "{action}: {row} after {seconds:.1f} s (budget {budget:.1f} s)"
+# The skills panel's kinds of skill, and the key of the Cancel skill: the
+# global action keywords, one level back (FS-16, AG-14).
+SKILL_REFLEX = "reflex"
+SKILL_CANCEL = "cancel"
+# The Cancel skill's label when `[words] actions` is empty.
+CANCEL_LABEL = "cancel"
 
 
 class FaceError(Exception):
@@ -272,6 +280,34 @@ class DetailPanel:
         if rows == 0:
             return []
         return lines[: len(lines) - self.scroll][-rows:]
+
+
+# --- the skills (FS-16) -----------------------------------------------------------
+
+
+def reflex_skill(action: str) -> str:
+    """The key of the skill of the reflex that runs `action`: `reflex:quiet`."""
+    return f"{SKILL_REFLEX}:{action}"
+
+
+@dataclass(frozen=True)
+class Skill:
+    """One entry of the face's skills panel: a reflex, or Cancel."""
+
+    # `cancel`, or `reflex:<action>` (`reflex_skill`).
+    key: str
+    # `reflex` or `cancel`.
+    kind: str
+    # The reflex's phrase, or the global action keywords joined by ` / `.
+    label: str
+    # The reflex's action; `cancel` for the Cancel skill.
+    action: str
+    # Whether the reflex asks its question before it acts (EC-9).
+    asks_first: bool = False
+    # Whether something running has switched the skill off.
+    disabled: bool = False
+    # Whether it is the reflex whose status the game screen shows (EC-19).
+    heard: bool = False
 
 
 # --- autobot's voice ------------------------------------------------------------
@@ -400,6 +436,9 @@ class Experience(Protocol):
     speech it still has to say, and goes on (EC-8). It may have
     `progress(face)`, which the `progress` reflex reads and which changes
     nothing (EC-12): the router's answers an `autobot.tui.router.Progress`.
+    It may have `disabled_skills`, the keys of the skills it switches off
+    while it runs (FS-16): `SKILL_CANCEL`, or `reflex_skill(action)`. The
+    skills panel shows them disabled until it is done.
     """
 
     @property
@@ -486,6 +525,9 @@ class FaceContext:
         # is shown, on the clock (EC-19).
         self._mark = ""
         self._mark_until = 0.0
+        # The keys of the skills switched off; the face empties it when a
+        # session ends or the face closes (FS-16).
+        self._disabled_skills: set[str] = set()
 
     def session_clock(self) -> float:
         """The clock less the time the session's windows leave out: what they run on.
@@ -512,6 +554,20 @@ class FaceContext:
     def shown_mark(self) -> str:
         """The mark over the protagonist now; empty when none is shown."""
         return self._mark if self.clock() < self._mark_until else ""
+
+    # --- the skills (FS-16) ------------------------------------------------------
+
+    def disable_skill(self, key: str) -> None:
+        """Switch the skill `key` off until it is enabled or the session ends."""
+        self._disabled_skills.add(key)
+
+    def enable_skill(self, key: str) -> None:
+        """Switch the skill `key` on again; nothing when it is not off."""
+        self._disabled_skills.discard(key)
+
+    def skill_disabled(self, key: str) -> bool:
+        """Whether the skill `key` has been switched off with `disable_skill`."""
+        return key in self._disabled_skills
 
     def say(self, text: str) -> None:
         """Show `text` in the summary and queue the same text to be spoken."""
@@ -852,6 +908,7 @@ class FaceModel:
         self.context.asides.clear()
         self.context.heard.clear()
         self.context._confirmation = None
+        self.context._disabled_skills.clear()
         self.reflexes.drop(self.context)
         self.ticker.muted = False
 
@@ -873,6 +930,7 @@ class FaceModel:
         face.reactions = None
         face.heard.clear()
         face._confirmation = None
+        face._disabled_skills.clear()
 
     # --- each frame ------------------------------------------------------------------
 
@@ -1042,13 +1100,48 @@ class FaceModel:
         """The mark over the protagonist now: a barge-in, a cancel or an aside."""
         return self.context.shown_mark
 
-    def reflex_entries(self) -> list[str]:
-        """Each configured reflex: its phrase, its action and whether it asks first."""
-        return [
-            REFLEX_ENTRY.format(phrase=reflex.phrase, action=reflex.action)
-            + (ASKS_FIRST if reflex.confirm else "")
-            for reflex in self.context.config.reflexes
+    def skills(self) -> list[Skill]:
+        """What the skills panel lists (FS-16): each reflex in order, then Cancel.
+
+        A skill is disabled while it is switched off on the context, or by
+        the running experience's `disabled_skills`. The reflex heard is
+        `heard` while `reflex_status` shows it. Cancel is the `[words]`
+        global action keywords, labelled `cancel` when there are none.
+        """
+        face = self.context
+        off = face._disabled_skills | self._experience_disabled_skills()
+        last = self.reflexes.last
+        heard = last.action if last is not None and self.reflex_status() else None
+        skills = [
+            Skill(
+                key=reflex_skill(reflex.action),
+                kind=SKILL_REFLEX,
+                label=reflex.phrase,
+                action=reflex.action,
+                asks_first=reflex.confirm,
+                disabled=reflex_skill(reflex.action) in off,
+                heard=reflex.action == heard,
+            )
+            for reflex in face.config.reflexes
         ]
+        keywords = face.config.words.actions
+        skills.append(
+            Skill(
+                key=SKILL_CANCEL,
+                kind=SKILL_CANCEL,
+                label=" / ".join(keywords) if keywords else CANCEL_LABEL,
+                action=SKILL_CANCEL,
+                disabled=SKILL_CANCEL in off,
+            )
+        )
+        return skills
+
+    def _experience_disabled_skills(self) -> set[str]:
+        """The keys the running experience's `disabled_skills` names; empty when idle."""
+        keys = getattr(self.experience, "disabled_skills", None)
+        if not isinstance(keys, set | frozenset | list | tuple):
+            return set()
+        return {key for key in keys if isinstance(key, str)}
 
     def reflex_status(self) -> list[SummaryLine]:
         """The reflex heard last, its open confirmation and its rows over budget.
@@ -1133,6 +1226,7 @@ class FaceModel:
         if self.experience is not None and self.experience.done:
             self.experience = None
             self.context.reactions = None
+            self.context._disabled_skills.clear()
 
 
 def _stretch_id(event: Event) -> int | None:

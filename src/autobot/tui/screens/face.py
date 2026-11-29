@@ -12,21 +12,23 @@ It draws `autobot.tui.face.FaceModel` (FS-2), from top to bottom:
   screen (AG-3): see below;
 - the ticker of what the listener hears, on the last row (FS-3).
 
-While no agent runs, the detail panel is titled **Map** and shows the agent
-tree (`autobot.agents.tree`) with the protagonist, a mini-autobot with the
-face's own eyes, at its centre: the map slides under him as the session
-moves (`autobot.tui.tree_game`), the box he is at or heading for is drawn in
-the theme's green, the global action keywords stand in the panel's edge, and
-a confirmation's question is written under the node it is asked at. While an
-agent runs the panel is that agent's running view, titled with its name:
-the detail it lays out. The view stays for a little while after the agent
-ends, or until the next wake, so that an answer can be read; then the
-protagonist walks back to the root.
+The detail panel's left is the **Skills** panel (FS-16), and its right is
+the playing field. While no agent runs, the playing field is titled **Map**
+and shows the agent tree (`autobot.agents.tree`) with the protagonist, a
+mini-autobot with the face's own eyes, at its centre: the map slides under
+him as the session moves (`autobot.tui.tree_game`), the box he is at or
+heading for is drawn in the theme's green, and a confirmation's question is
+written under the node it is asked at. While an agent runs the playing
+field is that agent's running view, titled with its name: the detail it
+lays out. The view stays for a little while after the agent ends, or until
+the next wake, so that an answer can be read; then the protagonist walks
+back to the root.
 
-The control plane is on the game screen too (edge control plane spec
-EC-19). The map's foot lists the configured reflexes, each with its action
-and whether it asks first. Under them, and at the foot of an agent's
-running view, is the reflex heard last: which one, its recognition time,
+The skills panel stays while an agent runs. It lists the configured
+reflexes, each marked ` ?` when it asks first, and under `Always` the
+Cancel skill, the global action keywords (AG-14); a skill something has
+switched off is drawn dim, with an `x` for its mark. Under them is the
+reflex heard last (edge control plane spec EC-19): its recognition time,
 its open confirmation with the seconds left of its window, and one line
 for each row over its EC-16 budget. A barge-in, a cancel and an aside each
 set a mark over the protagonist's head, beside their line in the summary.
@@ -62,7 +64,7 @@ from autobot.agents.tree import (
 )
 from autobot.tui.app import App, View
 from autobot.tui.echo import prepare
-from autobot.tui.face import MARK_CANCELLED, FaceModel
+from autobot.tui.face import MARK_CANCELLED, SKILL_CANCEL, FaceModel, Skill
 from autobot.tui.face_meters import Bar
 from autobot.tui.face_reactions import draw_eyes
 from autobot.tui.router import Router
@@ -90,13 +92,20 @@ MAP = "Map"
 # How long an agent's running view stays after the agent ends, in seconds,
 # unless a wake comes first: long enough to read an answer.
 LEVEL_LINGER_SECONDS = 20.0
-# How the map's foot lists the reflexes (EC-19).
-REFLEXES = "reflexes:"
-ENTRY_GAP = "   "
-PACK_INDENT = "    "
-# The rows of the map below its centre that the reflex lines leave free: the
-# rest of the protagonist's box and a confirmation's question under it.
-MAP_CENTRE_ROWS = 3
+# The skills panel (FS-16): its title, its headings, and its width, a quarter
+# of the detail panel's within these bounds.
+SKILLS = "Skills"
+SKILLS_REFLEXES = "Reflexes"
+SKILLS_ALWAYS = "Always"
+SKILLS_MIN_WIDTH = 20
+SKILLS_MAX_WIDTH = 28
+# A disabled skill's mark, and the word its row ends in where it fits.
+SKILL_OFF_MARK = "x"
+SKILL_OFF = "off"
+# What a reflex that asks first has after its phrase (EC-9).
+SKILL_ASKS = " ?"
+# The last row when even the skills do not all fit.
+SKILLS_MORE = "+{count} more"
 # The upper band is a third of the body, and never fewer rows than this.
 BAND_MIN_ROWS = 6
 # The summary panel's share of the upper band's width, in fifths.
@@ -123,22 +132,43 @@ def draw_bar(canvas: Canvas, y: int, x: int, meter: Bar) -> None:
         canvas.put(y, x + meter.hold - 1, glyphs.hold, theme.value)
 
 
-def pack(entries: Sequence[str], width: int) -> list[str]:
-    """The reflexes' entries after `reflexes:`, as many whole entries a row as fit.
+def skill_row(skill: Skill, bullet: str, width: int) -> str:
+    """A skill's row: its mark, its label, ` ?` when it asks first, `off` at the end.
 
-    A row that follows is indented; an entry wider than a row is cut.
+    `off` is there only where the row has room for it.
     """
-    rows: list[str] = []
-    line = REFLEXES
-    for entry in entries:
-        joined = f"{line}{ENTRY_GAP}{entry}"
-        if len(joined) <= width:
-            line = joined
-        else:
-            rows.append(line)
-            line = f"{PACK_INDENT}{entry}"
-    rows.append(line)
-    return [fit(row, width) for row in rows]
+    mark = SKILL_OFF_MARK if skill.disabled else bullet
+    text = f"{mark} {skill.label}{SKILL_ASKS if skill.asks_first else ''}"
+    if skill.disabled and len(text) + 1 + len(SKILL_OFF) <= width:
+        return text.ljust(width - len(SKILL_OFF)) + SKILL_OFF
+    return fit(text, width)
+
+
+def skills_rows(
+    skills: int, status: Sequence[int], height: int
+) -> tuple[bool, bool, int, int]:
+    """What of the skills panel fits in `height` rows.
+
+    `skills` is how many skills there are, and `status` how many rows each
+    status line takes, oldest first. Returns whether the `Reflexes` and the
+    `Always` headings are shown, how many skills, and how many of the newest
+    status lines, each shown whole. The skills always stay: the `Reflexes`
+    heading goes first, then `Always`, then the oldest status lines; when
+    even the skills do not all fit, the last row is left for `+N more`.
+    """
+    height = max(0, height)
+    if skills > height:
+        return False, False, max(0, height - 1), 0
+    spare = height - skills
+    shown = 0
+    for rows in reversed(status):
+        if rows > spare:
+            break
+        spare -= rows
+        shown += 1
+    always = spare >= 1
+    reflexes = spare >= 2
+    return reflexes, always, skills, shown
 
 
 class FaceScreen(View):
@@ -354,64 +384,68 @@ class FaceScreen(View):
         draw_bar(canvas, y, x, self.model.mouth.bar(cells))
 
     def draw_detail(self, canvas: Canvas, rect: Rect) -> None:
-        """The game screen: the map, or the running view of the agent that runs."""
+        """The skills panel, and beside it the map or the running agent's view (FS-16)."""
         now = self.app.services.clock()
         detail = self.model.detail
+        skills_width = min(SKILLS_MAX_WIDTH, max(SKILLS_MIN_WIDTH, rect.width // 4))
+        self.draw_skills(canvas, Rect(rect.y, rect.x, rect.height, skills_width))
+        field = Rect(
+            rect.y, rect.x + skills_width, rect.height, rect.width - skills_width
+        )
         if self.game.level_view(now):
-            self.draw_level(canvas, rect, self.game.position.node)
+            self.draw_level(canvas, field, self.game.position.node)
             return
-        inside = canvas.panel(rect, MAP, title_attr=canvas.theme.heading)
-        # The global action keywords work at every level of the map (AG-14):
-        # they stand in the panel's edge, where the sliding map never hides them.
-        keywords = " ".join(f"[{word}]" for word in self.picture.tree.keywords)
-        note = f" say {keywords} to go back "
-        at = rect.width - len(note) - 2
-        if keywords and at > len(MAP) + 4:
-            canvas.put_in(rect, 0, at, note, canvas.theme.accent)
+        inside = canvas.panel(field, MAP, title_attr=canvas.theme.heading)
         # An answer is laid out to the panel as it is shown now (AG-4).
         detail.page = max(1, inside.height)
         detail.cols = max(1, inside.width)
         if inside.height > 0 and inside.width > 0:
             self.draw_map(canvas, inside, now)
-            # The reflexes and the reflex heard stand at the panel's foot, under
-            # the box he stands on and the question written under it (EC-19).
-            self.draw_reflexes(
-                canvas,
-                inside,
-                inside.height - inside.height // 2 - MAP_CENTRE_ROWS,
-                entries=True,
-            )
 
-    def draw_reflexes(
-        self, canvas: Canvas, inside: Rect, most: int, *, entries: bool
-    ) -> int:
-        """The reflex lines on the last `most` rows of `inside`; how many it took (EC-19).
+    def draw_skills(self, canvas: Canvas, rect: Rect) -> None:
+        """The skills panel (FS-16): the reflexes, Cancel, and the reflex heard.
 
-        On the map they are the configured reflexes, then the reflex heard
-        last: which one, its recognition time, its open confirmation with
-        the seconds left of its window, and each row over its EC-16 budget.
-        An agent's running view has only the reflex heard. Where the rows
-        are too few, the reflex heard is kept and the list is cut. Each row
-        is cleared across the panel first, so the map does not show through.
+        Under `Reflexes` each configured reflex, and under `Always` the
+        Cancel skill: a disabled skill dim, with an `x` for its mark, the
+        skill of the reflex heard in the accent. Under them the reflex heard
+        last (EC-19): its recognition time, its open confirmation with the
+        seconds left of its window, and each row over its EC-16 budget, in
+        the warning colour.
         """
         theme = canvas.theme
-        most = max(0, most)
-        status: list[tuple[str, int]] = []
+        inside = canvas.panel(rect, SKILLS, title_attr=theme.heading)
+        if inside.height <= 0 or inside.width <= 0:
+            return
+        width = inside.width
+        skills = self.model.skills()
+        # Each status line of the reflex heard, wrapped to the panel.
+        status: list[list[tuple[str, int]]] = []
         for line in self.model.reflex_status():
             attr = theme.warning if line.trouble else theme.accent
-            status += [(text, attr) for text in wrap([line.text], inside.width)]
-        status = status[len(status) - min(len(status), most) :]
-        listed: list[tuple[str, int]] = []
-        if entries:
-            packed = pack(self.model.reflex_entries(), inside.width)
-            listed = [(text, theme.dim) for text in packed]
-        rows = listed[: most - len(status)] + status
-        top = inside.height - len(rows)
+            status.append([(text, attr) for text in wrap([line.text], width)])
+        reflexes, always, count, shown = skills_rows(
+            len(skills), [len(rows) for rows in status], inside.height
+        )
+        rows: list[tuple[str, int]] = []
+        if reflexes:
+            rows.append((fit(SKILLS_REFLEXES, width), theme.heading))
+        for skill in skills[:count]:
+            if always and skill.kind == SKILL_CANCEL:
+                rows.append((fit(SKILLS_ALWAYS, width), theme.heading))
+            if skill.disabled:
+                attr = theme.dim
+            elif skill.heard:
+                attr = theme.accent
+            else:
+                attr = theme.normal
+            rows.append((skill_row(skill, canvas.glyphs.bullet, width), attr))
+        if count < len(skills):
+            more = SKILLS_MORE.format(count=len(skills) - count)
+            rows.append((fit(more, width), theme.dim))
+        for line_rows in status[len(status) - shown :]:
+            rows += [(fit(text, width), attr) for text, attr in line_rows]
         for row, (text, attr) in enumerate(rows):
-            canvas.put_in(
-                inside, top + row, 0, fit(text, inside.width).ljust(inside.width), attr
-            )
-        return len(rows)
+            canvas.put_in(inside, row, 0, text, attr)
 
     def draw_level(self, canvas: Canvas, rect: Rect, agent: str) -> None:
         """An agent's running view: its lines; a view scrolled back says so in its edge."""
@@ -428,11 +462,6 @@ class FaceScreen(View):
             at = len(title) + 5
             if at + len(text) <= rect.width - 2:
                 canvas.put_in(rect, 0, at, text, theme.warning)
-        if inside.height > 0 and inside.width > 0:
-            below = self.draw_reflexes(
-                canvas, inside, inside.height // 2, entries=False
-            )
-            inside = Rect(inside.y, inside.x, inside.height - below, inside.width)
         lines = detail.shown(inside.height)
         if not lines:
             canvas.put_in(inside, 0, 0, fit(DETAIL_EMPTY, inside.width), theme.dim)

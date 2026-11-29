@@ -22,7 +22,7 @@ from autobot.agents.core import LISTENING, Core
 from autobot.agents.gemini import ChatAnswer
 from autobot.config import parse_config
 from autobot.server.contract import Message
-from autobot.tui.face import FaceModel, Seams
+from autobot.tui.face import FaceModel, Seams, reflex_skill
 from autobot.tui.reflex_actions import (
     CANCELLED,
     NO_ANSWER,
@@ -35,6 +35,7 @@ from autobot.tui.reflex_actions import (
     ROW_SILENT,
     ROW_SPOKEN,
     SERVER_UNWATCHED,
+    SKILL_OFF,
     heard_from,
     progress_line,
 )
@@ -445,6 +446,39 @@ def test_a_reflex_whose_action_the_face_lacks_is_one_detail_line(
     assert rig.model.detail.lines[-1] == NOT_BUILT.format(
         phrase="dance", action="dance"
     )
+    assert rig.model.reflexes.pending is None and rig.model.running
+
+
+# --- a disabled skill (FS-16) -----------------------------------------------------
+
+
+def test_a_reflex_whose_skill_is_disabled_does_not_act(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, NO_CONFIRM)
+    rig.wake()
+    rig.face.disable_skill(reflex_skill("cancel"))
+    stops = rig.audio.stops
+    stretch = rig.next_stretch()
+    rig.feed(turn("weather", stretch), reflex("cancel", "cancel", stretch))
+    assert rig.model.detail.lines[-1] == SKILL_OFF.format(phrase="cancel")
+    # The session runs on, and its stretch's turn was dropped.
+    assert rig.model.running and not rig.router.done
+    assert rig.router.agent is None and rig.router.decision is None
+    # Nothing else: no confirmation, no hush, no line in the summary.
+    assert CANCELLED not in rig.summary
+    assert rig.model.reflexes.pending is None
+    assert rig.audio.stops == stops and rig.rows() == []
+    # Enabled again, the same reflex acts.
+    rig.face.enable_skill(reflex_skill("cancel"))
+    rig.feed(reflex("cancel", "cancel", rig.next_stretch()))
+    assert rig.summary[-1] == CANCELLED and not rig.model.running
+
+
+def test_a_reflex_its_experience_disables_does_not_ask_either(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.wake()
+    rig.router.disabled_skills = {reflex_skill("quiet")}  # type: ignore[attr-defined]
+    rig.feed(reflex("stop talking", "quiet", rig.next_stretch()))
+    assert rig.model.detail.lines[-1] == SKILL_OFF.format(phrase="stop talking")
     assert rig.model.reflexes.pending is None and rig.model.running
 
 

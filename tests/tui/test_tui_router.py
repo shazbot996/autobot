@@ -15,7 +15,7 @@ from autobot.config import SessionConfig, parse_config
 from autobot.server.watch import DEGRADED as SERVER_DEGRADED
 from autobot.server.watch import DOWN as SERVER_DOWN
 from autobot.tui.echo import Echo
-from autobot.tui.face import Experience, FaceContext, FaceModel, Seams
+from autobot.tui.face import SKILL_CANCEL, Experience, FaceContext, FaceModel, Seams
 from autobot.tui.face_reactions import ReactionSet, reaction_set
 from autobot.tui.router import (
     CANCELLED,
@@ -590,6 +590,38 @@ def test_cancel_at_the_agents_level_ends_the_session(tmp_path: Path) -> None:
     assert rig.agents == []
     assert rig.place == ("root", "", "listening")
     assert rig.routers[0].position.phase == "done"
+
+
+def test_cancel_disabled_at_the_agents_level_does_not_end_the_session(
+    tmp_path: Path,
+) -> None:
+    rig = SessionRig(tmp_path)
+    rig.wake()
+    rig.model.context.disable_skill(SKILL_CANCEL)
+    rig.say("cancel")
+    # The keyword is not tried: the words go on to the rules, which match none.
+    assert rig.model.running
+    assert CANCELLED not in rig.summary
+    assert rig.detail[-1] == 'heard "cancel": no rule matched'
+    assert rig.place == ("agents", "", "wake")
+    # Enabled again, the keyword ends the session.
+    rig.model.context.enable_skill(SKILL_CANCEL)
+    rig.say("cancel")
+    assert rig.summary[-1] == CANCELLED and not rig.model.running
+
+
+def test_cancel_disabled_while_an_agent_listens_does_not_end_it(
+    tmp_path: Path,
+) -> None:
+    rig = SessionRig(tmp_path)
+    rig.wake()
+    rig.say("weather")
+    agent = rig.agents[0]
+    rig.model.context.disable_skill(SKILL_CANCEL)
+    rig.say("okay, cancel")
+    assert isinstance(agent, SlowAgent) and not agent.cancelled
+    assert rig.router.agent is agent
+    assert CANCELLED not in rig.summary
 
 
 def test_a_word_that_only_starts_like_cancel_is_not_the_keyword(tmp_path: Path) -> None:

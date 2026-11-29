@@ -4,6 +4,14 @@ type: plan
 title: The face's skills panel
 authority: prescriptive
 status: active
+steps:
+  total: 3
+  completed: [1, 2, 3]
+  current: 4
+  status:
+    1: { state: "completed", run: "schiele/0216", at: "2026-11-28T22:11:33.887Z" }
+    2: { state: "completed", run: "schiele/0218", at: "2026-11-28T22:16:21.239Z" }
+    3: { state: "completed", run: "schiele/0220", at: "2026-11-28T22:19:33.849Z" }
 describes:
   - src/autobot/tui/face.py
   - src/autobot/tui/reflex_actions.py

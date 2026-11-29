@@ -88,6 +88,9 @@ provenance:
   - run: schiele/0247
     at: 2026-11-29T15:53:43.013Z
     mode: revise
+  - run: schiele/0249
+    at: 2026-11-29T16:00:33.290Z
+    mode: revise
 ---
 
 # Mother's voice on the inference server — Implementation Plan
@@ -270,6 +273,7 @@ Nothing of it is built. The server answers `/v1/tts` with `501` (`app.TTS_RESERV
 12. **The listening check's state lives in the console's memory** for one run and only its result is written, into the report under `run/` (IC-19).
 13. **The watcher's `up` and `degraded` are computed over `stt`, `route` and `chat`.** A `tts` that is not ready is appended to the reason only, because the NUC never depends on the voice and a voice not yet chosen would otherwise show `DEGRADED` on every screen while everything the NUC needs works.
 14. **The voice is managed from the server's configuration console.** Choosing, previewing, checking and installing it are the Voices screen of step 9, on the same console that edits the other profile settings and installs a candidate; speech is generated on `GAMEON1`, so it is managed there.
+15. **Deploying the voice on `GAMEON1` stays in `make` targets.** Installing the `gpu` extra (torch, `kokoro`, `piper-tts`), fetching the Kokoro and Lessac files with `fetch_models.py`, and restarting the server are one-time foundational work, done with the `make` targets that exist on `GAMEON1`. The console has no setup screen for them; the Voices screen and Status only report what is missing, as the refusals of step 1 and step 9 already do.
 
 ## 12. Out of scope
 
@@ -279,6 +283,7 @@ Nothing of it is built. The server answers `/v1/tts` with `501` (`app.TTS_RESERV
 - Editing `[voices]` from either interface; editing the NUC's agents from the console.
 - Streaming speech-to-text, the format text's move to the NUC, and the earcon.
 - Measuring the real card: `make server-eval` and the listening check do that, not `make test`.
+- A setup or deployment screen in the server's console that installs dependencies, fetches models or restarts the server (Choice 15).
 - The documents listed below.
 
 ## Settled without asking
@@ -315,5 +320,3 @@ Nothing of it is built. The server answers `/v1/tts` with `501` (`app.TTS_RESERV
 - **CHANGELOG.md.** Record the server voice under Unreleased.
 
 ## Open Questions
-
-- **Deploying and configuring the voice on `GAMEON1` itself.** The owner wants the server host to deploy and configure itself through applications that run there, with the voice managed in the server's configuration console. The plan covers the management half (the Voices screen, the listening check and the install in step 9) and fetches the model files with `fetch_models.py` (step 2), but it does not say how the host gets the new `gpu` extra (torch, `kokoro`, `piper-tts`) installed, how the Kokoro and Lessac files are fetched, or how the server is restarted, other than by the targets that exist today. Should the console gain a setup screen that runs these steps (fetch the models, report which files are missing, restart the server), or should they stay `make` targets on `GAMEON1` that the Voices screen only reports on?

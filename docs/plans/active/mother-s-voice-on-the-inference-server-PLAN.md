@@ -85,6 +85,9 @@ provenance:
   - run: schiele/0246
     at: 2026-11-29T15:47:52.551Z
     mode: revise
+  - run: schiele/0247
+    at: 2026-11-29T15:53:43.013Z
+    mode: revise
 ---
 
 # Mother's voice on the inference server — Implementation Plan
@@ -181,7 +184,7 @@ Nothing of it is built. The server answers `/v1/tts` with `501` (`app.TTS_RESERV
 **Files:** modified `src/autobot/server/client.py`, `src/autobot/server/watch.py`, `src/autobot/tui/server_state.py`, `tests/server/server_fakes.py`, `tests/server/test_client.py`, `tests/server/test_watch.py`, `tests/tui/test_tui_server_state.py`.
 
 - `ServerClient.stream_tts(text, persona) -> Iterator[TtsEvent]`: `POST /v1/tts` registered in `InFlight`; the socket timeout is `tts_chunk_timeout`; on the clock, the first chunk must come within `tts_timeout_base` and the whole stream within `tts_timeout_base + tts_timeout_per_char × len(text)`; a timeout, a status other than `200`, an `error` event, a stream that ends without `done`, or `cancelled` each end in one `ServerUnavailable`. The client's docstring table gains the row.
-- `watch.JOBS` gains `tts`; `ready("tts")`, `model("tts")` and a new `voice("tts")` read the job. The `up`/`degraded` state is computed over `("stt", "route", "chat")` and `tts` not ready is appended to `reason` only (see Open Questions).
+- `watch.JOBS` gains `tts`; `ready("tts")`, `model("tts")` and a new `voice("tts")` read the job. The `up`/`degraded` state is computed over `("stt", "route", "chat")` and `tts` not ready is appended to `reason` only.
 - `server_state.describe` says the server voice's state in the `server status` line when `tts` is ready ("Mother's server voice is ready").
 
 **Done when:** `test_client.py`, with a fake transport, shows the three timeouts firing as MV-16 says (the first chunk late; a gap over `tts_chunk_timeout`; the whole over the per-character budget), each as one `ServerUnavailable` with the connection closed; `test_watch.py` shows `ready("tts")` false with "no voice chosen" and the state still `up`.
@@ -253,7 +256,7 @@ Nothing of it is built. The server answers `/v1/tts` with `501` (`app.TTS_RESERV
 
 ## 11. Choices the spec leaves open
 
-1. **The engine runtime is the `kokoro` PyTorch package, in float16.** It loads `KModel` from local files and voices from `.pt` files, so it runs behind `enforce_offline()`, and it leaves `onnxruntime` to `piper-tts`, which the listening check needs on the same host. The `onnx` port would put `onnxruntime-gpu` and piper's `onnxruntime` in one virtual environment.
+1. **The engine runtime is the `kokoro` PyTorch package, in float16.** It loads `KModel` from local files and voices from `.pt` files, so it runs behind `enforce_offline()`, and it leaves `onnxruntime` to `piper-tts`, which the listening check needs on the same host. The `onnx` port would put `onnxruntime-gpu` and piper's `onnxruntime` in one virtual environment. The measurement decides the engine, and a clean environment matters more than the disk torch takes.
 2. **Chunks are clauses.** Kokoro synthesises a segment whole, so the engine cuts a sentence at clause ends and yields each as it is made, which is how the first chunk leaves before the sentence is finished (MV-2).
 3. **`tts_model` is a `[server]` default and a profile override**, as `stt_model` is. MV-18 and MV-19 then both hold, and `Reloader` compares the profile's directory with the loaded one.
 4. **A `voice` field on `JobHealth`**, omitted when empty, rather than a fourth shape: the console's Status renders every job the same way (MV-5).
@@ -261,10 +264,12 @@ Nothing of it is built. The server answers `/v1/tts` with `501` (`app.TTS_RESERV
 6. **The hold's upper bound is a constant per character**, released by playback's end. The NUC has no evaluation report; the constant is set from the measured slowest rate when there is one.
 7. **After `stop talking`, her turn is the spoken sentences as a two-part answer** with an empty detail, so the conversation keeps one shape (AG-4).
 8. **The preview uses the engine the server has loaded.** A candidate naming another `tts_model` is listed from its directory, and the screen says that hearing it needs the install, which IC-6 holds the server for. A second engine in the console process would fight the card.
-9. **An install of a voice that has not passed MV-7 is refused**, not only marked, so that "until a candidate passes, `tts` is not ready" is a fact of the installed profile and the server needs no reading of reports. See Open Questions.
+9. **An install of a voice that has not passed MV-7 is refused**, not only marked, so that "until a candidate passes, `tts` is not ready" is a fact of the installed profile and the server needs no reading of reports. This is as IC-26 refuses a broken speech setup.
 10. **The server-voice fixture is made on `GAMEON1`** by a target of its own and committed from there, as the piper fixtures are made on the NUC and committed.
 11. **The page plays audio from a blob**, which needs `media-src blob:` in the CSP; it still loads nothing from outside.
 12. **The listening check's state lives in the console's memory** for one run and only its result is written, into the report under `run/` (IC-19).
+13. **The watcher's `up` and `degraded` are computed over `stt`, `route` and `chat`.** A `tts` that is not ready is appended to the reason only, because the NUC never depends on the voice and a voice not yet chosen would otherwise show `DEGRADED` on every screen while everything the NUC needs works.
+14. **The voice is managed from the server's configuration console.** Choosing, previewing, checking and installing it are the Voices screen of step 9, on the same console that edits the other profile settings and installs a candidate; speech is generated on `GAMEON1`, so it is managed there.
 
 ## 12. Out of scope
 
@@ -311,6 +316,4 @@ Nothing of it is built. The server answers `/v1/tts` with `501` (`app.TTS_RESERV
 
 ## Open Questions
 
-- **`tts` and the watcher's state.** MV-5 says the watcher needs no special case, but a `tts` that is not ready for weeks would show `DEGRADED` on every screen while everything the NUC depends on works. Recommended: `up` and `degraded` are computed over `stt`, `route` and `chat`, and `tts` not ready is appended to the reason only, because the NUC never depends on the voice (IS-4, `CN-2` item 1).
-- **Refusing an unpassed voice at install.** MV-7 says `tts` is not ready until a candidate passes, and IC-9 says the install is the owner's choice. Recommended: refuse the install of a `tts_voice` without a passing report, as IC-26 refuses a broken speech setup, because it is the one way the server can keep MV-7 without reading reports.
-- **The engine runtime.** The `kokoro` PyTorch package puts torch into `.venv-server`; the ONNX port is lighter but its GPU runtime collides with the `onnxruntime` that piper, needed for the listening check, installs. Recommended: the PyTorch package, because the measurement decides the engine and a clean environment matters more than disk.
+- **Deploying and configuring the voice on `GAMEON1` itself.** The owner wants the server host to deploy and configure itself through applications that run there, with the voice managed in the server's configuration console. The plan covers the management half (the Voices screen, the listening check and the install in step 9) and fetches the model files with `fetch_models.py` (step 2), but it does not say how the host gets the new `gpu` extra (torch, `kokoro`, `piper-tts`) installed, how the Kokoro and Lessac files are fetched, or how the server is restarted, other than by the targets that exist today. Should the console gain a setup screen that runs these steps (fetch the models, report which files are missing, restart the server), or should they stay `make` targets on `GAMEON1` that the Voices screen only reports on?

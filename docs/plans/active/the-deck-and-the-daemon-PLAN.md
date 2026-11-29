@@ -80,6 +80,9 @@ provenance:
   - run: schiele/0262
     at: 2026-11-29T18:28:57.206Z
     mode: revise
+  - run: schiele/0263
+    at: 2026-11-29T18:33:55.925Z
+    mode: revise
 ---
 
 # The Deck and the Daemon — Implementation Plan
@@ -284,6 +287,7 @@ This is an initial plan: nothing under `src/autobot/daemon/`, `src/autobot/deck/
 14. **The telemetry's `measure` events** carry the rows the face already measures (`reflex_status`, `FIRST_WORD`, `voice:`), so the deck invents no budget (DK-27).
 15. **The TUI keeps its own `/health` poll** for the header badge on every screen; the face's SERVER indicator reads the daemon's `server` events. One more poll every five seconds costs nothing and keeps the settings screens independent of the daemon.
 16. **The daemon's loop runs at 50 ms**, the WebSocket connections and the HTTP server on threads feeding queues; the `FaceModel`s are ticked on the loop only, as the TUI ticks one per frame, so no session logic runs on two threads.
+17. **Each session renews the listener's lease with its own `control session keep` subprocess.** The lease is 30 s and the router renews it every 10 s per session, so with several device sessions the daemon runs one subprocess per session every 10 s. The request directory already takes any number of files, and a batched request would be a new request shape in the listener for a saving of a few processes a minute.
 
 ## 13. Out of scope
 
@@ -318,4 +322,4 @@ This is an initial plan: nothing under `src/autobot/daemon/`, `src/autobot/deck/
 
 ## Open Questions
 
-- **Frame rate of the daemon's loop versus the listener's lease.** The listener's lease is 30 s and the router renews it every 10 s per session; with several device sessions the daemon runs several `control session keep` subprocesses every 10 s. Should the daemon batch the keeps into one request file, or is one subprocess per session fine for a handful of devices? Recommended: one per session, because the request directory already takes any number of files and a batch would be a new request shape in the listener for a cost that is a few processes a minute.
+None.

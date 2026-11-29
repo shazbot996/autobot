@@ -31,7 +31,7 @@ from typing import Literal
 
 from autobot.agents.base import Launch
 from autobot.agents.confirm import Confirmation
-from autobot.agents.response import Response
+from autobot.agents.response import KIND_TABLE, Content, Response
 from autobot.agents.speech import Reply
 from autobot.agents.weather_api import Forecast, RateControl
 from autobot.config import MODE_FORECAST
@@ -103,7 +103,16 @@ def days_response(forecast: Forecast) -> Response:
             for day in days
         ),
     )
-    return Response(summary, detail)
+    # The same days as a table, for a screen that draws one (DK-30).
+    table = Content(
+        KIND_TABLE,
+        columns=("Day", "High", "Low", "Condition"),
+        rows=tuple(
+            (day.name, f"{day.high}°F", f"{day.low}°F", day.condition) for day in days
+        ),
+        caption=f"Forecast for {forecast.place}",
+    )
+    return Response(summary, detail, (table,))
 
 
 class Weather:

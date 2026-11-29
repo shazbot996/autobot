@@ -67,6 +67,7 @@ from autobot.tui.monitor import SOCKET_PATH, EventSource, EventStream
 from autobot.tui.pipewire import PipeWire
 from autobot.tui.runner import (
     AGENTS_LOG,
+    DAEMON_CONTROL_MODULE,
     LISTENER_CONTROL_MODULE,
     LISTENER_STATUS_TIMEOUT,
     TRAIN_TARGET,
@@ -76,6 +77,7 @@ from autobot.tui.runner import (
     Runner,
     SubprocessRunner,
     Task,
+    daemon_status_argv,
     launch_detached,
     listener_status_argv,
     module_available,
@@ -89,6 +91,7 @@ from autobot.tui.state import (
     State,
     candidate_exists,
     listener_state,
+    parse_daemon_status,
     parse_listener_status,
 )
 from autobot.tui.themes import PAIRS_NEEDED, PALETTES, next_theme
@@ -127,6 +130,8 @@ KEYS_THEME = (ord("t"), ord("T"))
 
 # How often the main menu asks whether the listener runs, in seconds.
 LISTENER_POLL_SECONDS = 10.0
+# The daemon's socket, which the face reads (DK-6).
+DAEMON_SOCKET_PATH = Path("run/daemon.sock")
 
 SPINNER = "|/-\\"
 # What a masked field draws for each character of a secret.
@@ -196,6 +201,9 @@ class Services:
     # The listener's event stream, read by the live monitor:
     # `repo / run/listener.sock` unless given. Tests give a fake fed from a list.
     events: EventSource = field(default=None)  # type: ignore[assignment]
+    # The daemon's event stream, read by the face (DK-34):
+    # `repo / run/daemon.sock` unless given. Tests give a fake.
+    daemon: EventSource = field(default=None)  # type: ignore[assignment]
     # Scores a model file on the dataset's held-out recordings for a phrase
     # (the Candidate screen); tests give one that needs no model.
     score_real: Callable[[Path, VoiceDataset, str], RealScores] = score_real
@@ -320,6 +328,8 @@ class Services:
             self.dataset = VoiceDataset(self.repo / VOICE_DIR)
         if self.events is None:
             self.events = EventStream(self.repo / SOCKET_PATH)
+        if self.daemon is None:
+            self.daemon = EventStream(self.repo / DAEMON_SOCKET_PATH)
         if self.models_root is None:
             self.models_root = self.repo
         if self.hearing is None:
@@ -579,6 +589,9 @@ class App:
         self.session_open = False
         # What `control status` last said; None before the first answer.
         self.listener_running: bool | None = None
+        # What the daemon's `control status` last said; None when not known.
+        self.daemon_running: bool | None = None
+        self._daemon_task: Task | None = None
         # Counts every view opened or closed, so a view can tell it was covered.
         self.changes = 0
         self._status_task: Task | None = None
@@ -654,6 +667,7 @@ class App:
             self.session_open,
             # Not known yet is not "down".
             self.listener_running is not False,
+            self.daemon_running is not False,
         )
 
     def poll_listener(self, *, now: bool = False) -> None:
@@ -663,6 +677,13 @@ class App:
         asks again when `now` is set or `LISTENER_POLL_SECONDS` have passed.
         """
         services = self.services
+        if self._daemon_task is not None:
+            answer = self._daemon_task.poll()
+            if answer is not None:
+                self._daemon_task = None
+                self.daemon_running = (
+                    parse_daemon_status(answer.output) if answer.ok else None
+                )
         if self._status_task is not None:
             result = self._status_task.poll()
             if result is None:
@@ -684,6 +705,14 @@ class App:
         self._status_task = services.runner.start(
             listener_status_argv(), cwd=services.repo, timeout=LISTENER_STATUS_TIMEOUT
         )
+        # The daemon is asked the same way, at the same pace (DK-34).
+        if (
+            services.module_available(DAEMON_CONTROL_MODULE)
+            and self._daemon_task is None
+        ):
+            self._daemon_task = services.runner.start(
+                daemon_status_argv(), cwd=services.repo, timeout=LISTENER_STATUS_TIMEOUT
+            )
 
     def poll_server(self) -> None:
         """One tick of the inference server's watcher; never blocks (IS-23).

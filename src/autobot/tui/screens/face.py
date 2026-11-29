@@ -20,9 +20,10 @@ him as the session moves (`autobot.tui.tree_game`), the box he is at or
 heading for is drawn in the theme's green, and a confirmation's question is
 written under the node it is asked at. While an agent runs the playing
 field is that agent's running view, titled with its name: the detail it
-lays out. The view stays for a little while after the agent ends, or until
-the next wake, so that an answer can be read; then the protagonist walks
-back to the root.
+lays out. The view stays after the agent ends for the agent's own
+`linger_seconds`, until the session's screen goes home, or until the next
+wake, so that an answer can be read; then the protagonist walks back to the
+root.
 
 Mother has a level of her own at the end of the map, where she is the
 boss (MO-23): her node and her two edges are drawn in Tier 2's colour.
@@ -49,14 +50,15 @@ The app's message line and key bar stay below the frame. Up, Down, PgUp,
 PgDn and End scroll an agent's running view, as on the Live monitor; on the
 map they do nothing. Tab or Esc returns to the main menu (AG-8).
 
-The screen does no logic of its own: every frame it polls the event stream
-on `run/listener.sock` and feeds the model, which moves the ticker and the
-eyes and runs the router (`autobot.tui.router`): a wake starts it, it
-listens for a command, and the agent the command routes to runs on the
-face. Off the NUC the screen still
-opens, with the meter and the mouth idle and the ticker reading the socket,
-and the microphone and autobot's voice refuse with the usual line (FS-14,
-TS-11). All audio stays on this machine (`CN-1`, `CN-2`).
+The screen is a view, and nothing else (DK-34). The daemon runs the room's
+session: the router, the agents, the speakers and the listener's hold are
+its (`autobot.daemon`). Every frame the screen takes what the daemon has
+published of the session `room` on `run/daemon.sock`, through
+`autobot.tui.face_mirror.FaceMirror`, and draws it; the microphone's meter
+reads the listener's own `level` lines. It runs no router, no agent and no
+speaker, and opens no audio device, so it opens the same on any machine.
+While the daemon's socket is not connected the header says `daemon down`
+and the idle face is drawn. All audio stays on this machine (`CN-1`, `CN-2`).
 """
 
 from __future__ import annotations
@@ -66,7 +68,6 @@ import itertools
 import math
 from collections.abc import Sequence
 
-from autobot.agents import question
 from autobot.agents.tree import (
     LEVEL_ROOT,
     Node,
@@ -75,12 +76,11 @@ from autobot.agents.tree import (
     layout,
 )
 from autobot.tui.app import App, View
-from autobot.tui.echo import prepare
-from autobot.tui.face import MARK_CANCELLED, SKILL_CANCEL, FaceModel, Skill
+from autobot.tui.face import MARK_CANCELLED, SKILL_CANCEL, Skill
 from autobot.tui.face_meters import Bar
+from autobot.tui.face_mirror import FaceMirror
 from autobot.tui.face_mother import HEADER, NUMBER_WIDTH, circle, printout
 from autobot.tui.face_reactions import draw_eyes
-from autobot.tui.router import Router
 from autobot.tui.tree_game import (
     PHASE_CONFIRMING,
     PHASE_LISTENING,
@@ -99,12 +99,11 @@ HINT = 'Say the wake phrase, then a command such as "time"'
 NAME = "FACE"
 CONNECTED = "connected"
 DOWN = "down"
+# The header's right while the daemon's socket is not connected (DK-34).
+DAEMON_DOWN = "daemon down"
 DETAIL_EMPTY = "(nothing yet: what the agent is doing appears here)"
 # The detail panel's title while it shows the map.
 MAP = "Map"
-# How long an agent's running view stays after the agent ends, in seconds,
-# unless a wake comes first: long enough to read an answer.
-LEVEL_LINGER_SECONDS = 20.0
 # The skills panel (FS-16): its title, its headings, and its width, a quarter
 # of the detail panel's within these bounds.
 SKILLS = "Skills"
@@ -198,61 +197,46 @@ class FaceScreen(View):
     def __init__(self, app: App) -> None:
         super().__init__(app)
         # Built in `enter`, on the config file as it is when the screen opens.
-        self.model: FaceModel
+        self.model: FaceMirror
         self.picture: Picture
         self.game: Game
-        # The running position of the agent whose view is shown, and when
-        # the view goes once the agent has ended; None on the map.
+        # The running position of the agent whose view is shown; None on the
+        # map. It goes once the session's screen has gone home.
         self._level: Position | None = None
-        self._level_until: float | None = None
 
     # --- opening and closing --------------------------------------------------
 
     def enter(self) -> None:
         app = self.app
-        self.model = FaceModel.from_services(
-            app.config, app.services, Router, marker=app.canvas.glyphs.bullet
+        services = app.services
+        # A view of the room's session, as the daemon publishes it (DK-34).
+        self.model = FaceMirror(
+            app.config,
+            services.daemon,
+            services.events,
+            clock=services.clock,
+            wall_clock=services.wall_clock,
+            marker=app.canvas.glyphs.bullet,
         )
         # The map: the agent tree as it is configured now, in this terminal's
         # line-drawing characters.
         self.picture = layout(build_tree(app.config), app.canvas.glyphs)
         self.game = Game(self.picture)
         self._level = None
-        self._level_until = None
-        if not app.require_nuc(WHAT):
-            return
-        if not self.model.open():
-            app.error(f"The microphone did not open: {self.model.mic.error}")
-        # Rendered once per visit, so the first wake's reply is quick.
-        # Both personas' voices are loaded now, in the background, so that
-        # Mother's first sentence never waits for hers (MO-12).
-        self.model.voice.preload()
-        prepare(self.model.voice)
-        question.prepare(self.model.voice)
-        # Loaded once per visit, off the frame, so the first sentence that
-        # no keyword matches does not wait for the model (IS-17). A model
-        # that is missing says so when it is first needed.
-        embedder = app.services.embedder
-        if embedder is not None:
-            app.services.spawn(embedder.load)
 
     def leave(self) -> None:
         self.model.close()
-        self.app.services.events.close()
 
     def tick(self) -> None:
-        events = self.app.services.events
-        self.model.feed(events.poll(), connected=events.connected)
         self.model.tick()
         self.follow(self.app.services.clock())
 
     def follow(self, now: float) -> None:
-        """Give the game the session's position, holding an agent's view a while."""
+        """Give the game the session's position, holding an agent's view for its linger."""
         position = self.model.position
         boss = self.picture.tree.boss
         if position.phase == PHASE_RUNNING:
             self._level = position
-            self._level_until = None
         elif self._level is not None:
             if boss is not None and self._level.node == boss.name:
                 # Mother has ended: the screen is the map again, at once (MO-24).
@@ -261,9 +245,8 @@ class FaceScreen(View):
                 # A wake, or `cancel`, the keyword or the reflex (EC-10): back
                 # on the map at once.
                 self._level = None
-            elif self._level_until is None:
-                self._level_until = now + LEVEL_LINGER_SECONDS
-            elif now >= self._level_until:
+            elif self.model.at_home:
+                # The agent's linger is over: the session's screen is home.
                 self._level = None
         self.game.follow(self._level or position, now)
 
@@ -363,7 +346,13 @@ class FaceScreen(View):
             rect, 0, reading_at, fit(mic.text, name_at - reading_at - 1), role
         )
         canvas.put_in(rect, 0, name_at, NAME, theme.heading)
-        connected = self.app.services.events.connected
+        if self.model.daemon_down:
+            # Nothing runs the session: the header says so (DK-34).
+            at = rect.width - len(DAEMON_DOWN) - 1
+            if at > name_at + len(NAME):
+                canvas.put_in(rect, 0, at, DAEMON_DOWN, theme.warning)
+            return
+        connected = self.model.listener_up
         state = CONNECTED if connected else DOWN
         label = "listener: "
         at = rect.width - len(label) - len(state) - 1
@@ -438,8 +427,10 @@ class FaceScreen(View):
         """The skills panel (FS-16): the reflexes, Cancel, and the reflex heard.
 
         Under `Reflexes` each configured reflex, and under `Always` the
-        Cancel skill: a disabled skill dim, with an `x` for its mark, the
-        skill of the reflex heard in the accent. Under them the reflex heard
+        Cancel skill: a disabled skill dim, with an `x` for its mark, a
+        skill whose words said alone are not heard now dim too, the skill of
+        the reflex heard in the accent. Under them, in the warning colour,
+        why autobot does not hear a word said alone now, then the reflex heard
         last (EC-19): its recognition time, its open confirmation with the
         seconds left of its window, and each row over its EC-16 budget, in
         the warning colour.
@@ -450,8 +441,12 @@ class FaceScreen(View):
             return
         width = inside.width
         skills = self.model.skills()
-        # Each status line of the reflex heard, wrapped to the panel.
+        # Each status line of the reflex heard, wrapped to the panel; first,
+        # why autobot does not hear a word said alone now, in a session.
         status: list[list[tuple[str, int]]] = []
+        ears = self.model.ears()
+        if ears.session and not ears.on and ears.why:
+            status.append([(text, theme.warning) for text in wrap([ears.why], width)])
         for line in self.model.reflex_status():
             attr = theme.warning if line.trouble else theme.accent
             status.append([(text, attr) for text in wrap([line.text], width)])
@@ -464,7 +459,7 @@ class FaceScreen(View):
         for skill in skills[:count]:
             if always and skill.kind == SKILL_CANCEL:
                 rows.append((fit(SKILLS_ALWAYS, width), theme.heading))
-            if skill.disabled:
+            if skill.disabled or not skill.spoken:
                 attr = theme.dim
             elif skill.heard:
                 attr = theme.accent

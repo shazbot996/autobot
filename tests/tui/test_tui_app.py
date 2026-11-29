@@ -80,8 +80,9 @@ from autobot.wakeword.script import Prompt
 
 # The main menu's entries, by the digit that chooses them.
 SESSION, TRAIN, CANDIDATE, MONITOR, DATASET = "1", "2", "3", "4", "5"
-AUDIO, WAKE, SERVICE, HOST = "6", "7", "8", "9"
-# Tab opens the face from the main menu (AG-8); the tenth entry is the Agent editor.
+AUDIO, WAKE, SERVICE, DECK, HOST = "6", "7", "8", "9", "0"
+# Tab opens the face from the main menu (AG-8); the tenth entry is Host, and
+# the Agent editor after it has no number.
 FACE: Key = 9
 
 
@@ -119,6 +120,8 @@ def test_every_screen_opens_and_the_interface_quits(tmp_path: Path) -> None:
         ESC,
         SERVICE,
         ESC,
+        DECK,
+        ESC,
         HOST,
         ESC,
         "q",
@@ -137,6 +140,7 @@ def test_every_screen_opens_and_the_interface_quits(tmp_path: Path) -> None:
         "═ Audio ",
         "═ Wake phrase ",
         "═ Service ",
+        "═ Deck ",
         "═ Host ",
     ):
         assert screen.saw(title), title
@@ -152,14 +156,14 @@ def test_every_screen_opens_and_the_interface_quits(tmp_path: Path) -> None:
 def test_the_menu_moves_with_the_arrows_and_quit_is_an_entry(tmp_path: Path) -> None:
     harness = make_harness(tmp_path, [UP, ENTER])
     assert harness.run() == 0
-    # Quit is the fourteenth entry, after Google Cloud: it has no number.
+    # Quit is the fifteenth entry, after Google Cloud: it has no number.
     assert harness.screen.saw("►    Quit")
 
 
 def test_zero_chooses_the_tenth_entry(tmp_path: Path) -> None:
     harness = make_harness(tmp_path, ["0", -1, F10])
     assert harness.run() == 0
-    assert harness.screen.saw("═ Agent editor ")
+    assert harness.screen.saw("═ Host ")
 
 
 def test_tab_opens_the_face_and_tab_returns_to_the_menu(tmp_path: Path) -> None:
@@ -185,7 +189,7 @@ def test_the_menu_has_an_agent_editor_and_no_face_entry(tmp_path: Path) -> None:
     harness = make_harness(tmp_path, [-1, "q"])
     harness.run()
     frame = harness.screen.frames[0]
-    assert "0  Agent editor" in frame
+    assert "   Agent editor" in frame
     assert not any(
         row.split()[-1:] == ["Face"] and "Tab" not in row for row in frame.splitlines()
     )
@@ -994,8 +998,9 @@ def test_the_main_menu_lists_the_studio_first(tmp_path: Path) -> None:
         "6  Audio",
         "7  Wake phrase",
         "8  Service",
-        "9  Host",
-        "0  Agent editor",
+        "9  Deck",
+        "0  Host",
+        "   Agent editor",
         "   Agent routing",
         "   Word lists",
         "   Google Cloud",
@@ -1024,7 +1029,9 @@ def test_a_leftover_model_is_named_as_kept_and_the_state_stays_untrained(
     tmp_path: Path,
 ) -> None:
     place(tmp_path, DEFAULT_MODEL)
-    harness = make_harness(tmp_path, [-1, "q"], rows=MIN_HEIGHT, cols=MIN_WIDTH)
+    # One row above the minimum height: under the menu's fifteen entries the
+    # panel then has the two rows the sentence takes.
+    harness = make_harness(tmp_path, [-1, "q"], rows=MIN_HEIGHT + 1, cols=MIN_WIDTH)
     harness.run()
     screen = harness.screen
     assert screen.saw("State   UNTRAINED  no trained model is installed.")

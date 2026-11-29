@@ -233,7 +233,7 @@ class Rig:
                     "event": "turn",
                     "stretch": self.stretch,
                     "text": text,
-                    "source": "local:tiny.en",
+                    "transcriber": "local:tiny.en",
                     "at": AT,
                 }
             ]

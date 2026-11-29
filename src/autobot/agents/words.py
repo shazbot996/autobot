@@ -1,9 +1,14 @@
 """The shared words: global action keywords and the words that answer. No drawing.
 
 The `[words]` table of `config/autobot.toml` (`autobot.config.WordsConfig`)
-holds three lists every agent shares: the words that answer a confirmation
-yes, the words that answer it no (AG-13), and the global action keywords,
-which act at any level of the tree and are tried before the rules (AG-14).
+holds four lists every agent shares: the words that answer a confirmation
+yes, the words that answer it no (AG-13), the global action keywords,
+which act at any level of the tree and are tried before the rules (AG-14),
+and the home words, which end the session and take the screen home.
+
+A home word counts only when it is all that was said ("go back", "Go
+back."), so that a sentence to Mother that holds the words ("go back to
+what you said") is still hers.
 
 A word stands in a transcript by the rules' containment rule
 (`autobot.routing.contains_command`): lower-cased, apostrophes dropped,
@@ -54,3 +59,19 @@ def match_word(transcript: str, words: Iterable[str]) -> str | None:
 def action_keyword(transcript: str, config: Config) -> str | None:
     """The global action keyword said in `transcript`, from `[words] actions` (AG-14)."""
     return match_word(transcript, config.words.actions)
+
+
+def said_alone(transcript: str, words: Iterable[str]) -> str | None:
+    """The first word of `words` that is all `transcript` says; None when none is."""
+    said = normalise(transcript).replace(" ", "")
+    if not said:
+        return None
+    for word in words:
+        if normalise(word).replace(" ", "") == said:
+            return word
+    return None
+
+
+def home_word(transcript: str, config: Config) -> str | None:
+    """The home word `transcript` is, said alone, from `[words] home`; None otherwise."""
+    return said_alone(transcript, config.words.home)

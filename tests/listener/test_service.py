@@ -533,6 +533,7 @@ def test_a_transcript_is_published_before_its_stretchs_score_and_wake(
             "kind": "text_match",
             "text": "hey autobot",
             "stretch": stretch,
+            "source": "room",
             "at": "2026-11-25T21:30:00.500+00:00",
         }
         assert (score["event"], score["stretch"], score["score"]) == (

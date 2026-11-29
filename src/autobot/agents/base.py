@@ -41,6 +41,11 @@ class Launch:
     # The command of the rule that matched, when a keyword rule routed it;
     # empty for a fall-through and for the other cascade tiers (MO-14).
     command: str = ""
+    # The session it was said in: `room`, or a device's MAC (DK-9).
+    device: str = "room"
+    # Who is speaking, from the device's `[[devices]]` entry; empty for the
+    # room and read as the owner (DK-10).
+    person: str = ""
 
 
 class Agent(Protocol):

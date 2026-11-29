@@ -26,10 +26,10 @@ def test_the_hints_are_the_wake_phrase_the_routes_and_the_word_lists(
         "introduce",
         "echo",
     )
-    # The yes and no words, and the action keywords.
+    # The yes and no words, the action keywords, and the home words.
     assert hints[10:13] == ("yes", "yeah", "yep")
     assert list(hints).count("mother") == 1
-    assert "never mind" in hints and hints[-1] == "cancel"
+    assert "never mind" in hints and hints[-3:] == ("cancel", "go back", "go home")
     assert len(set(hints)) == len(hints)
 
 
@@ -64,4 +64,4 @@ def test_the_shipped_configuration_fits_its_cap() -> None:
     assert len(SEPARATOR.join(hints)) <= config.server.hint_chars
     # With room to spare the cap cuts nothing.
     roomy = replace(config, server=replace(config.server, hint_chars=100_000))
-    assert build_hints(roomy)[-1] == config.words.actions[-1]
+    assert build_hints(roomy)[-1] == config.words.home[-1]

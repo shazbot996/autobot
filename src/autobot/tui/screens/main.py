@@ -16,6 +16,7 @@ from autobot.tui.menu import MenuItem
 from autobot.tui.screens.audio import AudioScreen
 from autobot.tui.screens.candidate import CandidateScreen
 from autobot.tui.screens.dataset import DatasetScreen, minutes_text
+from autobot.tui.screens.deck import DeckScreen
 from autobot.tui.screens.gcp import GcpScreen
 from autobot.tui.screens.host import HostScreen
 from autobot.tui.screens.monitor import open_monitor
@@ -170,6 +171,11 @@ class MainMenu(MenuView):
                 "Service",
                 lambda: app.push(ServiceScreen(app)),
                 "Install, enable, start and stop the listener's systemd unit",
+            ),
+            MenuItem(
+                "Deck",
+                lambda: app.push(DeckScreen(app)),
+                "Run the daemon; approve and label the household's devices",
             ),
             MenuItem(
                 "Host",

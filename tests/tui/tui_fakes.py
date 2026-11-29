@@ -16,7 +16,11 @@ import numpy as np
 from agents.agent_fakes import FakeLaunch, FakeLookup, FakeModel
 from autobot.agents.weather_api import Forecast
 from autobot.audio_check import DeviceKind
-from autobot.config import Config
+from autobot.config import ROOM, Config
+from autobot.daemon.events import DaemonPublisher
+from autobot.daemon.scratch import Scratch
+from autobot.daemon.service import ready
+from autobot.daemon.sessions import Session
 from autobot.gcp.client import GcpError, GoogleCloud
 from autobot.gcp.keyfile import IGNORED, NOT_IGNORED
 from autobot.server.watch import DOWN as SERVER_DOWN
@@ -30,8 +34,10 @@ from autobot.tui.audio import (
     StreamBuffer,
 )
 from autobot.tui.config_edit import ConfigStore
+from autobot.tui.face import FaceModel
 from autobot.tui.pipewire import PipeWire
 from autobot.tui.runner import (
+    DAEMON_CONTROL_MODULE,
     LISTENER_SESSION_TIMEOUT,
     LISTENER_STATUS_TIMEOUT,
     BackgroundJob,
@@ -364,6 +370,11 @@ class FakeRunner:
         )
     )
     polls: list[list[str]] = field(default_factory=list)
+    # The daemon's `status --json`, asked the same way: it runs, unless a test says not.
+    daemon_status: CommandResult = field(
+        default_factory=lambda: CommandResult(0, '{"running": true}\n')
+    )
+    daemon_polls: list[list[str]] = field(default_factory=list)
     answer: Callable[[list[str]], CommandResult | None] | None = None
     session: CommandResult = field(default_factory=lambda: CommandResult(0, "ok\n"))
     sessions: list[list[str]] = field(default_factory=list)
@@ -371,6 +382,10 @@ class FakeRunner:
     def start(
         self, argv: Sequence[str], *, cwd: Path | None = None, timeout: float = 60.0
     ) -> Task:
+        if timeout == LISTENER_STATUS_TIMEOUT and DAEMON_CONTROL_MODULE in argv:
+            # The same question, asked of the daemon (DK-34).
+            self.daemon_polls.append(list(argv))
+            return DoneTask(self.daemon_status)
         if timeout == LISTENER_STATUS_TIMEOUT and "status" in argv:
             self.polls.append(list(argv))
             return DoneTask(self.status)
@@ -389,11 +404,15 @@ class FakeEvents:
         self.connected = False
         self.pending: list[dict[str, Any]] = []
         self.closes = 0
+        # Every other reader of the listener's socket: each gets every event too.
+        self.taps: list[list[dict[str, Any]]] = []
 
     def feed(self, *events: dict[str, Any]) -> None:
         """Deliver events, as a connected listener would."""
         self.connected = True
         self.pending.extend(events)
+        for tap in self.taps:
+            tap.extend(events)
 
     def drop(self) -> None:
         """The listener stopped."""
@@ -405,6 +424,119 @@ class FakeEvents:
 
     def close(self) -> None:
         self.closes += 1
+
+
+class _RoomServices:
+    """The interface's services, as the daemon gives them to the room's session."""
+
+    def __init__(self, services: Services) -> None:
+        self._services = services
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._services, name)
+
+    def room_audio(self) -> Any:
+        return self._services.audio
+
+
+class _Kept(DaemonPublisher):
+    """A publisher that opens no socket and hands every line on as its dict."""
+
+    def __init__(self, path: Path, out: list[dict[str, Any]]) -> None:
+        super().__init__(path)
+        self._out = out
+
+    def publish(self, event: Mapping[str, Any], session: str) -> str:
+        line = self.line(event, session)
+        self._out.append(json.loads(line))
+        return line
+
+
+class FakeDaemon:
+    """The daemon, for the face's tests: an `EventSource` that is the room's session.
+
+    The face is a view of what the daemon publishes (DK-34). Here the daemon
+    is the real room session (`autobot.daemon.sessions.Session`) on the
+    harness's own fakes: each `poll` gives it what the fake listener
+    published, ticks it once, and returns what it published, as the lines of
+    `run/daemon.sock` would carry it. So a test feeds the listener as before
+    and sees on the screen what the daemon makes of it.
+
+    `down` makes it a daemon that is not running. `session` is the room's
+    session, for a test that reaches into the brain; it is made at the first
+    poll, on the configuration file as it is then, and made anew after
+    `close`, as each visit of the face had a model of its own.
+    """
+
+    def __init__(self, services: Services, events: FakeEvents, root: Path) -> None:
+        self._services = services
+        self._events = events
+        self._root = root
+        self._heard: list[dict[str, Any]] = []
+        events.taps.append(self._heard)
+        self._out: list[dict[str, Any]] = []
+        self.session: Session | None = None
+        self.down = False
+        self.closes = 0
+        # Whether the listener's stream was up when last told to the readers.
+        self._listener_up: bool | None = None
+
+    @property
+    def connected(self) -> bool:
+        return not self.down
+
+    @property
+    def model(self) -> FaceModel:
+        """The room's own model: the brain the face mirrors."""
+        return self.open().model
+
+    def open(self) -> Session:
+        if self.session is None:
+            services = self._services
+            config = services.store.load()
+            self._out.clear()
+            self.session = Session(
+                ROOM,
+                config,
+                _RoomServices(services),
+                _Kept(self._root / "daemon.sock", self._out),
+                Scratch(self._root / "run" / "deck"),
+                label="the room",
+                audio=services.audio,
+            )
+            nuc = config.host.nuc_hostname
+            if nuc and nuc.lower() == services.hostname.lower():
+                # On the NUC the room's recording agents hear its microphone,
+                # and the daemon readies the voices, as it does when it starts.
+                self.session.model.open()
+                ready(self.session.model, services)  # type: ignore[arg-type]
+            for event in self.session.greeting():
+                self._out.append({**event, "session": ROOM})
+        return self.session
+
+    def poll(self) -> list[dict[str, Any]]:
+        if self.down:
+            self._heard.clear()
+            return []
+        session = self.open()
+        up = self._events.connected
+        if up != self._listener_up:
+            # As the daemon's sessions tell every reader (`Sessions.feed`).
+            self._listener_up = up
+            session.publish({"event": "listener", "state": "up" if up else "down"})
+        heard, self._heard[:] = list(self._heard), []
+        session.feed(heard, self._events.connected)
+        session.tick()
+        out, self._out[:] = list(self._out), []
+        return out
+
+    def close(self) -> None:
+        self.closes += 1
+        if self.session is not None:
+            self.session.model.close()
+            self.session = None
+            self._listener_up = None
+        self._heard.clear()
 
 
 def nothing_held_out(model: Path, dataset: VoiceDataset, phrase: str) -> RealScores:
@@ -450,6 +582,8 @@ class Harness:
     events: FakeEvents
     # autobot's voice: a fixture clip for every line, no model.
     voice: FakeVoice
+    # The daemon the face mirrors: the room's session, on the same fakes.
+    daemon: FakeDaemon = field(default=None)  # type: ignore[assignment]
     # The fake Google Cloud the Google Cloud screen connects to; None when the
     # harness was made without one, as a checkout with no key.
     cloud: FakeGoogleCloud | None = None
@@ -580,6 +714,8 @@ def make_harness(
         server_client=client_on(tmp_path, server_transport or FakeTransport()),
         server_watch=server_watch or FakeWatch(SERVER_DOWN),
     )
+    daemon = FakeDaemon(services, events, tmp_path)
+    services.daemon = daemon
     if cloud is not None or connect_error:
         write_key(services.store.load().gcp, tmp_path)
     if script is not None:
@@ -602,6 +738,7 @@ def make_harness(
         dataset,
         events,
         voice,
+        daemon,
         cloud,
         connects,
         launch,

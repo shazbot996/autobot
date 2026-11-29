@@ -119,11 +119,18 @@ agent = "echo"
 # word of `no` answers it no; a word that is in neither counts for nothing.
 # `actions` are the global action keywords, heard at every step of a session
 # before the rules: "cancel" leaves whatever runs and goes back one level of
-# the tree. A word stands in one list only. The Word lists screen edits these.
+# the tree. `home` are the home words: said alone, at any step of a session
+# (Mother's included), they end the session and take the screen home to the
+# map at once. Inside a session these words need no wake phrase, but while
+# autobot or Mother is speaking a word said alone is not heard: say the wake
+# phrase first ("autobot, go back", "autobot, cancel"), which is heard over
+# speech too. A word stands in one list only. The Word lists screen edits
+# these.
 [words]
 yes = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "affirmative", "go ahead", "you bet", "you betcha", "do it", "absolutely", "please do"]
 no = ["no", "nope", "nah", "no way", "negative", "stop", "don't", "never mind"]
 actions = ["cancel"]
+home = ["go back", "go home"]
 
 # The shared timings of a session, in seconds, each above 0 and at most 60.
 # Every confirmation (a reflex's, a route's, an agent's) waits the same
@@ -177,7 +184,9 @@ confirm = true
 confirm_question = "Check the server?"
 
 # The agents' definitions, one [[agents]] table each. A definition is data:
-# the agent's code is not in it. Every agent has a `name`, a `description`,
+# the agent's code is not in it. Every agent has a `linger_seconds`: how long
+# its answer stays on the screen once it has finished, before the screen goes
+# home to the map (0 goes at once). Every agent has a `name`, a `description`,
 # a `prompt` (the words wrapped around the owner's for an agent that calls a
 # language model; the introduce agent's written script), two confirmations,
 # each on or off with its question (`confirm_entry` after the command matches,
@@ -199,6 +208,7 @@ confirm_entry_question = "Are you sure you want to start this?"
 confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
+linger_seconds = 2.0
 
 [[agents]]
 name = "question"
@@ -220,6 +230,7 @@ confirm_entry_question = "Are you sure you want to start this?"
 confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
+linger_seconds = 10.0
 # The model behind the agent: "none" (code only), "local" (the inference
 # server's language model, on GAMEON1) or "gemini" (as the service account).
 model = "gemini"
@@ -232,6 +243,7 @@ confirm_entry_question = "Are you sure you want to start this?"
 confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
+linger_seconds = 8.0
 # The location: a five-digit zip code. Empty until it is set; the agent
 # refuses to look anything up without one.
 zip_code = "43214"
@@ -251,6 +263,7 @@ confirm_entry_question = "Are you sure you want to start this?"
 confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
+linger_seconds = 2.0
 
 [[agents]]
 name = "camera"
@@ -260,6 +273,7 @@ confirm_entry_question = "Are you sure you want to start this?"
 confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
+linger_seconds = 2.0
 # The folder the commands run in, relative to the repository root: the
 # owner's copy of the camera application's project.
 folder = "assistant"
@@ -286,6 +300,7 @@ confirm_entry_question = "Are you sure you want to start this?"
 confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
+linger_seconds = 2.0
 
 # Mother is the core agent: the part of autobot the owner talks with. She
 # takes what was said when no rule matches, and the `mother` rule above asks
@@ -313,6 +328,10 @@ confirm_entry_question = "Are you sure you want to start this?"
 confirm_request = false
 confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
+linger_seconds = 3.0
+# She stays until sent home with a home word, or cancelled. Off, her
+# session ends after [server] core_listen_seconds without a turn.
+stays = true
 voice = "mother"
 model = "local"
 # When the server is away: Gemini, then this line, said aloud.
@@ -360,10 +379,10 @@ enabled = true
 # never sent either way.
 stt_enabled = false
 # Whether Mother's sentences are sent to the server to be spoken in its
-# voice. Off: every line is piper's, on this machine. With it on, a
-# sentence still falls back to piper whenever the server's voice is not
-# ready or fails; autobot's own lines are always piper's.
-tts_enabled = false
+# voice. On: a sentence still falls back to piper whenever the server's
+# voice is not ready or fails, and autobot's own lines are always piper's.
+# Off, or with the key left out: every line is piper's, on this machine.
+tts_enabled = true
 # The server's address, by its name on the LAN, as http://host:port. The
 # router's DNS answers gameon1.lan with the address it reserves for GAMEON1
 # (192.168.86.204). The port is the one the server binds and the firewall
@@ -437,6 +456,32 @@ console_port = 8301
 # all-MiniLM-L6-v2, relative to the repository root, with its tokenizer.json
 # beside it. Fetched by `make fetch-models`; loaded from this path only.
 embedding_model = "models/embedding/all-MiniLM-L6-v2/model_int8.onnx"
+
+# The deck: autobot in use, in a browser on the house's LAN. The daemon
+# serves it over HTTPS on this port, which is above the privileged ones so
+# that a plain user unit binds it. `hostnames`, when given, lists the names
+# the deck answers to and its certificate is made for (`make deck-cert`);
+# left out, they are branch.local and branch.lan.
+[deck]
+port = 8443
+
+# The household's devices the deck admits, by MAC address. The Deck screen
+# (`make launch`) writes these: it lists the devices the daemon has refused,
+# and approving one adds an entry with its label and the person who uses it.
+#   [[devices]]
+#   mac = "aa:bb:cc:dd:ee:ff"
+#   label = "kitchen tablet"
+#   person = "Charles"
+
+[[devices]]
+mac = "88:ae:dd:71:3c:7c"
+label = "PC"
+person = "Charles"
+
+[[devices]]
+mac = "8e:79:1a:4a:66:9a"
+label = "Charles Phone"
+person = "Charles"
 
 # Google Cloud. autobot and its agents use Google Cloud only as their own
 # service account, never as the owner (GC-4). The Google Cloud screen

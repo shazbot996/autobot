@@ -3,6 +3,12 @@
 Every event is one JSON object on one line, UTF-8, ending in a newline. `at`
 is ISO 8601 in UTC with milliseconds. There are six events.
 
+**`source`** is on every line (DK-16): who was heard. `room` is the NUC's own
+microphone; a device the deck relays is named by its normalised MAC address,
+`aabbccddeeff`. Each source has its own stretches, numbered from 1, its own
+speaking gate and its own session. The examples below leave the key out for
+brevity; a reader that does not know it reads the room's lines as before.
+
 **`wake`**: a wake phrase was heard (`WakeEvent`). It goes to the log and to
 the socket. It is the hand-off seam to the routing layer:
 
@@ -86,7 +92,7 @@ the socket only, never to the log. The face acts on it:
 edge control plane spec EC-14). It goes to the socket only, never to the
 log. The face routes it and hands it to the running agent:
 
-    {"event": "turn", "stretch": 9, "text": "Echo that.", "source": "server:large-v3-turbo", "latency_ms": 840, "at": "2026-11-26T18:02:13.020+00:00"}
+    {"event": "turn", "stretch": 9, "text": "Echo that.", "transcriber": "server:large-v3-turbo", "latency_ms": 840, "source": "room", "at": "2026-11-26T18:02:13.020+00:00"}
 
 - A session is open from the listener's own wake until the face closes it
   or stops renewing it (`autobot.listener.session`). A stretch that ends in
@@ -95,7 +101,7 @@ log. The face routes it and hands it to the running agent:
   listener is never a turn.
 - `text` is the transcript. A stretch that transcribes to nothing is not
   published.
-- `source` says who transcribed it (IS-15): `server:<model>`, the inference
+- `transcriber` says who transcribed it (IS-15): `server:<model>`, the inference
   server's `/v1/stt`, or `local:tiny.en`, the reflex listener's own
   transcript of the stretch, when the server's speech-to-text is not ready,
   is switched off, or failed.
@@ -156,6 +162,9 @@ from typing import Self, TextIO
 
 from autobot.listener.detector import WakeEvent
 
+# The room's source: the NUC's own microphone (DK-16).
+SOURCE_ROOM = "room"
+
 SOCKET_PATH = Path("run/listener.sock")
 SOCKET_BACKLOG = 8
 
@@ -178,6 +187,8 @@ class ScoreEvent:
     stretch: int
     # When the score was published: timezone-aware, UTC.
     at: datetime
+    # Who was heard: `room`, or a device's MAC (DK-16).
+    source: str = SOURCE_ROOM
 
 
 @dataclass(frozen=True)
@@ -198,6 +209,8 @@ class TranscriptEvent:
     # as `reflex` carries it (MO-12); None when its maker does not know
     # the last voiced frame.
     latency_ms: int | None = None
+    # Who was heard: `room`, or a device's MAC (DK-16).
+    source: str = SOURCE_ROOM
 
 
 @dataclass(frozen=True)
@@ -208,13 +221,15 @@ class TurnEvent:
     stretch: int
     # What was said; never empty.
     text: str
-    # Where the transcript came from: `server:<model>` or `local:tiny.en`.
-    source: str
+    # Who transcribed it: `server:<model>` or `local:tiny.en`.
+    transcriber: str
     # When the turn was published: timezone-aware, UTC.
     at: datetime
     # From the stretch's last voiced frame to the publish, in milliseconds:
     # how long ago the owner stopped speaking (MO-12). None when not known.
     latency_ms: int | None = None
+    # Who was heard: `room`, or a device's MAC (DK-16).
+    source: str = SOURCE_ROOM
 
 
 @dataclass(frozen=True)
@@ -227,6 +242,8 @@ class LevelEvent:
     peak_dbfs: float | None
     # When the level was published: timezone-aware, UTC.
     at: datetime
+    # Whose microphone it is: the room's (DK-16).
+    source: str = SOURCE_ROOM
 
 
 @dataclass(frozen=True)
@@ -242,6 +259,8 @@ class ReflexEvent:
     latency_ms: int
     # When the reflex was published: timezone-aware, UTC.
     at: datetime
+    # Who said it: `room`, or a device's MAC (DK-16).
+    source: str = SOURCE_ROOM
 
 
 type Event = (
@@ -262,8 +281,9 @@ def to_json_line(event: Event) -> str:
                 "event": "turn",
                 "stretch": event.stretch,
                 "text": event.text,
-                "source": event.source,
+                "transcriber": event.transcriber,
                 **_latency(event.latency_ms),
+                "source": event.source,
                 "at": event.at.isoformat(timespec="milliseconds"),
             }
         )
@@ -275,6 +295,7 @@ def to_json_line(event: Event) -> str:
                 "phrase": event.phrase,
                 "action": event.action,
                 "latency_ms": event.latency_ms,
+                "source": event.source,
                 "at": event.at.isoformat(timespec="milliseconds"),
             }
         )
@@ -284,6 +305,7 @@ def to_json_line(event: Event) -> str:
                 "event": "level",
                 "dbfs": event.dbfs,
                 "peak_dbfs": event.peak_dbfs,
+                "source": event.source,
                 "at": event.at.isoformat(timespec="milliseconds"),
             }
         )
@@ -296,6 +318,7 @@ def to_json_line(event: Event) -> str:
                 "text": event.text,
                 "stretch": event.stretch,
                 **_latency(event.latency_ms),
+                "source": event.source,
                 "at": event.at.isoformat(timespec="milliseconds"),
             }
         )
@@ -307,6 +330,7 @@ def to_json_line(event: Event) -> str:
                 "kind": event.kind,
                 "score": event.score,
                 "stretch": event.stretch,
+                "source": event.source,
                 "at": event.at.isoformat(timespec="milliseconds"),
             }
         )
@@ -317,6 +341,7 @@ def to_json_line(event: Event) -> str:
             "target": event.target,
             "kind": event.kind,
             "score": event.score,
+            "source": event.source,
             "at": event.at.isoformat(timespec="milliseconds"),
         }
     )

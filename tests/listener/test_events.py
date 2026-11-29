@@ -6,17 +6,22 @@ import io
 import json
 import socket
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from autobot.listener.detector import WakeEvent
 from autobot.listener.events import (
+    SOURCE_ROOM,
     AlreadyRunningError,
+    Event,
     EventPublisher,
+    LevelEvent,
     ReflexEvent,
     ScoreEvent,
     TranscriptEvent,
+    TurnEvent,
     to_json_line,
 )
 
@@ -31,6 +36,7 @@ EXPECTED = {
     "target": "ack",
     "kind": "text_match",
     "score": 0.79,
+    "source": "room",
     "at": "2026-11-25T21:30:00.500+00:00",
 }
 SCORE = ScoreEvent(
@@ -42,6 +48,7 @@ EXPECTED_SCORE = {
     "kind": "openwakeword",
     "score": 0.912,
     "stretch": 7,
+    "source": "room",
     "at": "2026-11-25T21:30:00.500+00:00",
 }
 
@@ -55,6 +62,7 @@ EXPECTED_TRANSCRIPT = {
     "kind": "text_match",
     "text": "Hey autobot.",
     "stretch": 7,
+    "source": "room",
     "at": "2026-11-25T21:30:00.500+00:00",
 }
 
@@ -83,6 +91,7 @@ def test_the_json_line_of_a_score_event_carries_its_stretch() -> None:
         "kind",
         "score",
         "stretch",
+        "source",
         "at",
     ]
 
@@ -98,6 +107,7 @@ def test_the_json_line_of_a_transcript_event_carries_its_text_and_stretch() -> N
         "kind",
         "text",
         "stretch",
+        "source",
         "at",
     ]
 
@@ -160,6 +170,7 @@ EXPECTED_REFLEX = {
     "phrase": "stop talking",
     "action": "quiet",
     "latency_ms": 612,
+    "source": "room",
     "at": "2026-11-25T21:30:00.500+00:00",
 }
 
@@ -175,6 +186,7 @@ def test_the_json_line_of_a_reflex_event_carries_its_action_and_latency() -> Non
         "phrase",
         "action",
         "latency_ms",
+        "source",
         "at",
     ]
 
@@ -312,7 +324,15 @@ def test_a_transcript_and_a_turn_carry_how_long_ago_the_speech_ended() -> None:
         to_json_line(TurnEvent(9, "Why is the sky blue?", "local:tiny.en", at, 412))
     )
     assert turn["latency_ms"] == 412
-    assert list(turn) == ["event", "stretch", "text", "source", "latency_ms", "at"]
+    assert list(turn) == [
+        "event",
+        "stretch",
+        "text",
+        "transcriber",
+        "latency_ms",
+        "source",
+        "at",
+    ]
     transcript = json.loads(
         to_json_line(
             TranscriptEvent(
@@ -333,8 +353,40 @@ def test_a_transcript_and_a_turn_carry_how_long_ago_the_speech_ended() -> None:
         "text",
         "stretch",
         "latency_ms",
+        "source",
         "at",
     ]
     # A maker that does not know the last voiced frame leaves it out.
     assert "latency_ms" not in json.loads(to_json_line(TRANSCRIPT))
     assert TRANSCRIPT.latency_ms is None
+
+
+# --- every line says who was heard (DK-16) -----------------------------------------
+
+
+def test_every_event_carries_its_source_and_the_room_is_the_default() -> None:
+    events: list[Event] = [
+        WakeEvent("autobot", "ack", "text_match", 0.79, FIXED_TIME),
+        ScoreEvent("autobot", "text_match", 0.9, 7, FIXED_TIME),
+        TranscriptEvent("autobot", "text_match", "Hey autobot.", 7, FIXED_TIME),
+        LevelEvent(-31.4, -24.9, FIXED_TIME),
+        ReflexEvent(7, "stop talking", "quiet", 612, FIXED_TIME),
+        TurnEvent(9, "Echo that.", "local:tiny.en", FIXED_TIME),
+    ]
+    for event in events:
+        assert event.source == SOURCE_ROOM == "room"
+        line = json.loads(to_json_line(event))
+        assert line["source"] == "room"
+        # A device's line names its MAC, and is otherwise the same line.
+        device = json.loads(to_json_line(replace(event, source="aabbccddeeff")))
+        assert device == {**line, "source": "aabbccddeeff"}
+
+
+def test_a_turn_names_its_transcriber_apart_from_its_source() -> None:
+    turn = TurnEvent(9, "Echo that.", "server:large-v3-turbo", FIXED_TIME, 840)
+    assert turn.transcriber == "server:large-v3-turbo"
+    line = json.loads(to_json_line(replace(turn, source="aabbccddeeff")))
+    assert (line["transcriber"], line["source"]) == (
+        "server:large-v3-turbo",
+        "aabbccddeeff",
+    )

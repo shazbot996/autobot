@@ -83,6 +83,7 @@ import argparse
 import contextlib
 import getpass
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -93,7 +94,7 @@ from pathlib import Path
 
 from autobot.config import ConfigError, load_config, repo_root, resolve_repo_path
 from autobot.listener.audio import AudioError, require_nuc
-from autobot.listener.events import SOCKET_PATH
+from autobot.listener.events import SOCKET_PATH, SOURCE_ROOM
 from autobot.listener.service import (
     MAX_HOLD_SECONDS,
     READY_MESSAGE,
@@ -598,7 +599,7 @@ def _send_request(request: str, what: str) -> None:
 
 def cmd_hold(args: argparse.Namespace) -> int:
     seconds: float = args.seconds
-    _send_request(f"{REQUEST_HOLD} {seconds}", "the hold")
+    _send_request(f"{REQUEST_HOLD} {seconds}{_source(args)}", "the hold")
     print(f"listener holding for {seconds:g} s")
     return 0
 
@@ -606,12 +607,37 @@ def cmd_hold(args: argparse.Namespace) -> int:
 def cmd_session(args: argparse.Namespace) -> int:
     if args.action == SESSION_KEEP:
         stt: str = args.stt
-        _send_request(f"{REQUEST_SESSION} {SESSION_KEEP} {stt}", "the session keep")
+        _send_request(
+            f"{REQUEST_SESSION} {SESSION_KEEP} {stt}{_source(args)}", "the session keep"
+        )
         print(f"listener told to keep its session open (stt {stt})")
         return 0
-    _send_request(f"{REQUEST_SESSION} {SESSION_CLOSE}", "the session close")
+    _send_request(
+        f"{REQUEST_SESSION} {SESSION_CLOSE}{_source(args)}", "the session close"
+    )
     print("listener told to close its session")
     return 0
+
+
+def _source(args: argparse.Namespace) -> str:
+    """The request's last word: the source it is for, left out for the room (DK-16)."""
+    source = str(getattr(args, "source", SOURCE_ROOM) or SOURCE_ROOM)
+    return "" if source == SOURCE_ROOM else f" {source}"
+
+
+def _source_name(text: str) -> str:
+    name = text.strip().lower()
+    if name != SOURCE_ROOM and not re.fullmatch(r"[0-9a-f]{12}", name):
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a source: room, or a device's MAC address as aabbccddeeff"
+        )
+    return name
+
+
+SOURCE_HELP = (
+    "whose audio it is about: room, the NUC's microphone (the default), or a "
+    "device's MAC address without separators"
+)
 
 
 def _hold_seconds(text: str) -> float:
@@ -775,6 +801,9 @@ def build_parser() -> argparse.ArgumentParser:
             f"{MAX_HOLD_SECONDS:g}; the listener adds the acknowledgement's tail"
         ),
     )
+    hold.add_argument(
+        "--source", type=_source_name, default=SOURCE_ROOM, help=SOURCE_HELP
+    )
     hold.set_defaults(run=cmd_hold)
     session = commands.add_parser(
         "session", help="keep the running listener's session open, or close it"
@@ -790,7 +819,13 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="whether the inference server's speech-to-text is ready",
     )
-    actions.add_parser(SESSION_CLOSE, help="close the session")
+    keep.add_argument(
+        "--source", type=_source_name, default=SOURCE_ROOM, help=SOURCE_HELP
+    )
+    close = actions.add_parser(SESSION_CLOSE, help="close the session")
+    close.add_argument(
+        "--source", type=_source_name, default=SOURCE_ROOM, help=SOURCE_HELP
+    )
     session.set_defaults(run=cmd_session)
     commands.add_parser("install", help="install the systemd user unit").set_defaults(
         run=cmd_install

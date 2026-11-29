@@ -11,10 +11,11 @@ the repository (`run/`, `models/`, the config file itself).
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -344,7 +345,12 @@ DEFAULT_WEATHER_SECRET = "autobot-weather-api-key"
 AGENT_SETTINGS: Mapping[str, tuple[str, ...]] = {
     AGENT_WEATHER: ("zip_code", "daily_limit", "minute_limit", "secret"),
     AGENT_CAMERA: ("folder", "commands"),
+    AGENT_MOTHER: ("stays",),
 }
+# How long an agent's answer stays on the screen after it has finished, in
+# seconds, when its definition does not say; and the most it may be set to.
+DEFAULT_LINGER_SECONDS = 3.0
+LINGER_SECONDS_MAX = 60.0
 # The keys of every `[[agents]]` table.
 _AGENT_KEYS = (
     "name",
@@ -360,6 +366,8 @@ _AGENT_KEYS = (
     "fallback",
     "parameters",
     "tools",
+    "pages",
+    "linger_seconds",
 )
 # A zip code: five digits.
 _ZIP_CODE = re.compile(r"[0-9]{5}")
@@ -426,6 +434,16 @@ class AgentConfig:
     parameters: tuple[ParameterConfig, ...] = ()
     # The tools its model may call; the NUC runs them (IS-21).
     tools: tuple[ToolConfig, ...] = ()
+    # The pages the agent may show in the deck's projection: `https` URLs on
+    # the house's own network, and no others (DK-32).
+    pages: tuple[str, ...] = ()
+    # How long the agent's answer stays on the screen once it has finished,
+    # in seconds, before the session goes home to the map; 0 goes at once.
+    linger_seconds: float = DEFAULT_LINGER_SECONDS
+    # mother: whether her session stays with her until the owner says a home
+    # word or cancels; off, it ends after `[server] core_listen_seconds`
+    # without a turn.
+    stays: bool = False
     # weather: the location, five digits; empty until the owner sets it.
     zip_code: str = ""
     # weather: the agent's own cap on its lookups (GC-10 is the backstop).
@@ -492,6 +510,7 @@ DEFAULT_AGENTS = (
     AgentConfig(
         name=AGENT_ECHO,
         description="Records five seconds of your voice and plays it back.",
+        linger_seconds=2.0,
     ),
     AgentConfig(
         name=AGENT_QUESTION,
@@ -501,6 +520,8 @@ DEFAULT_AGENTS = (
         ),
         prompt=QUESTION_PROMPT,
         model=MODEL_GEMINI,
+        # An answer with lines to read: it stays a while.
+        linger_seconds=10.0,
     ),
     AgentConfig(
         name=AGENT_WEATHER,
@@ -508,10 +529,13 @@ DEFAULT_AGENTS = (
             "Says today's weather for your zip code; the forecast command "
             "gives the days ahead."
         ),
+        # The day's table is read, not only heard.
+        linger_seconds=8.0,
     ),
     AgentConfig(
         name=AGENT_TIME,
         description="Says the time from this computer's clock.",
+        linger_seconds=2.0,
     ),
     AgentConfig(
         name=AGENT_CAMERA,
@@ -520,11 +544,13 @@ DEFAULT_AGENTS = (
             "in Firefox on the NUC."
         ),
         commands=CAMERA_COMMANDS,
+        linger_seconds=2.0,
     ),
     AgentConfig(
         name=AGENT_INTRODUCE,
         description="autobot introduces himself and says how he works.",
         prompt=INTRODUCE_SCRIPT,
+        linger_seconds=2.0,
     ),
     AgentConfig(
         name=AGENT_MOTHER,
@@ -537,6 +563,8 @@ DEFAULT_AGENTS = (
         voice=PERSONA_MOTHER,
         model=MODEL_LOCAL,
         fallback=(MODEL_GEMINI, CORE_AWAY_LINE),
+        # She stays until the owner goes home or cancels.
+        stays=True,
     ),
 )
 
@@ -578,6 +606,9 @@ class WordsConfig:
     )
     # The global action keywords, checked before the rules.
     actions: tuple[str, ...] = ("cancel",)
+    # The home words: said alone in a session, at any step, they end it and
+    # take the screen home to the map, whatever runs (Mother included).
+    home: tuple[str, ...] = ("go back", "go home")
 
 
 @dataclass(frozen=True)
@@ -721,6 +752,45 @@ class ServerConfig:
         return urlsplit(self.url).port or 0
 
 
+# The deck's port when the file names none: above the privileged ones, so
+# that a plain user unit binds it (DK-4).
+DEFAULT_DECK_PORT = 8443
+# The names the deck is served under, and its certificate is made for (DK-38).
+DEFAULT_DECK_HOSTNAMES = ("branch.local", "branch.lan")
+# The session of the NUC's own microphone and speaker; a device's is its MAC.
+ROOM = "room"
+
+
+@dataclass(frozen=True)
+class DeckConfig:
+    """The deck: the browser console the daemon serves on the LAN (DK-4)."""
+
+    port: int = DEFAULT_DECK_PORT
+    hostnames: tuple[str, ...] = DEFAULT_DECK_HOSTNAMES
+
+
+@dataclass(frozen=True)
+class DeviceConfig:
+    """One of the household's devices the deck admits, by its MAC (DK-8)."""
+
+    # As the file has it; `normalise_mac` gives what it is compared by.
+    mac: str
+    # What the device is called on the Deck screen.
+    label: str = ""
+    # Who uses it: travels in the `Launch` (DK-10). Empty for the owner.
+    person: str = ""
+
+    @property
+    def key(self) -> str:
+        """The MAC, normalised: the device's session key and its listener source."""
+        return normalise_mac(self.mac)
+
+
+def normalise_mac(text: str) -> str:
+    """A MAC address without its separators, in lower case: `aabbccddeeff`."""
+    return re.sub(r"[:.\-\s]", "", text).lower()
+
+
 @dataclass(frozen=True)
 class Config:
     host: HostConfig
@@ -742,6 +812,9 @@ class Config:
     # The reflexes, in the file's order (EC-6).
     reflexes: tuple[ReflexConfig, ...] = DEFAULT_REFLEXES
     session: SessionConfig = SessionConfig()
+    deck: DeckConfig = DeckConfig()
+    # The devices the deck admits, in the file's order (DK-8).
+    devices: tuple[DeviceConfig, ...] = ()
     # The file the configuration was loaded from; None when built from a mapping.
     path: Path | None = None
 
@@ -751,6 +824,14 @@ class Config:
             if definition.name == name:
                 return definition
         raise KeyError(name)
+
+    def device(self, mac: str) -> DeviceConfig | None:
+        """The device whose MAC is `mac`, in any case and with any separators; None when unlisted."""
+        key = normalise_mac(mac)
+        for device in self.devices:
+            if device.key == key:
+                return device
+        return None
 
 
 @cache
@@ -818,6 +899,8 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
             "session",
             "voices",
             "timing",
+            "deck",
+            "devices",
         ),
     )
 
@@ -875,6 +958,7 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
         )
 
     routes = _routes(data)
+    deck = _deck(data)
     return Config(
         host=host,
         audio=audio,
@@ -885,13 +969,119 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
         tui=TuiConfig(theme=theme),
         routes=routes,
         gcp=_gcp(data),
-        agents=_agents(data, voices),
+        agents=_agents(data, voices, deck.hostnames),
         words=_words(data),
         server=_server(data),
         reflexes=_reflexes(data, routes),
         session=_session(data),
+        deck=deck,
+        devices=_devices(data),
         path=path,
     )
+
+
+_MAC = re.compile(r"[0-9a-f]{12}")
+_HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
+
+
+def _deck(data: Mapping[str, object]) -> DeckConfig:
+    """The `[deck]` table (DK-4); its defaults when absent."""
+    table = _table(data, "deck", required=False)
+    _reject_unknown(table, "deck", ("port", "hostnames"))
+    port = _positive_int(table, "deck", "port", default=DEFAULT_DECK_PORT)
+    if not 1023 < port <= 65535:
+        raise ConfigError(
+            f"[deck] port = {port} is not valid: a port is above 1023 and at most "
+            "65535, since the daemon is a user unit and binds no privileged port"
+        )
+    names = table.get("hostnames", list(DEFAULT_DECK_HOSTNAMES))
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(
+            isinstance(name, str) and _HOSTNAME.fullmatch(name) for name in names
+        )
+    ):
+        raise ConfigError(
+            '[deck] hostnames must be a list of host names, such as ["branch.local"]'
+        )
+    return DeckConfig(port=port, hostnames=tuple(str(name).lower() for name in names))
+
+
+def _devices(data: Mapping[str, object]) -> tuple[DeviceConfig, ...]:
+    """The `[[devices]]` tables (DK-8); none when absent."""
+    tables = data.get("devices", [])
+    if not isinstance(tables, list):
+        raise ConfigError("[[devices]] must be an array of tables")
+    devices: list[DeviceConfig] = []
+    for number, item in enumerate(tables, start=1):
+        where = f"devices #{number}"
+        if not isinstance(item, Mapping):
+            raise ConfigError(f"[[{where}]] must be a table")
+        _reject_unknown(item, where, ("mac", "label", "person"))
+        mac = _str(item, where, "mac", default="", non_empty=True).strip()
+        key = normalise_mac(mac)
+        if not _MAC.fullmatch(key):
+            raise ConfigError(
+                f"[{where}] mac = {mac!r} is not valid: a MAC address is twelve "
+                "hexadecimal digits, as aa:bb:cc:dd:ee:ff"
+            )
+        if any(device.key == key for device in devices):
+            raise ConfigError(f"[{where}] mac = {mac!r} is listed more than once")
+        devices.append(
+            DeviceConfig(
+                mac=mac,
+                label=_str(item, where, "label", default="").strip(),
+                person=_str(item, where, "person", default="").strip(),
+            )
+        )
+    return tuple(devices)
+
+
+def page_complaint(url: str, hostnames: Sequence[str]) -> str | None:
+    """Why `url` is not a page the deck may show; None when it is one (DK-32).
+
+    A page is `https`, and on the house's own network: a private address, a
+    `.local` or `.lan` name, or one of the deck's own names.
+    """
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return "it is not a URL"
+    if parts.scheme != "https":
+        return "a page's address starts with https://"
+    if not host:
+        return "it names no host"
+    if host in hostnames or host.endswith((".local", ".lan")):
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "its host is not on the house's network: a private address, or a .local or .lan name"
+    if not address.is_private:
+        return "its address is not a private one"
+    return None
+
+
+def _pages(
+    item: Mapping[str, object],
+    where: str,
+    default: tuple[str, ...],
+    hostnames: Sequence[str],
+) -> tuple[str, ...]:
+    if "pages" not in item:
+        return default
+    pages = item["pages"]
+    if not isinstance(pages, list) or not all(isinstance(page, str) for page in pages):
+        raise ConfigError(f"[{where}] pages must be a list of addresses")
+    for page in pages:
+        complaint = page_complaint(str(page), hostnames)
+        if complaint:
+            raise ConfigError(
+                f"[{where}] pages has {page!r}, which is not valid: {complaint}"
+            )
+    return tuple(str(page) for page in pages)
 
 
 def project_complaint(text: str) -> str | None:
@@ -1133,7 +1323,9 @@ def _timing(data: Mapping[str, object]) -> TimingConfig:
 
 
 def _agents(
-    data: Mapping[str, object], voices: VoicesConfig | None = None
+    data: Mapping[str, object],
+    voices: VoicesConfig | None = None,
+    hostnames: Sequence[str] = DEFAULT_DECK_HOSTNAMES,
 ) -> tuple[AgentConfig, ...]:
     """The `[[agents]]` entries, then the default of every agent not among them."""
     raw = data.get("agents", [])
@@ -1224,6 +1416,9 @@ def _agents(
                     else default.parameters
                 ),
                 tools=_tools(item, where, default.tools),
+                pages=_pages(item, where, default.pages, hostnames),
+                linger_seconds=_linger(item, where, default.linger_seconds),
+                stays=_bool(item, where, "stays", default=default.stays),
                 zip_code=zip_code,
                 daily_limit=_positive_int(
                     item, where, "daily_limit", default=default.daily_limit
@@ -1243,6 +1438,21 @@ def _agents(
         *entries,
         *(definition for definition in DEFAULT_AGENTS if definition.name not in named),
     )
+
+
+def _linger(item: Mapping[str, object], where: str, default: float) -> float:
+    """An agent's `linger_seconds`: 0 and up to `LINGER_SECONDS_MAX`."""
+    value = item.get("linger_seconds", default)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not 0 <= value <= LINGER_SECONDS_MAX
+    ):
+        raise ConfigError(
+            f"[{where}] linger_seconds must be a number of seconds from 0 to "
+            f"{LINGER_SECONDS_MAX:g}"
+        )
+    return float(value)
 
 
 def _fallback(
@@ -1525,7 +1735,7 @@ def url_complaint(text: str) -> str | None:
 def _words(data: Mapping[str, object]) -> WordsConfig:
     """The `[words]` table; each list its default when absent."""
     table = _table(data, "words", required=False)
-    keys = ("yes", "no", "actions")
+    keys = ("yes", "no", "actions", "home")
     _reject_unknown(table, "words", keys)
     defaults = WordsConfig()
     lists: dict[str, tuple[str, ...]] = {}
@@ -1548,7 +1758,12 @@ def _words(data: Mapping[str, object]) -> WordsConfig:
                 )
             seen[folded] = key
         lists[key] = words
-    return WordsConfig(yes=lists["yes"], no=lists["no"], actions=lists["actions"])
+    return WordsConfig(
+        yes=lists["yes"],
+        no=lists["no"],
+        actions=lists["actions"],
+        home=lists["home"],
+    )
 
 
 _APOSTROPHES = re.compile(r"['’]")

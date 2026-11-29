@@ -196,10 +196,24 @@ def test_the_previous_turn_is_in_the_next_request(tmp_path: Path) -> None:
     assert not agent.done
 
 
+# Mother set to time out: her definition's `stays` off.
+TIMES_OUT = '[[agents]]\nname = "mother"\nstays = false\n'
+
+
+def test_mother_stays_listening_until_she_is_sent_home(tmp_path: Path) -> None:
+    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]))
+    agent = start(rig)
+    until(rig, agent, "listening")
+    # Far past `core_listen_seconds`: she is still there, listening.
+    rig.frames(rig.config.server.core_listen_seconds * 6)
+    assert not agent.done and agent.stage == "listening"
+    assert ENDED not in rig.summary
+
+
 def test_the_session_ends_when_the_listening_time_passes_with_no_speech(
     tmp_path: Path,
 ) -> None:
-    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]))
+    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]), extra=TIMES_OUT)
     agent = start(rig)
     until(rig, agent, "listening")
     seconds = rig.config.server.core_listen_seconds
@@ -212,14 +226,14 @@ def test_the_session_ends_when_the_listening_time_passes_with_no_speech(
 
 
 def test_the_listening_time_is_its_own_setting(tmp_path: Path) -> None:
-    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]))
+    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]), extra=TIMES_OUT)
     agent = start(rig)
     until(rig, agent, "listening")
     # What was heard while autobot thought and spoke is not a turn.
     assert not rig.face.heard
     short = AgentRig(
         tmp_path,
-        extra="[server]\ncore_listen_seconds = 2\n",
+        extra=TIMES_OUT + "[server]\ncore_listen_seconds = 2\n",
         seams=Seams(
             models=fake_models(local=FakeModel(replies=[reply("Fine.")])),
             watch=FakeWatch(),

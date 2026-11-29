@@ -61,11 +61,14 @@ the model's context, `[server] llm_context` less a margin for the reply.
    is asked if its definition turns it on (AG-13), and the query goes to
    that agent's own model chain from the NUC, as the service account. The
    server is never asked to call a cloud service (IS-7, IS-20).
-5. **The next turn.** After a reply the agent listens for `[server]
-   core_listen_seconds`. What the listener transcribes meanwhile is gathered
-   until the owner has paused for `[timing] turn_quiet_seconds`, and is the
-   next turn. When that time passes
-   with nothing said, the session ends. `cancel` ends it at once (AG-14).
+5. **The next turn.** After a reply the agent listens. What the listener
+   transcribes meanwhile is gathered until the owner has paused for
+   `[timing] turn_quiet_seconds`, and is the next turn. With her
+   definition's `stays` on, the default, she listens for as long as the
+   owner leaves her there: the session ends only on a home word ("go
+   back"), `cancel` (AG-14) or the `cancel` reflex. With it off, she
+   listens for `[server] core_listen_seconds`, and when that time passes
+   with nothing said, the session ends.
    The wait is measured on the session's clock (`FaceContext.session_clock`),
    as the router's and every confirmation's are (EC-9).
 
@@ -123,7 +126,12 @@ from autobot.agents.models import (
     first_answer,
 )
 from autobot.agents.personas import persona_of
-from autobot.agents.response import Response, layout, parse_model_response
+from autobot.agents.response import (
+    Response,
+    layout,
+    other_kinds,
+    parse_model_response,
+)
 from autobot.agents.server_voice import PIPER, SERVER, StreamSpeaker, choose_voice
 from autobot.agents.speech import Speaker
 from autobot.config import AGENT_MOTHER, MODEL_GEMINI, MODEL_LOCAL, AgentConfig, Config
@@ -151,6 +159,8 @@ THINKING = "Thinking..."
 LISTENING = "Go on: I'm listening."
 HEARD = 'you: "{text}"'
 FIRST_TOKEN = "first token after {seconds:.2f} s"
+# The sentence that tells her who she is talking with, on a device (DK-10).
+TALKING_WITH = "You are talking with {person}."
 # Which voice an answer is spoken in, beside the time to her first word (MV-10).
 VOICE = "voice: {voice}"
 # One line when the server's voice failed and piper took the answer over (MV-15).
@@ -194,6 +204,9 @@ Reply with one JSON object and nothing else:
 {"summary": "...", "detail": ["...", "..."]}
 The summary is read aloud: one to three short sentences in plain words.
 The detail is a few short lines for a small text screen, or an empty list.
+You may add "content": a list of things to show on a larger screen, each
+{"kind": "text", "lines": ["..."]} or
+{"kind": "table", "columns": ["..."], "rows": [["...", "..."]], "caption": "..."}.
 """
 HANDOFF_FORMAT = """\
 To hand the owner's request to one of the agents below, add
@@ -379,9 +392,19 @@ def handoff_agents(config: Config) -> tuple[AgentConfig, ...]:
     )
 
 
-def system_prompt(definition: AgentConfig, agents: Sequence[AgentConfig]) -> str:
-    """The personality, then the answer's shape and the agents it can hand to."""
-    parts = [definition.prompt.rstrip(), "", FORMAT.rstrip()]
+def system_prompt(
+    definition: AgentConfig, agents: Sequence[AgentConfig], person: str = ""
+) -> str:
+    """The personality, then the answer's shape and the agents it can hand to.
+
+    `person` is who she is talking with, from the device the session is on
+    (DK-10): one sentence after her personality. Empty, the owner at the
+    NUC, adds nothing.
+    """
+    parts = [definition.prompt.rstrip()]
+    if person.strip():
+        parts.append(TALKING_WITH.format(person=" ".join(person.split())))
+    parts += ["", FORMAT.rstrip()]
     if agents:
         listed = "\n".join(f"- {agent.name}: {agent.description}" for agent in agents)
         parts.append(HANDOFF_FORMAT.format(agents=listed).rstrip())
@@ -468,6 +491,10 @@ class Core:
         self._persona = persona_of(launch.definition)
         # The command that asked for her by name; empty for a fall-through.
         self._command = launch.command
+        # Who she is talking with, from the device's entry; empty for the owner (DK-10).
+        self._person = launch.person
+        # Whether she listens with no time limit, until the owner leaves her.
+        self._stays = launch.definition.stays
         # From the end of the owner's speech to her first spoken word, for
         # the turn under way; None until she has spoken (MO-12).
         self.first_word_seconds: float | None = None
@@ -629,7 +656,7 @@ class Core:
     def request(self, config: Config) -> ChatRequest:
         """The next request: the conversation, trimmed to the context, as a stream."""
         agents = handoff_agents(config)
-        system = system_prompt(self._definition, agents)
+        system = system_prompt(self._definition, agents, self._person)
         schema = response_schema([agent.name for agent in agents])
         tools = tools_of(self._definition)
         fixed = (
@@ -901,6 +928,11 @@ class Core:
         face.detail.clear()
         for line in layout(response, face.detail.page, face.detail.cols):
             face.detail.append(line)
+        # What she chose to show goes to the deck's projection; a screen of
+        # text draws each table as one line (DK-30).
+        for line in other_kinds(response):
+            face.detail.append(line)
+        face.show(response, self._definition)
         name = f" ({final.model})" if final.model else ""
         face.detail.append(ANSWERED_BY.format(kind=choice.kind, name=name))
         if self.first_token_seconds is not None:
@@ -1088,7 +1120,7 @@ class Core:
     # --- the next turn (IS-19) ----------------------------------------------------------
 
     def _listen(self, face: FaceContext, silent: bool = False) -> None:
-        """Wait for the owner's next turn, `core_listen_seconds` from now.
+        """Wait for the owner's next turn: `core_listen_seconds` from now, or for good.
 
         `silent` leaves the "go on" line out: her session was opened by
         her name alone (MO-14).
@@ -1118,7 +1150,7 @@ class Core:
                 self._speech_ended_at = face.speech_ended_at
                 self._user(face, said)
             return
-        if now >= self._listen_until:
+        if not self._stays and now >= self._listen_until:
             face.summary.add(ENDED)
             face.react("done")
             self.stage = "done"

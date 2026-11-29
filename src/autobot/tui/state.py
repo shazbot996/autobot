@@ -21,6 +21,7 @@ is kept.
 from __future__ import annotations
 
 import enum
+import json
 import re
 from pathlib import Path
 
@@ -44,6 +45,7 @@ class State(enum.Enum):
     CANDIDATE_READY = "candidate ready"
     INSTALLED = "installed"
     LISTENER_DOWN = "listener down"
+    DAEMON_DOWN = "daemon down"
 
 
 # What each state means, in one sentence for the main screen.
@@ -55,6 +57,9 @@ _SENTENCES: dict[State, str] = {
     State.LISTENER_DOWN: (
         "a model is installed but the listener is not running: see Service."
     ),
+    State.DAEMON_DOWN: (
+        "the listener runs but the daemon does not, so nothing answers: see Deck."
+    ),
 }
 # The `Theme` role each state's badge is drawn in.
 BADGE_ROLES: dict[State, str] = {
@@ -63,6 +68,7 @@ BADGE_ROLES: dict[State, str] = {
     State.CANDIDATE_READY: "badge_info",
     State.INSTALLED: "badge_ok",
     State.LISTENER_DOWN: "badge_error",
+    State.DAEMON_DOWN: "badge_error",
 }
 
 
@@ -112,12 +118,26 @@ def parse_listener_status(output: str) -> bool:
     )
 
 
+def parse_daemon_status(output: str) -> bool | None:
+    """Whether `python -m autobot.daemon.control status --json` said the daemon runs.
+
+    None when the answer is not the JSON object it prints: not known is not down.
+    """
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError:
+        return None
+    running = data.get("running") if isinstance(data, dict) else None
+    return running if isinstance(running, bool) else None
+
+
 def listener_state(
     config: Config,
     repo: Path,
     candidate_exists: bool,
     session_open: bool,
     listener_running: bool,
+    daemon_running: bool = True,
 ) -> State:
     """The one state to show, by the precedence in the module docstring."""
     if session_open:
@@ -125,7 +145,10 @@ def listener_state(
     if candidate_exists:
         return State.CANDIDATE_READY
     if installed(config, repo):
-        return State.INSTALLED if listener_running else State.LISTENER_DOWN
+        if not listener_running:
+            return State.LISTENER_DOWN
+        # The listener hears, but the daemon is the brain: nothing answers (DK-34).
+        return State.INSTALLED if daemon_running else State.DAEMON_DOWN
     return State.UNTRAINED
 
 

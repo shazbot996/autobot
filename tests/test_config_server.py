@@ -279,9 +279,10 @@ def test_the_servers_copy_of_the_format_text_is_the_nucs() -> None:
 # --- Mother's voice on the server (MV-9, MV-16, MV-18) -------------------------------
 
 
-def test_the_server_voice_ships_off_with_its_three_timeouts() -> None:
+def test_the_server_voice_ships_on_with_its_three_timeouts() -> None:
     server = load_config().server
-    assert server.tts_enabled is False
+    # The shipped file turns it on; a file that leaves the key out has it off.
+    assert server.tts_enabled is True
     assert (
         server.tts_timeout_base,
         server.tts_timeout_per_char,

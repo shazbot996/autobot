@@ -15,7 +15,14 @@ from autobot.config import SessionConfig, parse_config
 from autobot.server.watch import DEGRADED as SERVER_DEGRADED
 from autobot.server.watch import DOWN as SERVER_DOWN
 from autobot.tui.echo import Echo
-from autobot.tui.face import SKILL_CANCEL, Experience, FaceContext, FaceModel, Seams
+from autobot.tui.face import (
+    ENDED_LINGER_SECONDS,
+    SKILL_CANCEL,
+    Experience,
+    FaceContext,
+    FaceModel,
+    Seams,
+)
 from autobot.tui.face_reactions import ReactionSet, reaction_set
 from autobot.tui.router import (
     CANCELLED,
@@ -122,13 +129,13 @@ def transcript(text: str, stretch: int) -> dict[str, Any]:
     }
 
 
-def turn(text: str, stretch: int, source: str = "local:tiny.en") -> dict[str, Any]:
+def turn(text: str, stretch: int, transcriber: str = "local:tiny.en") -> dict[str, Any]:
     """What the listener publishes for a stretch said in its session."""
     return {
         "event": "turn",
         "stretch": stretch,
         "text": text,
-        "source": source,
+        "transcriber": transcriber,
         "at": AT,
     }
 
@@ -456,7 +463,9 @@ def test_a_session_keep_that_fails_is_one_detail_line(tmp_path: Path) -> None:
     assert isinstance(runner, FakeRunner)
     runner.session = CommandResult(1, "the listener is not running\n")
     rig.model.feed(woke("hey autobot", 1))
-    rig.frames(KEEP_SECONDS * 2 + FRAME * 2)
+    # Up to the end of the idle wait: once the session has ended, its screen
+    # goes home and the detail with it.
+    rig.frames(IDLE_SECONDS - FRAME)
     failed = KEEP_FAILED.format(reason="the listener is not running")
     assert rig.detail.count(failed) == 1
 
@@ -755,7 +764,10 @@ def test_the_confirmation_window_without_an_answer_returns_to_the_agents_level(
     assert NO_ANSWER.format(agent="weather") in rig.summary
     assert rig.model.running
     # And the idle wait again with no command ends the session.
-    rig.frames(IDLE_SECONDS + 0.5)
+    for _ in range(round((IDLE_SECONDS + 0.5) / FRAME)):
+        if not rig.model.running:
+            break
+        rig.frames(FRAME)
     assert not rig.model.running
     assert rig.summary[-1] == NOTHING_HEARD
 
@@ -1075,3 +1087,57 @@ def test_a_fall_through_reaches_her_without_a_command(tmp_path: Path) -> None:
     assert (launch.transcript, launch.command) == ("turn the lights on", "")
     assert TO_CORE == "no cascade tier matched -> Mother"
     assert f'{TO_CORE}, heard "turn the lights on"' in rig.detail
+
+
+# --- going home ------------------------------------------------------------------
+
+
+def test_a_home_word_said_alone_ends_the_session_and_goes_home_at_once(
+    tmp_path: Path,
+) -> None:
+    rig = SessionRig(tmp_path)
+    rig.wake()
+    rig.say("time")
+    assert rig.place == ("agents", "time", "running")
+    # Heard while the agent runs, whatever its own state: it is dropped.
+    rig.say("Go back.")
+    agent = rig.agents[-1]
+    assert isinstance(agent, SlowAgent) and agent.cancelled
+    assert not rig.model.running and rig.model.at_home
+    assert rig.place[0] == "root"
+    assert rig.summary == ['Say "autobot" to wake me.']
+    assert rig.detail == []
+
+
+def test_a_home_word_inside_a_sentence_is_not_one(tmp_path: Path) -> None:
+    rig = SessionRig(tmp_path)
+    rig.wake()
+    rig.say("go back to the weather")
+    # Routed as any sentence is: the weather rule matched.
+    assert rig.place == ("agents", "weather", "running")
+    assert rig.model.running
+
+
+def test_an_agents_answer_stays_for_its_linger_then_goes_home(tmp_path: Path) -> None:
+    linger = '[[agents]]\nname = "time"\nlinger_seconds = 1.5\n'
+    rig = SessionRig(tmp_path, linger, slow=False)
+    rig.wake()
+    rig.say("time")
+    rig.frames(FRAME * 3)
+    assert not rig.model.running
+    assert rig.summary[-1] == "agent finished" and not rig.model.at_home
+    rig.frames(1.2)
+    assert not rig.model.at_home
+    rig.frames(0.5)
+    assert rig.model.at_home and rig.summary == ['Say "autobot" to wake me.']
+
+
+def test_a_session_that_ends_with_nothing_heard_goes_home_after_a_while(
+    tmp_path: Path,
+) -> None:
+    rig = SessionRig(tmp_path)
+    rig.wake()
+    rig.frames(IDLE_SECONDS + FRAME)
+    assert not rig.model.running and rig.summary[-1] == NOTHING_HEARD
+    rig.frames(ENDED_LINGER_SECONDS + FRAME)
+    assert rig.model.at_home

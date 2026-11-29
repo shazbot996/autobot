@@ -174,3 +174,82 @@ def test_session_fails_in_one_line_when_the_listener_is_not_running(
     assert control.main(["session", "close"]) == 1
     assert capsys.readouterr().err == "the listener is not running\n"
     assert list(tmp_path.iterdir()) == []
+
+
+# --- a request names the source it is for (DK-16) ------------------------------------
+
+
+def sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make `control` see a running listener, and keep the text of each request."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "listener.sock").touch()
+    requests: list[str] = []
+
+    def kill(pid: int, signum: int) -> None:
+        for path in service.waiting_requests(run_dir):
+            requests.append(path.read_text().strip())
+            path.unlink()
+
+    monkeypatch.setattr(control, "resolve_repo_path", lambda path: tmp_path / path)
+    monkeypatch.setattr(control, "listener_pid", lambda: 4242)
+    monkeypatch.setattr(control, "is_listener", lambda pid: True)
+    monkeypatch.setattr(os, "kill", kill)
+    return requests
+
+
+def test_a_request_without_a_source_is_the_rooms_and_reads_as_it_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests = sent(tmp_path, monkeypatch)
+    assert control.main(["hold", "--seconds", "2.5"]) == 0
+    assert control.main(["session", "keep", "--stt", "ready"]) == 0
+    assert control.main(["session", "close"]) == 0
+    assert control.main(["hold", "--seconds", "1", "--source", "room"]) == 0
+    assert requests == ["hold 2.5", "session keep ready", "session close", "hold 1.0"]
+
+
+def test_a_request_with_a_source_ends_in_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests = sent(tmp_path, monkeypatch)
+    mac = "aabbccddeeff"
+    assert control.main(["hold", "--seconds", "2.5", "--source", mac]) == 0
+    assert control.main(["session", "keep", "--stt", "off", "--source", mac]) == 0
+    assert control.main(["session", "close", "--source", mac.upper()]) == 0
+    assert requests == [
+        f"hold 2.5 {mac}",
+        f"session keep off {mac}",
+        f"session close {mac}",
+    ]
+
+
+def test_a_source_that_is_not_one_is_refused_before_anything_is_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    requests = sent(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        control.main(["hold", "--seconds", "1", "--source", "aa:bb:cc:dd:ee:ff"])
+    assert "is not a source" in capsys.readouterr().err
+    assert requests == []
+
+
+def test_a_request_for_a_device_reaches_that_devices_gate_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    room, device = Speaking(), Speaking()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "listener.sock").touch()
+
+    def kill(pid: int, signum: int) -> None:
+        answer_requests(room, None, run_dir, {"aabbccddeeff": (device, None)})
+
+    monkeypatch.setattr(control, "resolve_repo_path", lambda path: tmp_path / path)
+    monkeypatch.setattr(control, "listener_pid", lambda: 4242)
+    monkeypatch.setattr(control, "is_listener", lambda pid: True)
+    monkeypatch.setattr(os, "kill", kill)
+    assert control.main(["hold", "--seconds", "3", "--source", "aabbccddeeff"]) == 0
+    assert device.closed and not room.closed
+    assert control.main(["hold", "--seconds", "3"]) == 0
+    assert room.closed

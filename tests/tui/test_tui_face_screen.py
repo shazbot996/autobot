@@ -62,7 +62,7 @@ def turn(text: str, stretch: int) -> dict[str, Any]:
         "event": "turn",
         "stretch": stretch,
         "text": text,
-        "source": "local:tiny.en",
+        "transcriber": "local:tiny.en",
         "at": AT,
     }
 
@@ -258,7 +258,9 @@ def test_off_the_nuc_the_face_opens_with_its_audio_idle(tmp_path: Path) -> None:
     assert harness.run() == 0
     screen = harness.screen
     assert screen.saw("═ Face ")
-    assert screen.saw(OFF_NUC)
+    # The face is a view of the daemon's session: it opens the same on any
+    # machine, and refuses nothing, because it opens nothing (DK-34).
+    assert not screen.saw(OFF_NUC)
     assert screen.saw("OFF")
     assert screen.saw(PROMPT)
     # Nothing was opened and nothing was rendered.
@@ -284,6 +286,8 @@ def test_an_agents_view_scrolls_with_the_monitors_keys(tmp_path: Path) -> None:
         assert isinstance(view, FaceScreen)
         # An agent's running view is shown, as it is while the agent runs.
         view._level = Position("agents", "time", "running")
+        # Its answer's linger is not over: the session's screen is not home.
+        view.model.at_home = False
         for number in range(1, 31):
             view.model.detail.append(f"detail line {number}")
 
@@ -462,8 +466,10 @@ def test_the_protagonist_walks_the_tree_as_the_session_moves(
         assert "┌─ Skills " in top
         assert top.index("┌─ Skills ") < top.index("┌─ Map ")
         skills = panel_rows(shot, "Skills")
-        always = next(i for i, row in enumerate(skills) if "Always" in row)
-        assert "● cancel" in skills[always + 1]
+        # Cancel and Go back come last; in a small terminal the `Always`
+        # heading above them is the first thing to go.
+        bullets = [row for row in skills if "●" in row]
+        assert "● cancel" in bullets[-2] and "● go back" in bullets[-1]
         mapped = "\n".join(map_rows(shot))
         for text in ("Always", "Reflexes", "stop talking", "check progress"):
             assert text not in mapped, text
@@ -501,13 +507,14 @@ def test_while_an_agent_runs_the_panel_is_its_view_and_no_map(tmp_path: Path) ->
         lambda: harness.events.feed(*woke(1)),
         -1,
         lambda: harness.events.feed(turn("what time is it", 2)),
-        *[frame] * 10,
+        *[frame] * 5,
         lambda: shots.append(harness.screen.text()),
-        # The answer stays readable after the agent has ended...
-        *[frame] * 100,
+        # The answer, spoken in under 4 s, stays readable after the agent has
+        # ended, for the time agent's linger of 2 s...
+        *[frame] * 40,
         lambda: shots.append(harness.screen.text()),
         # ...and then the protagonist is back on the map, at the root.
-        *[frame] * 150,
+        *[frame] * 30,
         lambda: shots.append(harness.screen.text()),
         ESC,
         "q",
@@ -541,7 +548,8 @@ def test_a_wake_ends_the_lingering_view_at_once(tmp_path: Path) -> None:
         lambda: harness.events.feed(*woke(1)),
         -1,
         lambda: harness.events.feed(turn("time", 2)),
-        *[frame] * 80,
+        # The answer has been spoken, and its view lingers.
+        *[frame] * 45,
         lambda: shots.append(harness.screen.text()),
         lambda: harness.events.feed(*woke(3)),
         frame,
@@ -678,7 +686,8 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
     ]
     assert harness.run() == 0
     # The five configured reflexes, under their heading, each asking first,
-    # and Cancel under `Always`, in the Skills panel and not on the map.
+    # and Cancel and Go back under `Always`, in the Skills panel and not on
+    # the map.
     listed = skills_text(shots[0])
     assert listed.startswith("Reflexes ")
     for phrase in (
@@ -689,7 +698,7 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
         "server status",
     ):
         assert f"● {phrase} ?" in listed, phrase
-    assert listed.endswith("Always ● cancel")
+    assert listed.endswith("Always ● cancel ● go back / go home")
     # The reflex heard, lit, with its recognition time and its window
     # counting down.
     theme = harness.app.canvas.theme
@@ -844,10 +853,10 @@ def test_a_disabled_skill_is_shown_disabled(tmp_path: Path) -> None:
         FACE,
         -1,
         look,
-        lambda: face().model.context.disable_skill("reflex:quiet"),
+        lambda: harness.daemon.model.context.disable_skill("reflex:quiet"),
         -1,
         look,
-        lambda: face().model.context.enable_skill("reflex:quiet"),
+        lambda: harness.daemon.model.context.enable_skill("reflex:quiet"),
         -1,
         look,
         ESC,
@@ -863,3 +872,57 @@ def test_a_disabled_skill_is_shown_disabled(tmp_path: Path) -> None:
     assert (mark, attr) == ("x", theme.dim)
     assert text.startswith("x stop talking ?") and text.endswith(" off")
     assert enabled == before
+
+
+# --- the face is a view of the daemon's session (DK-34) ---------------------------------
+
+
+@pytest.mark.parametrize(("rows", "cols"), [(22, 72), (40, 120)])
+def test_with_the_daemon_down_the_header_says_so_and_the_idle_face_is_drawn(
+    tmp_path: Path, rows: int, cols: int
+) -> None:
+    harness = make_harness(tmp_path, [], hostname="nuc", rows=rows, cols=cols)
+    shots: list[str] = []
+
+    def down() -> None:
+        harness.daemon.down = True
+
+    harness.screen.keys = [
+        FACE,
+        -1,
+        lambda: shots.append(harness.screen.text()),
+        down,
+        -1,
+        lambda: shots.append(harness.screen.text()),
+        ESC,
+        "q",
+    ]
+    assert harness.run() == 0
+    up, gone = shots
+    header = next(line for line in gone.splitlines() if " FACE " in line)
+    assert header.rstrip("║ ").endswith("daemon down")
+    assert "daemon down" not in up
+    # The same four panels stand, with the idle face in them.
+    for panel in ("┌─ Summary ", "┌─ autobot ", "┌─ Skills ", "┌─ Map "):
+        assert panel in up and panel in gone
+    assert "The listener is down: nothing is being heard." in gone
+
+
+def test_the_face_opens_no_device_and_runs_no_command(tmp_path: Path) -> None:
+    """It runs no router, agent, speaker or capture: the daemon does (DK-34)."""
+    harness = make_harness(tmp_path, [], hostname="nuc")
+    harness.daemon.down = True
+    harness.screen.keys = [
+        FACE,
+        -1,
+        lambda: harness.events.feed(*woke(1)),
+        -1,
+        -1,
+        ESC,
+        "q",
+    ]
+    assert harness.run() == 0
+    # With no daemon nothing answers the wake: no stream, no voice, no command.
+    assert harness.audio.streams == [] and harness.audio.played == []
+    assert harness.voice.calls == []
+    assert harness.runner.calls == [] and harness.runner.sessions == []

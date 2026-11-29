@@ -18,6 +18,7 @@ from autobot.tui.state import (
     leftover_model,
     listener_state,
     model_path,
+    parse_daemon_status,
     parse_listener_status,
 )
 from autobot.tui.ui import theme_roles
@@ -138,13 +139,14 @@ def test_the_precedence(tmp_path: Path) -> None:
     assert state(config(tmp_path), tmp_path) is State.UNTRAINED
 
 
-def test_the_five_values() -> None:
+def test_the_six_values() -> None:
     assert [value.value for value in State] == [
         "untrained",
         "recording",
         "candidate ready",
         "installed",
         "listener down",
+        "daemon down",
     ]
 
 
@@ -179,3 +181,39 @@ def test_the_candidate_is_looked_for_where_the_training_writes_it(
 )
 def test_parse_listener_status(output: str, running: bool) -> None:
     assert parse_listener_status(output) is running
+
+
+# --- the daemon is the brain: without it nothing answers (DK-34) ---------------------
+
+
+def test_daemon_down_when_a_model_is_installed_the_listener_runs_and_the_daemon_does_not(
+    tmp_path: Path,
+) -> None:
+    cfg = config(tmp_path, OPENWAKEWORD)
+    # Nothing installed: the daemon is beside the point.
+    assert listener_state(cfg, tmp_path, False, False, True, False) is State.UNTRAINED
+    model(tmp_path)
+    assert listener_state(cfg, tmp_path, False, False, True, False) is State.DAEMON_DOWN
+    assert listener_state(cfg, tmp_path, False, False, True, True) is State.INSTALLED
+    # The listener being down comes first: it is the nearer trouble.
+    assert (
+        listener_state(cfg, tmp_path, False, False, False, False) is State.LISTENER_DOWN
+    )
+    # A recording session and a candidate still come before either.
+    assert listener_state(cfg, tmp_path, False, True, True, False) is State.RECORDING
+    assert (
+        listener_state(cfg, tmp_path, True, False, True, False) is State.CANDIDATE_READY
+    )
+    assert describe(State.DAEMON_DOWN) == (
+        "daemon down: the listener runs but the daemon does not, so nothing "
+        "answers: see Deck."
+    )
+    assert BADGE_ROLES[State.DAEMON_DOWN] == "badge_error"
+
+
+def test_the_daemons_status_is_read_from_its_json() -> None:
+    assert parse_daemon_status('{"running": true, "sessions": []}') is True
+    assert parse_daemon_status('{"running": false}') is False
+    # Anything else is not known, and not known is not down.
+    for output in ("", "daemon: running", "[]", '{"running": "yes"}', "{}"):
+        assert parse_daemon_status(output) is None

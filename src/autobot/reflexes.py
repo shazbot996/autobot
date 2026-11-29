@@ -93,6 +93,25 @@ def match_reflex(
     return None
 
 
+def match_call(
+    transcript: str, wake_phrases: Sequence[str], phrases: Sequence[str]
+) -> str | None:
+    """The phrase of `phrases` that `transcript` calls after a wake phrase, said alone.
+
+    The same rule as `match_reflex`, for words that are not reflexes: the
+    home words, "autobot, go back". None when it is none of them.
+    """
+    heard = _compact(transcript)
+    if not heard:
+        return None
+    wakes = [wake for wake in (_compact(phrase) for phrase in wake_phrases) if wake]
+    for phrase in phrases:
+        compact = _compact(phrase)
+        if compact and any(heard == wake + compact for wake in wakes):
+            return phrase
+    return None
+
+
 def scrub(
     text: str, wake_phrases: Sequence[str], reflexes: Sequence[ReflexConfig]
 ) -> str:

@@ -155,8 +155,8 @@ import threading
 import time
 import wave
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from types import FrameType
@@ -183,9 +183,10 @@ from autobot.listener.detector import (
     utc_now,
 )
 from autobot.listener.echo_cancel import require_nodes
-from autobot.listener.engines.text_match import shared_transcriber
+from autobot.listener.engines.text_match import Transcriber, shared_transcriber
 from autobot.listener.events import (
     SOCKET_PATH,
+    SOURCE_ROOM,
     AlreadyRunningError,
     Event,
     EventPublisher,
@@ -201,6 +202,7 @@ from autobot.listener.fanout import (
 from autobot.listener.models import ModelMissingError, enforce_offline
 from autobot.listener.reflex import CONSUMER_REFLEX, ReflexListener
 from autobot.listener.session import STT_READY, STT_STATES, SessionCapture
+from autobot.listener.sources import SOURCES_SOCKET_PATH, RemoteSource, SourcesServer
 from autobot.listener.vad import SileroVad, SpeechGate, VadError
 from autobot.server.client import ServerClient
 from autobot.server.hints import build_hints
@@ -501,9 +503,12 @@ class Pipeline:
         )
 
 
-def build_pipeline(config: Config) -> Pipeline:
-    """The gate and one detector per configured wake phrase."""
-    gate = SpeechGate(SileroVad(config.audio.sample_rate))
+def build_pipeline(config: Config, vad: SileroVad | None = None) -> Pipeline:
+    """The gate and one detector per configured wake phrase.
+
+    `vad` is the VAD the gate scores with; a new one is loaded when none is given.
+    """
+    gate = SpeechGate(vad or SileroVad(config.audio.sample_rate))
     detectors = [build_detector(phrase, config.audio) for phrase in config.wake_phrases]
     names = [(phrase.phrase, phrase.kind) for phrase in config.wake_phrases]
     return Pipeline(gate, detectors, names)
@@ -919,6 +924,13 @@ class Listening:
         self.publish_turns()
         return events
 
+    def publish_ready(self) -> None:
+        """Publish what the source's own threads have ready: reflexes, then turns."""
+        if self.reflexes is not None:
+            for ready in self.reflexes.drain():
+                self._publish(ready)
+        self.publish_turns()
+
     def publish_turns(self) -> None:
         """Publish the turns the session's capture has ready."""
         if self.session is not None:
@@ -1032,12 +1044,37 @@ def request_files_cleared(run_dir: Path) -> Iterator[None]:
         clear_request_files(run_dir)
 
 
+# A source's speaking gate and its session's capture, for a request.
+type Held = tuple[Speaking, SessionCapture | None]
+
+
 def answer_request(
-    request: str, speaking: Speaking, session: SessionCapture | None
+    request: str,
+    speaking: Speaking,
+    session: SessionCapture | None,
+    sources: Mapping[str, Held] | None = None,
 ) -> None:
-    """Do what one request asks. Never raises: one that cannot be done is logged."""
+    """Do what one request asks. Never raises: one that cannot be done is logged.
+
+    A request may end in the source it is for (DK-16): `hold S [source]`,
+    `session keep ready|off [source]`, `session close [source]`. Without
+    one it is for the room, whose gate and capture are `speaking` and
+    `session`; `sources` are the devices', by name. A request for a source
+    that is gone is logged and changes nothing.
+    """
     words = request.split()
     shown = " ".join(words)[:60]
+    expected = {REQUEST_HOLD: 2, REQUEST_SESSION: 3}.get(words[0] if words else "", 0)
+    if words[:2] == [REQUEST_SESSION, SESSION_CLOSE]:
+        expected = 2
+    if expected and len(words) == expected + 1:
+        name = words.pop()
+        if name != SOURCE_ROOM:
+            found = (sources or {}).get(name)
+            if found is None:
+                log(f"request refused: no source {name[:20]}")
+                return
+            speaking, session = found
     if words[:1] == [REQUEST_HOLD] and len(words) <= 2:
         try:
             seconds = parse_hold_seconds(words[1] if len(words) == 2 else "")
@@ -1064,7 +1101,10 @@ def answer_request(
 
 
 def answer_requests(
-    speaking: Speaking, session: SessionCapture | None, run_dir: Path
+    speaking: Speaking,
+    session: SessionCapture | None,
+    run_dir: Path,
+    sources: Mapping[str, Held] | None = None,
 ) -> None:
     """Take every request waiting in `run_dir`, oldest first, and remove each file.
 
@@ -1078,9 +1118,180 @@ def answer_requests(
             request = path.read_text(errors="replace")
         except OSError:
             continue
-        answer_request(request, speaking, session)
+        answer_request(request, speaking, session, sources)
         with contextlib.suppress(OSError):
             path.unlink()
+
+
+@dataclass(frozen=True)
+class Shared:
+    """The models every source is heard through, loaded once (DK-16)."""
+
+    # The room's VAD: a device's shares its loaded model, with a state of its own.
+    vad: SileroVad
+    # The one `tiny.en`, whatever the wake kind (EC-5).
+    transcriber: Transcriber
+
+
+def share_models(config: Config) -> Shared:
+    """Load what every source shares."""
+    return Shared(SileroVad(config.audio.sample_rate), shared_transcriber())
+
+
+@dataclass
+class Source:
+    """Everything the listener keeps for one source it hears (DK-16).
+
+    The room, heard by the NUC's microphone, and each device the deck
+    relays have one each: a pipeline with its gate and detectors, the
+    stretches' bookkeeping, a speaking gate, a reflex listener, a session's
+    capture, and the path a frame takes through them. Nothing of one
+    source's state is another's: a hold, a wake, a reflex and a session
+    belong to the source they came from.
+    """
+
+    name: str
+    pipeline: Pipeline
+    recent: RecentAudio
+    speaking: Speaking
+    reflexes: ReflexListener
+    reflex_gate: SpeechGate
+    session: SessionCapture
+    listening: Listening
+
+    def open(self) -> None:
+        """Start the source's own threads: the reflex listener's and the capture's."""
+        self.reflexes.__enter__()
+        self.session.__enter__()
+
+    def close(self) -> None:
+        """Stop the source's threads; a session open on it is closed."""
+        self.session.__exit__(None, None, None)
+        self.reflexes.__exit__(None, None, None)
+
+    @property
+    def held(self) -> Held:
+        return self.speaking, self.session
+
+
+def named(publish: Publish, name: str) -> Publish:
+    """`publish`, with every event marked as the source `name`'s."""
+    if name == SOURCE_ROOM:
+        return publish
+    return lambda event: publish(replace(event, source=name))
+
+
+def build_source(
+    config: Config,
+    name: str,
+    shared: Shared,
+    publish: Publish,
+    *,
+    ack: AckPlayer | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Source:
+    """The source `name`: its own state over the shared models (DK-16).
+
+    `ack` is the acknowledgement's player, the room's only: the NUC's
+    speaker is the room's, and a device is acknowledged by the daemon, on
+    the device (plan choice 9).
+    """
+    vad = (
+        shared.vad if name == SOURCE_ROOM else SileroVad.with_shared_session(shared.vad)
+    )
+    pipeline = build_pipeline(config, vad)
+    recent = RecentAudio.for_config(config)
+    frame_seconds = config.audio.frame_samples / config.audio.sample_rate
+    reflex_gate = pipeline.default_gate()
+    session = build_session(config, pipeline, reflex_gate)
+    reflexes = ReflexListener.for_config(
+        config,
+        reflex_gate,
+        shared.transcriber,
+        pending_frames=queue_frames(config),
+        max_stretch_frames=round(MAX_STRETCH_SECONDS / frame_seconds),
+        on_stretch=session.heard,
+    )
+    speaking = Speaking(clock)
+    listening = Listening(
+        pipeline,
+        recent,
+        speaking,
+        named(publish, name),
+        reflexes=reflexes,
+        reflex_gate=reflex_gate,
+        ack=ack,
+        session=session,
+    )
+    return Source(
+        name, pipeline, recent, speaking, reflexes, reflex_gate, session, listening
+    )
+
+
+class Devices:
+    """The devices' sources: opened as they connect, heard, dropped when they close."""
+
+    def __init__(
+        self,
+        server: SourcesServer,
+        build: Callable[[str], Source],
+        frame_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._server = server
+        self._build = build
+        self._frame_seconds = frame_seconds
+        self._clock = clock
+        self._live: dict[str, tuple[RemoteSource, Source]] = {}
+
+    @property
+    def held(self) -> dict[str, Held]:
+        """Each live device's gate and capture, for the requests."""
+        return {name: source.held for name, (_feed, source) in self._live.items()}
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(self._live)
+
+    def source(self, name: str) -> Source | None:
+        found = self._live.get(name)
+        return found[1] if found is not None else None
+
+    def hear(self) -> None:
+        """One pass: take new connections, hear every frame waiting, drop the closed."""
+        for opened in self._server.poll():
+            replaced = self._live.pop(opened.name, None)
+            if replaced is not None:
+                replaced[1].close()
+            source = self._build(opened.name)
+            source.open()
+            self._live[opened.name] = (opened, source)
+            log(f"source {opened.name}: open")
+        for name, (feed, source) in list(self._live.items()):
+            frames = feed.drain()
+            now = self._clock()
+            for index, frame in enumerate(frames):
+                # The frames behind this one were captured after it, one apart.
+                behind = len(frames) - 1 - index
+                source.listening.frame(frame, now - behind * self._frame_seconds)
+            source.listening.publish_ready()
+            if feed.finished:
+                source.close()
+                del self._live[name]
+                log(f"source {name}: closed")
+
+    def close(self) -> None:
+        for _feed, source in self._live.values():
+            source.close()
+        self._live = {}
+
+    def dropped(self) -> list[tuple[str, int]]:
+        """Each device's frames dropped, for the drop report."""
+        drops: list[tuple[str, int]] = []
+        for name, (feed, source) in self._live.items():
+            drops.append((name, feed.consumer.dropped))
+            drops.append((f"{name}:{CONSUMER_REFLEX}", source.reflexes.dropped))
+        return drops
 
 
 def run(
@@ -1095,21 +1306,8 @@ def run(
     `request`, by `SIGUSR2`, when a request waits in the request directory.
     """
     debug = bool(os.environ.get(DEBUG_ENV_VAR))
-    pipeline = build_pipeline(config)
-    recent = RecentAudio.for_config(config)
+    shared = share_models(config)
     frame_seconds = config.audio.frame_samples / config.audio.sample_rate
-    # The shared `tiny.en`, whatever the wake kind (EC-5).
-    reflex_gate = pipeline.default_gate()
-    session = build_session(config, pipeline, reflex_gate)
-    reflexes = ReflexListener.for_config(
-        config,
-        reflex_gate,
-        shared_transcriber(),
-        pending_frames=queue_frames(config),
-        max_stretch_frames=round(MAX_STRETCH_SECONDS / frame_seconds),
-        on_stretch=session.heard,
-    )
-    speaking = Speaking()
     run_dir = resolve_repo_path(SNAPSHOT_REQUEST).parent
     needs_ack = any(phrase.target == TARGET_ACK for phrase in config.wake_phrases)
     ack = (
@@ -1133,29 +1331,35 @@ def run(
         # We hold the socket by now, so the files are nobody else's.
         snapshot_files_cleared(run_dir),
         request_files_cleared(run_dir),
+        # Where the daemon relays each device's microphone (DK-16).
+        SourcesServer(
+            resolve_repo_path(SOURCES_SOCKET_PATH),
+            config.audio.frame_samples,
+            queue_frames(config),
+        ) as remote,
         Microphone(config.audio) as microphone,
     ):
+        # The room: the microphone, and the only source that is acknowledged
+        # on the NUC's speaker.
+        room = build_source(config, SOURCE_ROOM, shared, publisher.publish, ack=ack)
+        pipeline, recent, speaking = room.pipeline, room.recent, room.speaking
+        reflexes, session, listening = room.reflexes, room.session, room.listening
+        devices = Devices(
+            remote,
+            lambda name: build_source(config, name, shared, publisher.publish),
+            frame_seconds,
+        )
         fanout = FanOut(microphone)
         capacity = queue_frames(config)
         wake_feed = fanout.add(CONSUMER_WAKE, capacity)
         recent_feed = fanout.add(CONSUMER_RECENT, capacity)
         levels = LevelPublisher(fanout.add(CONSUMER_LEVEL, capacity))
         reporter = DropReporter()
-        listening = Listening(
-            pipeline,
-            recent,
-            speaking,
-            publisher.publish,
-            reflexes=reflexes,
-            reflex_gate=reflex_gate,
-            ack=ack,
-            session=session,
-        )
         try:
             with fanout, reflexes, session:
                 log(
                     f"{READY_MESSAGE} on {microphone.device_name!r} for {phrases}; "
-                    f"events on {SOCKET_PATH}"
+                    f"events on {SOCKET_PATH}; devices on {SOURCES_SOCKET_PATH}"
                 )
                 was_in_speech = False
                 while not stop.is_set():
@@ -1168,9 +1372,11 @@ def run(
                         )
                     if request is not None and request.is_set():
                         request.clear()
-                        answer_requests(speaking, session, run_dir)
+                        answer_requests(speaking, session, run_dir, devices.held)
                     if reporter.due():
-                        _log_drops(fanout, reflexes)
+                        _log_drops(fanout, reflexes, devices)
+                    # Every device's frames, between two of the room's.
+                    devices.hear()
                     level = levels.drain()
                     if level is not None:
                         publisher.publish(level)
@@ -1196,7 +1402,8 @@ def run(
                         _log_debug(pipeline, was_in_speech)
                         was_in_speech = pipeline.gate.in_speech
         finally:
-            _log_drops(fanout, reflexes)
+            _log_drops(fanout, reflexes, devices)
+            devices.close()
         voiced = 100.0 * pipeline.voiced_frames / max(1, pipeline.frames)
         log(
             f"heard {pipeline.stretches} stretches of speech; "
@@ -1243,8 +1450,14 @@ def queue_frames(config: Config) -> int:
     return max(1, round(QUEUE_SECONDS * per_second))
 
 
-def _log_drops(fanout: FanOut, reflexes: ReflexListener) -> None:
-    for line in drop_report([*fanout.dropped(), (CONSUMER_REFLEX, reflexes.dropped)]):
+def _log_drops(
+    fanout: FanOut, reflexes: ReflexListener, devices: Devices | None = None
+) -> None:
+    """The drop report: the room's consumers, then each device's, by name."""
+    dropped = [*fanout.dropped(), (CONSUMER_REFLEX, reflexes.dropped)]
+    if devices is not None:
+        dropped += devices.dropped()
+    for line in drop_report(dropped):
         log(line)
 
 

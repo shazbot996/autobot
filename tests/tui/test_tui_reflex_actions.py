@@ -135,7 +135,7 @@ def turn(text: str, stretch: int) -> dict[str, Any]:
         "event": "turn",
         "stretch": stretch,
         "text": text,
-        "source": "local:tiny.en",
+        "transcriber": "local:tiny.en",
         "at": AT,
     }
 
@@ -533,7 +533,8 @@ def test_check_progress_is_spoken_between_two_sentences(tmp_path: Path) -> None:
 
 
 def test_an_aside_moves_the_core_agents_listen_deadline(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, SIDE_TASKS)
+    # Mother set to time out, so that she has a deadline to move.
+    rig = Rig(tmp_path, SIDE_TASKS + '[[agents]]\nname = "mother"\nstays = false\n')
     core = rig.core_turn()
     until(rig, lambda: core.stage == "listening")
     listen = rig.face.config.server.core_listen_seconds

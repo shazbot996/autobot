@@ -40,6 +40,7 @@ def candidate_hints(config: Config) -> Iterable[str]:
     yield from config.words.yes
     yield from config.words.no
     yield from config.words.actions
+    yield from config.words.home
 
 
 def build_hints(config: Config) -> tuple[str, ...]:

@@ -30,6 +30,7 @@ from autobot.agents.tree import Node, Tree
 from autobot.config import (
     AGENT_INTRODUCE,
     AGENT_MODELS,
+    LINGER_SECONDS_MAX,
     PERSONA_MOTHER,
     PERSONA_REFLEX,
     AgentConfig,
@@ -80,6 +81,17 @@ def limit_complaint(text: str) -> str | None:
     typed = text.strip()
     if not _WHOLE.fullmatch(typed) or int(typed) <= 0:
         return "a limit is a positive whole number"
+    return None
+
+
+def linger_complaint(text: str) -> str | None:
+    """`linger_seconds`: a number of seconds from 0 to `LINGER_SECONDS_MAX`."""
+    try:
+        seconds = float(text.strip())
+    except ValueError:
+        return "a linger is a number of seconds"
+    if not 0 <= seconds <= LINGER_SECONDS_MAX:
+        return f"a linger is from 0 to {LINGER_SECONDS_MAX:g} seconds"
     return None
 
 
@@ -189,7 +201,7 @@ class Field:
     # One of READ_ONLY, TEXT, TOGGLE, MULTI_LINE, LIST, SECRET, CHOICE.
     kind: str
     # What the definition holds now; for a secret, the secret's name only.
-    value: str | int | bool = ""
+    value: str | int | float | bool = ""
     # The key of the `[[agents]]` table the field writes; empty when it writes none.
     key: str = ""
     # The number of the agent's `[[agents]]` table in the config file.
@@ -280,6 +292,8 @@ class Field:
             raise ValueError(f"{self.label} is not written to the config file")
         if isinstance(self.value, int):
             return Change(TABLE, self.key, int(text.strip()), self.index)
+        if isinstance(self.value, float):
+            return Change(TABLE, self.key, float(text.strip()), self.index)
         return Change(TABLE, self.key, text.strip(), self.index)
 
 
@@ -300,6 +314,9 @@ def _setting(key: str, definition: AgentConfig, index: int) -> Field:
         return Field("API key", SECRET, value, note=SECRET_NOTE)
     if key == "commands":
         return Field(key, MULTI_LINE, value, key, index)
+    if key == "stays":
+        # Mother's: her session stays until a home word or a cancel.
+        return Field("Stays until sent home", TOGGLE, value, key, index)
     checks: dict[str, Complaint] = {
         "zip_code": zip_code_complaint,
         "daily_limit": limit_complaint,
@@ -403,6 +420,18 @@ def fields(
             "voice",
             index,
             choices=tuple(personas),
+        )
+    )
+    # How long its answer stays on the screen once it has finished, before
+    # the screen goes home to the map.
+    rows.append(
+        Field(
+            "Linger seconds",
+            TEXT,
+            definition.linger_seconds,
+            "linger_seconds",
+            index,
+            check=linger_complaint,
         )
     )
     rows += [_setting(key, definition, index) for key in agent.settings]

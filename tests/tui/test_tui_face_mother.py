@@ -207,7 +207,7 @@ def woke(stretch: int) -> list[dict[str, Any]]:
 
 
 def turn(text: str, stretch: int) -> dict[str, Any]:
-    return event("turn", stretch=stretch, text=text, source="local:tiny.en")
+    return event("turn", stretch=stretch, text=text, transcriber="local:tiny.en")
 
 
 def run_mother(

@@ -29,7 +29,7 @@ DEFAULTS = WordsConfig()
 
 
 @pytest.mark.parametrize(("rows", "cols"), [(MIN_HEIGHT, MIN_WIDTH), (40, 120)])
-def test_the_screen_shows_the_three_lists_with_their_defaults(
+def test_the_screen_shows_the_four_lists_with_their_defaults(
     tmp_path: Path, rows: int, cols: int
 ) -> None:
     harness = make_harness(tmp_path, [*OPEN, -1, ESC, "q"], rows=rows, cols=cols)
@@ -45,9 +45,10 @@ def test_the_screen_shows_the_three_lists_with_their_defaults(
         "1  Yes words: yes, yeah, yep, yup, sure, okay, ok,",
         "2  No words: no, nope, nah, no way, negative, stop, don't, nev",
         "3  Global action keywords: cancel",
-        "4  Try a word...",
-        "5  Back",
-        "Action keywords are tried first, then no words, then yes words.",
+        "4  Home words: go back, go home",
+        "5  Try a word...",
+        "6  Back",
+        "Home words alone first, then action keywords, no, yes.",
         "(type a sentence to see which list it hits)",
     ):
         assert screen.saw(text), text
@@ -100,7 +101,7 @@ def test_a_typed_list_is_trimmed_lower_cased_and_freed_of_duplicates(
         *OPEN,
         "3",
         CLEAR,
-        *typed(" Cancel ,  Go  Back, cancel,, "),
+        *typed(" Cancel ,  Stop  It, cancel,, "),
         ENTER,
         -1,
         ESC,
@@ -108,8 +109,8 @@ def test_a_typed_list_is_trimmed_lower_cased_and_freed_of_duplicates(
     ]
     harness = make_harness(tmp_path, keys)
     assert harness.run() == 0
-    assert 'actions = ["cancel", "go back"]' in harness.config_text()
-    assert harness.screen.saw("3  Global action keywords: cancel, go back")
+    assert 'actions = ["cancel", "stop it"]' in harness.config_text()
+    assert harness.screen.saw("3  Global action keywords: cancel, stop it")
 
 
 def test_a_word_of_another_list_is_refused_in_one_line(tmp_path: Path) -> None:
@@ -142,8 +143,8 @@ def test_an_empty_list_is_refused(tmp_path: Path) -> None:
 
 def test_a_sentence_is_tried_against_the_lists(tmp_path: Path) -> None:
     keys: list[Key] = [*OPEN]
-    for sentence in ("you betcha", "nah", "please cancel", "maybe"):
-        keys += ["4", CLEAR, *typed(sentence), ENTER, -1]
+    for sentence in ("you betcha", "nah", "please cancel", "Go back.", "maybe"):
+        keys += ["5", CLEAR, *typed(sentence), ENTER, -1]
     keys += [ESC, "q"]
     harness = make_harness(tmp_path, keys)
     assert harness.run() == 0
@@ -152,6 +153,7 @@ def test_a_sentence_is_tried_against_the_lists(tmp_path: Path) -> None:
         ("you betcha", 'yes word "you betcha": answers yes'),
         ("nah", 'no word "nah": answers no'),
         ("please cancel", 'global action keyword "cancel": leaves what runs'),
+        ("Go back.", 'home word "go back": ends the session and goes home'),
         ("maybe", NO_MATCH),
     ):
         assert screen.saw(f'Tried: "{sentence}"'), sentence
@@ -160,7 +162,7 @@ def test_a_sentence_is_tried_against_the_lists(tmp_path: Path) -> None:
 
 
 def test_back_returns_to_the_main_menu(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [*OPEN, -1, "5", -1, "q"])
+    harness = make_harness(tmp_path, [*OPEN, -1, "6", -1, "q"])
     assert harness.run() == 0
     assert "Word lists: " not in harness.screen.frames[-1]
     assert "What each list is for" not in harness.screen.frames[-1]
@@ -206,3 +208,6 @@ def test_describe_says_which_list_a_sentence_hits() -> None:
     assert describe("yes, no", DEFAULTS).startswith('no word "no"')
     assert describe("maybe", DEFAULTS) == NO_MATCH
     assert describe("cancellation", DEFAULTS) == NO_MATCH
+    # A home word counts said alone, and not inside a sentence.
+    assert describe("Go home!", DEFAULTS).startswith('home word "go home"')
+    assert describe("go back to the weather", DEFAULTS) == NO_MATCH

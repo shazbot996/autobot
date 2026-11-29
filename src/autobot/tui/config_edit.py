@@ -24,6 +24,11 @@ block. A multi-line string of another key is skipped whole, so a line inside
 it is never taken for a key. Anything else (a multi-line literal string, a
 dotted key, an array over several lines) fails with a `ConfigEditError`
 instead of being written.
+
+One entry of an array of tables is also added and removed whole
+(`append_table`, `remove_table`), which is how the Deck screen keeps
+`[[devices]]` (DK-35). Both are verified the same way before the file is
+replaced.
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ import os
 import re
 import tempfile
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -304,6 +309,165 @@ def apply_changes(text: str, changes: Sequence[Change]) -> str:
     return new_text
 
 
+def _lines(text: str) -> list[str]:
+    """The lines of `text` with their endings, the last one ended too."""
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    return lines
+
+
+def _last_content(lines: Sequence[str], start: int, end: int) -> int:
+    """The last line from `start` to `end` that is a key's, not a comment or blank.
+
+    `start - 1`, the header's line, when the table holds none. A multi-line
+    string counts whole, so a line inside it is never taken for a comment.
+    """
+    last = start - 1
+    number = start
+    while number < end:
+        body = lines[number].rstrip("\r\n")
+        assignment = _ANY_KEY.match(body)
+        opener = body[assignment.end() : assignment.end() + 3] if assignment else ""
+        block = None
+        if opener in _MULTI_LINE and assignment:
+            block = _block_end(lines[:end], number, assignment.end() + 3, opener)
+        if block is not None:
+            last = number = block[0]
+        elif body.strip() and not body.lstrip().startswith("#"):
+            last = number
+        number += 1
+    return last
+
+
+def _entry_count(lines: Sequence[str], table: str) -> int:
+    """How many `[[table]]` headers the file holds."""
+    count = 0
+    for line in lines:
+        match = _HEADER.match(line)
+        if match and match.group(1) == "[[" and match.group(2) == table:
+            count += 1
+    return count
+
+
+def _example_end(lines: Sequence[str], table: str) -> int | None:
+    """The line after the comment block that shows `[[table]]` as an example.
+
+    None when the file has no such comment. A first entry is written under
+    it, so the entries stand where the file explains them.
+    """
+    example = re.compile(rf"^\s*#\s*\[\[\s*{re.escape(table)}\s*\]\]\s*$")
+    for number, line in enumerate(lines):
+        if example.match(line):
+            end = number + 1
+            while end < len(lines) and lines[end].lstrip().startswith("#"):
+                end += 1
+            return end
+    return None
+
+
+def append_table(text: str, table: str, values: Mapping[str, Scalar]) -> str:
+    """Return `text` with one more `[[table]]` entry holding `values`. Does not verify.
+
+    The entry goes after the last entry of the array; when there is none,
+    under the comment that shows one as an example; and at the end of the
+    file when there is no such comment either. A comment that stands above
+    the next table stays with that table.
+    """
+    lines = _lines(text)
+    entry = [f"[[{table}]]\n"]
+    entry.extend(f"{key} = {format_value(value)}\n" for key, value in values.items())
+    count = _entry_count(lines, table)
+    if count:
+        span = _table_span(lines, Change(table, "", "", count - 1))
+        assert span is not None
+        at = _last_content(lines, *span) + 1
+    else:
+        at = _example_end(lines, table) or len(lines)
+    before = ["\n"] if at > 0 and lines[at - 1].strip() else []
+    after = ["\n"] if at < len(lines) and lines[at].strip() else []
+    lines[at:at] = [*before, *entry, *after]
+    return "".join(lines)
+
+
+def remove_table(text: str, table: str, index: int) -> str:
+    """Return `text` without entry `index` of `[[table]]`. Does not verify.
+
+    The entry's header and its keys go, with one of the blank lines around
+    them. A comment above the entry, and one above the next table, stay.
+    """
+    lines = _lines(text)
+    span = _table_span(lines, Change(table, "", "", index))
+    if span is None:
+        raise ConfigEditError(f"no [[{table}]] entry #{index + 1} in the config file")
+    first = span[0] - 1
+    last = _last_content(lines, *span)
+    del lines[first : last + 1]
+    blank_before = first == 0 or not lines[first - 1].strip()
+    if blank_before and first < len(lines) and not lines[first].strip():
+        del lines[first]
+    elif blank_before and 0 < first == len(lines):
+        # The entry ended the file: the blank line that set it off goes too.
+        del lines[first - 1]
+    return "".join(lines)
+
+
+def _verified(text: str, new_text: str, expected: dict[str, object], what: str) -> str:
+    """`new_text`, once it parses to `expected` and is a valid configuration."""
+    try:
+        after = tomllib.loads(new_text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigEditError(
+            f"refusing to write: the edit would break the config file ({error})"
+        ) from None
+    if after != expected:
+        raise ConfigEditError(
+            f"refusing to write: the edit would change more than {what}"
+        )
+    parse_config(after)
+    return new_text
+
+
+def _parsed(text: str) -> dict[str, object]:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigEditError(f"the config file is not valid TOML: {error}") from None
+
+
+def apply_append(text: str, table: str, values: Mapping[str, Scalar]) -> str:
+    """Add one `[[table]]` entry to config text and verify the result.
+
+    Raises as `apply_changes` does.
+    """
+    expected = copy.deepcopy(_parsed(text))
+    entries = expected.setdefault(table, [])
+    if not isinstance(entries, list):
+        raise ConfigEditError(f"[[{table}]] is not an array of tables")
+    entries.append(dict(values))
+    return _verified(
+        text, append_table(text, table, values), expected, f"a new [[{table}]] entry"
+    )
+
+
+def apply_remove(text: str, table: str, index: int) -> str:
+    """Remove entry `index` of `[[table]]` from config text and verify the result.
+
+    Raises as `apply_changes` does.
+    """
+    expected = copy.deepcopy(_parsed(text))
+    entries = expected.get(table)
+    if not isinstance(entries, list) or not 0 <= index < len(entries):
+        raise ConfigEditError(f"no [[{table}]] entry #{index + 1} in the config file")
+    del entries[index]
+    if not entries:
+        # An array of tables with no entry is not in the file at all.
+        del expected[table]
+    return _verified(
+        text, remove_table(text, table, index), expected, f"[[{table}]] #{index + 1}"
+    )
+
+
 def write_atomic(path: Path, text: str) -> None:
     """Replace `path` with `text` through a temporary file and a rename."""
     target = path.resolve()
@@ -344,6 +508,18 @@ class ConfigStore:
 
     def update(self, *changes: Change) -> Config:
         """Write `changes` to the file and return the configuration it now holds."""
+        return self._rewrite(lambda text: apply_changes(text, changes))
+
+    def append(self, table: str, values: Mapping[str, Scalar]) -> Config:
+        """Add one `[[table]]` entry holding `values`; the configuration it now holds."""
+        return self._rewrite(lambda text: apply_append(text, table, values))
+
+    def remove(self, table: str, index: int) -> Config:
+        """Drop entry `index` of `[[table]]`; the configuration the file now holds."""
+        return self._rewrite(lambda text: apply_remove(text, table, index))
+
+    def _rewrite(self, edit: Callable[[str], str]) -> Config:
+        """Read the file, write what `edit` makes of its text, and load it again."""
         try:
             with self.path.open(encoding="utf-8", newline="") as handle:
                 text = handle.read()
@@ -351,7 +527,7 @@ class ConfigStore:
             raise ConfigError(f"config file not found: {self.path}") from None
         except (OSError, UnicodeDecodeError) as error:
             raise ConfigError(f"cannot read config file {self.path}: {error}") from None
-        new_text = apply_changes(text, changes)
+        new_text = edit(text)
         if new_text != text:
             try:
                 write_atomic(self.path, new_text)

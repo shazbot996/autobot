@@ -1,10 +1,11 @@
-"""The Word lists screen: the yes words, the no words and the global action keywords.
+"""The Word lists screen: the yes words, the no words, the action keywords, the home words.
 
 The `[words]` table of `config/autobot.toml` (`autobot.config.WordsConfig`)
-holds three lists every agent shares: the words that answer a confirmation
-yes, the words that answer it no (AG-13), and the global action keywords,
-which act at every level of the tree and are tried before the rules (AG-14).
-This screen shows the three lists, edits one as a line of words separated by
+holds four lists every agent shares: the words that answer a confirmation
+yes, the words that answer it no (AG-13), the global action keywords,
+which act at every level of the tree and are tried before the rules (AG-14),
+and the home words, which said alone end the session and go home.
+This screen shows the four lists, edits one as a line of words separated by
 commas, and tries a typed sentence against them, as a session would hear it
 (`autobot.agents.words`, `autobot.agents.confirm`). A word stands in one
 list only. Every change is written to the config file (TS-10).
@@ -17,7 +18,7 @@ from __future__ import annotations
 from functools import partial
 
 from autobot.agents.confirm import Answer, answer
-from autobot.agents.words import match_word
+from autobot.agents.words import match_word, said_alone
 from autobot.config import WordsConfig
 from autobot.tui.app import MenuView
 from autobot.tui.config_edit import Change
@@ -31,12 +32,14 @@ LISTS: tuple[tuple[str, str, str], ...] = (
     ("yes", "Yes words", "a yes word"),
     ("no", "No words", "a no word"),
     ("actions", "Global action keywords", "a global action keyword"),
+    ("home", "Home words", "a home word"),
 )
 NAMES = {key: name for key, _, name in LISTS}
 HINTS = {
     "yes": "The words that answer a confirmation yes; Enter changes the list",
     "no": "The words that answer a confirmation no; Enter changes the list",
     "actions": "The words that act at every level, as cancel; Enter changes the list",
+    "home": "Said alone, they end the session and go home; Enter changes the list",
 }
 EMPTY = "type at least one word, with commas between words"
 NOT_TRIED = "(type a sentence to see which list it hits)"
@@ -75,9 +78,13 @@ def complaint(key: str, text: str, words: WordsConfig) -> str | None:
 def describe(sentence: str, words: WordsConfig) -> str:
     """Which list `sentence` hits, in one line, as a session would hear it.
 
-    The global action keywords are tried first, then the no words, then the
-    yes words, as `autobot.agents.confirm.answer` does.
+    A home word said alone is tried first, as the router does; then the
+    global action keywords, then the no words, then the yes words, as
+    `autobot.agents.confirm.answer` does.
     """
+    home = said_alone(sentence, words.home)
+    if home is not None:
+        return f'home word "{home}": ends the session and goes home'
     action = match_word(sentence, words.actions)
     if action is not None:
         return f'global action keyword "{action}": leaves what runs'
@@ -167,7 +174,7 @@ class WordListsScreen(MenuView):
                 "A word counts where it stands as whole words in what is heard.",
                 "normal",
             ),
-            ("Action keywords are tried first, then no words, then yes words.", "dim"),
+            ("Home words alone first, then action keywords, no, yes.", "dim"),
         ]
         if self.tried:
             lines.append((f'Tried: "{self.tried}"', "normal"))

@@ -4,8 +4,14 @@
 
 - `SummaryPanel` holds what the experience says about the session, newest
   at the bottom (FS-8). Before the first wake it says what to do: say the
-  first wake phrase. It is cleared when a session begins, so a finished
-  run can be read until the next wake.
+  first wake phrase. It is cleared when a session begins.
+- **Going home.** When a session ends its screen stays as it was for the
+  linger of what ran (the agent's `linger_seconds`, or `ENDED_LINGER_SECONDS`
+  for a session that ended without one), and then goes home: the summary
+  says how to wake again, the detail and the projection are emptied, and
+  the game screen shows the map. `FaceModel.go_home` goes home at once from
+  anywhere, ending the session that runs: the deck's Home button, and a
+  home word said in a session (`[words] home`, through the router).
 - `DetailPanel` holds the lines the experience puts there (FS-9). The face
   draws them and does not read them. They scroll with the Live monitor's
   keys, and a panel scrolled back stays on the lines it shows.
@@ -72,6 +78,15 @@
   barge-in (EC-13): one summary line. A barge-in, a cancel and an aside
   each set `FaceContext.mark`, which stands over the protagonist for
   `MARK_SECONDS`.
+- **The control plane's ears.** In a session a command is said without the
+  wake phrase, and autobot's own words, `cancel` and the home words, are
+  tried on every turn before the running agent hears it, Mother included.
+  A turn is not heard while autobot or Mother speaks, or while a reflex's
+  question waits: `FaceModel.ears` says so and why, and each skill carries
+  whether its words said alone are heard now (`Skill.spoken`, `why`). What
+  is heard over speech is the wake phrase followed by a reflex, or by a
+  home word: "autobot, go back" goes home at once from anywhere, from the
+  reflex listener's transcript, and begins no session.
 
 The listener is reached only through `python -m autobot.listener.control`
 as a subprocess and the events read from `run/listener.sock` (TS-10). The
@@ -92,8 +107,22 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from autobot.audio_check import AudioCheckError, resolve_device
-from autobot.config import PERSONA_REFLEX, Config, ReflexConfig, VoicesConfig
-from autobot.reflexes import match_reflex, scrub
+from autobot.config import (
+    AGENT_MOTHER,
+    PERSONA_MOTHER,
+    PERSONA_REFLEX,
+    REFLEX_CANCEL,
+    REFLEX_PROGRESS,
+    REFLEX_QUIET,
+    REFLEX_REPEAT,
+    REFLEX_SERVER,
+    ROOM,
+    AgentConfig,
+    Config,
+    ReflexConfig,
+    VoicesConfig,
+)
+from autobot.reflexes import match_call, match_reflex, scrub
 from autobot.server.client import InFlight
 from autobot.tui.audio import AudioBackend, AudioError, Capture, Clip, StreamBuffer
 from autobot.tui.face_meters import MicMeter, Mouth
@@ -144,6 +173,25 @@ HEARD_LINES = 20
 DETAIL_COLS = 60
 # The listener's line for what the owner said in a session.
 EVENT_TURN = "turn"
+# The session's states, as the daemon publishes them (DK-15).
+STATE_IDLE = "idle"
+STATE_LISTENING = "listening"
+STATE_THINKING = "thinking"
+STATE_CONFIRMING = "confirming"
+STATE_SPEAKING = "speaking"
+STATES = (
+    STATE_IDLE,
+    STATE_LISTENING,
+    STATE_THINKING,
+    STATE_CONFIRMING,
+    STATE_SPEAKING,
+)
+# How much of each panel a published event carries.
+PUBLISHED_SUMMARY_LINES = 12
+PUBLISHED_DETAIL_LINES = 60
+# The detail lines that are measurements, and the one that says a fall-back.
+MEASURED_PREFIXES = ("first token after", "first word after", "voice: ")
+FALLBACK_PREFIX = "voice: fell back to piper: "
 # The listener's line for a stretch that was a reflex, and the `kind` of the
 # reflex listener's own transcripts (edge control plane spec EC-5, EC-7).
 EVENT_REFLEX = "reflex"
@@ -170,6 +218,23 @@ SKILL_REFLEX = "reflex"
 SKILL_CANCEL = "cancel"
 # The Cancel skill's label when `[words] actions` is empty.
 CANCEL_LABEL = "cancel"
+# The Go back skill: the home words, which end the session and go home; its
+# label when `[words] home` is empty.
+SKILL_HOME = "home"
+HOME_LABEL = "go back"
+# How long the screen of a session that ended without an agent finishing
+# (nothing heard, a cancel) stays before it goes home, in seconds.
+ENDED_LINGER_SECONDS = 3.0
+# Why a word said alone in a session ("cancel", "go back") is not heard now,
+# and what can be said instead: the wake phrase first, which is heard over
+# speech too (`FaceModel.ears`).
+EARS_SPEAKING = "Not hearing commands while {who} speaks."
+EARS_ASKING = "Not hearing commands while a reflex's question waits for yes or no."
+EARS_SAY = "Say {calls}."
+EARS_OR = " or "
+EARS_NOT_LISTENING = "The {agent} agent does not listen for it (listening is off)."
+WHO_AUTOBOT = "autobot"
+WHO_MOTHER = "Mother"
 
 
 class FaceError(Exception):
@@ -217,6 +282,11 @@ class SummaryPanel:
     def clear(self) -> None:
         """A session begins: the last one's messages go."""
         self.lines.clear()
+
+    def reset(self, phrase: str) -> None:
+        """The screen has gone home: only what to say to wake is shown."""
+        self.lines.clear()
+        self.add(prompt_text(phrase))
 
     @property
     def texts(self) -> list[str]:
@@ -292,15 +362,16 @@ def reflex_skill(action: str) -> str:
 
 @dataclass(frozen=True)
 class Skill:
-    """One entry of the face's skills panel: a reflex, or Cancel."""
+    """One entry of the face's skills panel: a reflex, Cancel, or Go back."""
 
-    # `cancel`, or `reflex:<action>` (`reflex_skill`).
+    # `cancel`, `home`, or `reflex:<action>` (`reflex_skill`).
     key: str
-    # `reflex` or `cancel`.
+    # `reflex`, `cancel` or `home`.
     kind: str
-    # The reflex's phrase, or the global action keywords joined by ` / `.
+    # The reflex's phrase, or the global action keywords or the home words
+    # joined by ` / `.
     label: str
-    # The reflex's action; `cancel` for the Cancel skill.
+    # The reflex's action; `cancel` for the Cancel skill, `home` for Go back.
     action: str
     # Whether the reflex asks its question before it acts (EC-9).
     asks_first: bool = False
@@ -308,6 +379,29 @@ class Skill:
     disabled: bool = False
     # Whether it is the reflex whose status the game screen shows (EC-19).
     heard: bool = False
+    # Whether it would do anything now: the deck greys a skill that would
+    # not, as Cancel with no session. Said aloud it is still heard.
+    ready: bool = True
+    # Whether its words said aloud now, without the wake phrase, are heard;
+    # a tap still works when they are not. `why` says why not, and what to
+    # say instead.
+    spoken: bool = True
+    why: str = ""
+
+
+@dataclass(frozen=True)
+class Ears:
+    """Whether autobot, the control plane, hears a word said alone in the session now.
+
+    `session` is whether a session runs. `on` is false while autobot or
+    Mother speaks, or while a reflex's question waits, and `why` then says
+    so and what to say instead: the wake phrase first, "autobot, go back"
+    or "autobot, cancel", which is heard over speech too.
+    """
+
+    session: bool
+    on: bool
+    why: str = ""
 
 
 # --- autobot's voice ------------------------------------------------------------
@@ -506,7 +600,29 @@ class FaceContext:
         spawn: Callable[[Callable[[], object]], FunctionTask] | None = None,
         models_root: Path | None = None,
         seams: Seams | None = None,
+        source: str = ROOM,
+        person: str = "",
+        publish: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
+        # Whose session it is: `room`, or a device's MAC, which is also the
+        # listener's source its holds and its session are asked for (DK-9,
+        # DK-16); and who is speaking, from the device's entry (DK-10).
+        self.source = source
+        self.person = person
+        # What the daemon publishes of the session: one plain dict to an
+        # event. Nothing is published where the face was given none.
+        self._publish = publish
+        # The line being spoken, and its persona: what a device's page is
+        # told with the audio it is sent (DK-19).
+        self.saying: tuple[str, str] = ("", "")
+        # Where an agent may write an image for the deck's projection, made
+        # on demand; None where the session has no scratch (DK-31).
+        self.scratch: Callable[[], Path] | None = None
+        # Turns a response into what the deck's projection shows; None draws
+        # the content as it stands (DK-30).
+        self.project: (
+            Callable[[Response, AgentConfig | None], list[dict[str, Any]]] | None
+        ) = None
         # Starts a slow call without blocking the frame, as `Services.spawn`.
         self.spawn = spawn if spawn is not None else FunctionTask
         self.models_root = models_root if models_root is not None else repo
@@ -581,9 +697,15 @@ class FaceContext:
 
     # --- what the owner sees --------------------------------------------------
 
+    def publish(self, event: Mapping[str, Any]) -> None:
+        """Publish one event of the session; nothing where nobody listens."""
+        if self._publish is not None:
+            self._publish(dict(event))
+
     def react(self, name: str) -> None:
         """Play the reaction `name`, from the running experience's set."""
         self.eyes.play(name, self.reactions)
+        self.publish({"event": "reaction", "name": name})
 
     def mark(self, text: str) -> None:
         """Set `text` over the protagonist for `MARK_SECONDS` (EC-19)."""
@@ -622,16 +744,34 @@ class FaceContext:
         was last shown, not scrolled into. The caller ticks the speaker it
         is given until it is done.
         """
-        from autobot.agents.response import layout
+        from autobot.agents.response import layout, other_kinds
         from autobot.agents.speech import Speaker
 
         self.detail.clear()
         for line in layout(response, self.detail.page, self.detail.cols):
             self.detail.append(line)
+        # A screen of text draws each other kind as one line (DK-30).
+        for line in other_kinds(response):
+            self.detail.append(line)
         self.last_summary = response.summary
+        self.show(response)
         speaker = Speaker(response.summary, persona=persona)
         speaker.start(self)
         return speaker
+
+    def show(self, response: Response, definition: AgentConfig | None = None) -> None:
+        """Publish what `response` shows on the deck's projection (DK-30).
+
+        `definition` is the agent's, whose `pages` are the only pages it may
+        show (DK-32); without one, no page is shown.
+        """
+        if self._publish is None:
+            return
+        if self.project is not None:
+            items = self.project(response, definition)
+        else:
+            items = [content.to_json() for content in response.projection()]
+        self.publish({"event": "projection", "items": items})
 
     def confirm(self, question: str) -> Confirmation:
         """Ask `question` aloud and listen for a yes or a no (AG-13).
@@ -733,7 +873,9 @@ class FaceContext:
         """
         self.ticker.muted = True
         return self.runner.start(
-            listener_hold_argv(seconds), cwd=self.repo, timeout=HOLD_TIMEOUT
+            listener_hold_argv(seconds, source=self.source),
+            cwd=self.repo,
+            timeout=HOLD_TIMEOUT,
         )
 
     def release(self) -> None:
@@ -746,7 +888,7 @@ class FaceContext:
         The command runs as a subprocess; the caller may poll it.
         """
         return self.runner.start(
-            listener_session_keep_argv(stt_ready),
+            listener_session_keep_argv(stt_ready, source=self.source),
             cwd=self.repo,
             timeout=LISTENER_SESSION_TIMEOUT,
         )
@@ -754,7 +896,7 @@ class FaceContext:
     def close_session(self) -> Task:
         """Have the listener close its session: nothing more is sent."""
         return self.runner.start(
-            listener_session_close_argv(),
+            listener_session_close_argv(source=self.source),
             cwd=self.repo,
             timeout=LISTENER_SESSION_TIMEOUT,
         )
@@ -785,7 +927,12 @@ class FaceContext:
 
     @property
     def playing(self) -> bool:
-        return self.mouth.playing
+        """Whether autobot is speaking: a clip or a stream still plays (EC-13).
+
+        On a device it is also true while a line sent to the page has not
+        been played there yet: the backend says so (DK-21).
+        """
+        return self.mouth.playing or bool(getattr(self.audio, "playing", False))
 
     def stop(self) -> None:
         """Stop whatever is playing, a clip or a stream; the mouth is flat."""
@@ -830,8 +977,13 @@ class FaceModel:
         chance: random.Random | None = None,
         marker: str = DEFAULT_MARKER,
         seams: Seams | None = None,
+        source: str = ROOM,
+        person: str = "",
+        publish: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._make = experience
+        # What was last published of each part of the session, by event name.
+        self._published: dict[str, dict[str, Any]] = {}
         self.ticker = Ticker(marker)
         self.eyes = Eyes(clock, chance)
         self.mic = MicMeter(Capture(config.audio.sample_rate))
@@ -846,7 +998,15 @@ class FaceModel:
                 config.voices,
                 models_root,
                 wake_phrases=[wake.phrase for wake in config.wake_phrases],
-                reflexes=config.reflexes,
+                # The home words are scrubbed as the reflexes are: autobot
+                # never says "autobot, go back" and sends himself home (EC-15).
+                reflexes=(
+                    *config.reflexes,
+                    *(
+                        ReflexConfig(phrase=word, action=SKILL_HOME, confirm=False)
+                        for word in config.words.home
+                    ),
+                ),
             ),
             repo=repo,
             hostname=hostname,
@@ -858,6 +1018,9 @@ class FaceModel:
             spawn=spawn,
             models_root=models_root,
             seams=seams,
+            source=source,
+            person=person,
+            publish=publish,
         )
         self.experience: Experience | None = None
         self._pose = self.eyes.pose()
@@ -881,6 +1044,11 @@ class FaceModel:
         # The open confirmation of a reflex, and the session's clock when its
         # question had been spoken: its window's start (EC-9).
         self._window: tuple[Pending, float] | None = None
+        # Whether the screen is at home: the map, and only how to wake. When
+        # a finished session's screen goes home, on the clock; None when
+        # nothing waits to go.
+        self.at_home = True
+        self._home_at: float | None = None
 
     @classmethod
     def from_services(
@@ -988,21 +1156,64 @@ class FaceModel:
         face.heard.clear()
         face._confirmation = None
         face._disabled_skills.clear()
+        self._linger(ENDED_LINGER_SECONDS)
+
+    def go_home(self) -> None:
+        """Go home at once, from anywhere: the session ends, and the screen shows the map.
+
+        Whatever runs is ended as the `cancel` reflex ends it: the sound is
+        cut, the requests in flight are closed, a reflex's open
+        confirmation is dropped and the listener's session is closed. With
+        no session it only takes the screen home.
+        """
+        face = self.context
+        if self.experience is not None or self.reflexes.pending is not None:
+            face.hush()
+            face.in_flight.close_all()
+            self.reflexes.drop(face)
+            self.end_session()
+        face.asides.clear()
+        self._home()
+
+    def _linger(self, seconds: float) -> None:
+        """The session has ended: its screen goes home after `seconds`, or now."""
+        if seconds <= 0:
+            self._home()
+        else:
+            self._home_at = self.context.clock() + seconds
+
+    def _home(self) -> None:
+        """The screen goes home: how to wake, an empty detail, the map."""
+        face = self.context
+        self._home_at = None
+        self.at_home = True
+        face.summary.reset(face.config.wake_phrases[0].phrase)
+        face.detail.clear()
+        face.narrative.clear()
+        face.content.clear()
+        # The deck's projection empties, and the map shows through (DK-28).
+        face.publish({"event": "projection", "items": []})
 
     # --- each frame ------------------------------------------------------------------
 
     def feed(self, events: Iterable[Event], *, connected: bool = True) -> None:
         """Take what `EventSource.poll` returned, and whether the stream is connected."""
-        events = list(events)
+        # The listener hears every source: only this session's are its own (DK-16).
+        source = self.context.source
+        events = [event for event in events if event.get("source", ROOM) == source]
         if connected:
             self.ticker.down = False
         # Muted while the face holds the listener's ears: nothing is heard.
         muted = self.ticker.muted
         self.ticker.feed(events)
-        # A reflex comes before anything else, heard over autobot's speech too.
+        # A reflex comes before anything else, heard over autobot's speech
+        # too, and so does a home word called after the wake phrase.
         for event in events:
-            if event.get("event") == EVENT_REFLEX:
+            kind = event.get("event")
+            if kind == EVENT_REFLEX:
                 self._reflex(event)
+            elif kind == EVENT_TRANSCRIPT and event.get("kind") == KIND_REFLEX:
+                self._home_call(event)
         for event in events:
             kind = event.get("event")
             if kind == EVENT_REFLEX:
@@ -1042,6 +1253,26 @@ class FaceModel:
         self._reflex_active = face.clock()
         self.reflexes.take(self, event)
 
+    def _calls_home(self, text: str) -> bool:
+        """Whether `text` is a wake phrase and a home word, said alone: "autobot, go back"."""
+        config = self.context.config
+        wakes = [wake.phrase for wake in config.wake_phrases]
+        return match_call(text, wakes, config.words.home) is not None
+
+    def _home_call(self, event: Event) -> None:
+        """A `transcript` line of kind `reflex`: "autobot, go back" goes home at once.
+
+        The reflex listener hears every stretch, while autobot or Mother
+        speaks too, so this is heard where a home word said alone is not:
+        the control plane is always on. With nothing to leave it does
+        nothing, and the wake it fired is never a session (`_wake`).
+        """
+        text = " ".join(str(event.get("text", "")).split())
+        if not text or not self._calls_home(text):
+            return
+        if self.running or not self.at_home or self.reflexes.pending is not None:
+            self.go_home()
+
     def _heard(self, event: Event) -> None:
         text = " ".join(str(event.get("text", "")).split())
         stretch = _stretch_id(event)
@@ -1068,13 +1299,21 @@ class FaceModel:
         return self._transcript[1]
 
     def _woken_by_reflex(self) -> bool:
-        """Whether the stretch that woke the listener was a reflex (EC-7)."""
+        """Whether the stretch that woke the listener was a reflex (EC-7), or a home call.
+
+        "autobot, go back" has gone home already (`_home_call`): it begins
+        no session either.
+        """
         if self.reflexes.is_reflex(self._stretch):
             return True
         text = self._waking_transcript()
+        if not text:
+            return False
         config = self.context.config
         wakes = [wake.phrase for wake in config.wake_phrases]
-        return bool(text) and match_reflex(text, wakes, config.reflexes) is not None
+        if match_reflex(text, wakes, config.reflexes) is not None:
+            return True
+        return self._calls_home(text)
 
     def _waking_words(self, phrase: str) -> str:
         """The words after `phrase` in the transcript that woke the listener.
@@ -1114,6 +1353,8 @@ class FaceModel:
         face.narrative.clear()
         face.content.clear()
         face._confirmation = None
+        self.at_home = False
+        self._home_at = None
         words = self._waking_words(phrase)
         if words:
             face.heard.append(words)
@@ -1140,7 +1381,154 @@ class FaceModel:
         if self.experience is not None and not still:
             self.experience.tick(self.context)
             self._finish_if_done()
+        home_at = self._home_at
+        if (
+            home_at is not None
+            and self.experience is None
+            and self.reflexes.pending is None
+            and self.context.clock() >= home_at
+        ):
+            self._home()
         self._pose = self.eyes.pose()
+        self.publish_changes()
+
+    # --- what the daemon publishes of the session (DK-6, DK-15) -------------------
+
+    def state_name(self) -> str:
+        """The session's state, as a page shows it: one of `STATES` (DK-15)."""
+        from autobot.tui.tree_game import (
+            PHASE_COMMAND,
+            PHASE_CONFIRMING,
+            PHASE_RUNNING,
+        )
+
+        face = self.context
+        if face.playing:
+            return STATE_SPEAKING
+        if self.reflexes.pending is not None or face.confirming:
+            return STATE_CONFIRMING
+        if self.experience is None:
+            return STATE_IDLE
+        position = self.position
+        if position.phase == PHASE_CONFIRMING:
+            return STATE_CONFIRMING
+        if position.phase in (PHASE_COMMAND, PHASE_RUNNING):
+            waiting = getattr(self.experience, "progress", None)
+            if callable(waiting):
+                stage = waiting(face).stage
+                if stage in ("listening", "done"):
+                    return STATE_LISTENING
+            return STATE_THINKING
+        return STATE_LISTENING
+
+    def current(self) -> dict[str, dict[str, Any]]:
+        """What the session looks like now, as events by name: what a page draws.
+
+        A page or a reader that has just connected is sent these, and gets
+        nothing of the session's past beyond what its panels hold (DK-15).
+        """
+        from autobot.tui.tree_game import PHASE_RUNNING
+
+        face = self.context
+        position = self.position
+        mother = position.node == AGENT_MOTHER and position.phase == PHASE_RUNNING
+        watch = face.seams.watch
+        detail = list(face.detail.lines)[-PUBLISHED_DETAIL_LINES:]
+        ears = self.ears()
+        events: dict[str, dict[str, Any]] = {
+            "state": {"state": self.state_name()},
+            "position": {
+                "level": position.level,
+                "node": position.node,
+                "phase": position.phase,
+                "tier": position.tier,
+            },
+            # Tier 1 is autobot, Tier 2 Mother: her mode, and her voice (MO-11).
+            "tier": {
+                "tier": 2 if mother else 1,
+                "persona": PERSONA_MOTHER if mother else PERSONA_REFLEX,
+            },
+            "summary": {
+                "lines": [
+                    {"text": line.text, "trouble": line.trouble}
+                    for line in list(face.summary.lines)[-PUBLISHED_SUMMARY_LINES:]
+                ]
+            },
+            "detail": {"lines": detail},
+            "skills": {
+                "skills": [
+                    {
+                        "key": skill.key,
+                        "action": skill.action,
+                        "label": skill.label,
+                        "phrase": skill.label.split(" / ")[0],
+                        "disabled": skill.disabled,
+                        "heard": skill.heard,
+                        "asks": skill.asks_first,
+                        "ready": skill.ready,
+                        "spoken": skill.spoken,
+                        "why": skill.why,
+                    }
+                    for skill in self.skills()
+                ]
+            },
+            # Whether autobot hears a word said alone in the session now, and
+            # why not: the deck says it, and greys the skills it holds back.
+            "ears": {"active": ears.session, "on": ears.on, "why": ears.why},
+            "mark": {"mark": self.mark},
+            # Whether the screen is at home: a screen that holds an agent's
+            # view lets it go when this comes back true.
+            "home": {"home": self.at_home},
+            "reflex_status": {
+                "lines": [
+                    {"text": line.text, "trouble": line.trouble}
+                    for line in self.reflex_status()
+                ]
+            },
+            "mother": {
+                "narrative": list(face.narrative),
+                "content": list(face.content),
+            },
+            "server": {
+                "state": watch.state if watch is not None else "off",
+                "reason": watch.reason if watch is not None else "",
+            },
+            "speaking": {"on": face.playing},
+            # The eyes, as they stand: a screen that mirrors the session draws them.
+            "pose": {
+                "across": self._pose.across,
+                "level": self._pose.level,
+                "lid": self._pose.lid,
+            },
+            # The rows the face measures, as it words them (DK-27).
+            "measure": {
+                "lines": [line for line in detail if line.startswith(MEASURED_PREFIXES)]
+            },
+            "fallback": {
+                "reason": next(
+                    (
+                        line.removeprefix(FALLBACK_PREFIX)
+                        for line in reversed(detail)
+                        if line.startswith(FALLBACK_PREFIX)
+                    ),
+                    "",
+                )
+            },
+        }
+        return events
+
+    def publish_changes(self) -> None:
+        """Publish each part of the session that is not as it was last published."""
+        face = self.context
+        if face._publish is None:
+            return
+        for name, payload in self.current().items():
+            if self._published.get(name) != payload:
+                self._published[name] = payload
+                face.publish({"event": name, **payload})
+        if face.playing:
+            # The mouth, for a screen that cannot follow the samples itself.
+            face.publish({"event": "mouth", "level": round(face.mouth.level(), 1)})
 
     def _follow_window(self) -> None:
         """Note when the open reflex confirmation's question has been spoken."""
@@ -1164,17 +1552,26 @@ class FaceModel:
         return self.context.shown_mark
 
     def skills(self) -> list[Skill]:
-        """What the skills panel lists (FS-16): each reflex in order, then Cancel.
+        """What the skills panel lists (FS-16): each reflex in order, Cancel, then Go back.
 
         A skill is disabled while it is switched off on the context, or by
         the running experience's `disabled_skills`. The reflex heard is
         `heard` while `reflex_status` shows it. Cancel is the `[words]`
-        global action keywords, labelled `cancel` when there are none.
+        global action keywords, labelled `cancel` when there are none, and
+        Go back the home words, labelled `go back` when there are none. Go
+        back is never switched off: it always ends the session.
         """
         face = self.context
         off = face._disabled_skills | self._experience_disabled_skills()
         last = self.reflexes.last
         heard = last.action if last is not None and self.reflex_status() else None
+        ears = self.ears()
+        # A word said alone is heard only while the ears are on. Cancel is
+        # also not heard while the running agent does not listen (AG-15).
+        cancel_why = ears.why
+        agent = self._running_agent()
+        if not cancel_why and agent is not None and not agent.listening:
+            cancel_why = EARS_NOT_LISTENING.format(agent=agent.name)
         skills = [
             Skill(
                 key=reflex_skill(reflex.action),
@@ -1184,6 +1581,7 @@ class FaceModel:
                 asks_first=reflex.confirm,
                 disabled=reflex_skill(reflex.action) in off,
                 heard=reflex.action == heard,
+                ready=self._reflex_ready(reflex.action),
             )
             for reflex in face.config.reflexes
         ]
@@ -1195,9 +1593,88 @@ class FaceModel:
                 label=" / ".join(keywords) if keywords else CANCEL_LABEL,
                 action=SKILL_CANCEL,
                 disabled=SKILL_CANCEL in off,
+                ready=self.running,
+                spoken=not cancel_why,
+                why=cancel_why,
+            )
+        )
+        home = face.config.words.home
+        skills.append(
+            Skill(
+                key=SKILL_HOME,
+                kind=SKILL_HOME,
+                label=" / ".join(home) if home else HOME_LABEL,
+                action=SKILL_HOME,
+                ready=self.running or not self.at_home,
+                spoken=ears.on or not ears.session,
+                why=ears.why,
             )
         )
         return skills
+
+    def ears(self) -> Ears:
+        """Whether a word said alone in the session is heard now, and why not.
+
+        Off while autobot or Mother speaks, since the listener does not take
+        what is said over the face's own sound for a turn (EC-13), and while
+        a reflex's question waits, since the session's turns are dropped
+        then. What is still heard is the wake phrase followed by a reflex or
+        a home word: `why` names them. With no session it is off with no
+        reason: the wake phrase begins one.
+        """
+        from autobot.tui.tree_game import PHASE_RUNNING
+
+        face = self.context
+        if self.experience is None:
+            return Ears(session=False, on=False)
+        if self.reflexes.pending is not None:
+            return Ears(True, False, f"{EARS_ASKING} {self._calls_instead()}".strip())
+        if self.ticker.muted or face.playing:
+            position = self.position
+            mother = position.node == AGENT_MOTHER and position.phase == PHASE_RUNNING
+            who = WHO_MOTHER if mother else WHO_AUTOBOT
+            why = f"{EARS_SPEAKING.format(who=who)} {self._calls_instead()}"
+            return Ears(True, False, why.strip())
+        return Ears(session=True, on=True)
+
+    def _calls_instead(self) -> str:
+        """What is heard when a word said alone is not: `Say "autobot, go back" or ...`."""
+        config = self.context.config
+        wake = config.wake_phrases[0].phrase
+        calls = [f"{wake}, {word}" for word in config.words.home[:1]]
+        calls += [
+            f"{wake}, {reflex.phrase}"
+            for reflex in config.reflexes
+            if reflex.action == REFLEX_CANCEL
+        ][:1]
+        if not calls:
+            return ""
+        return EARS_SAY.format(calls=EARS_OR.join(f'"{call}"' for call in calls))
+
+    def _running_agent(self) -> AgentConfig | None:
+        """The definition of the agent running in the session; None before one runs."""
+        from autobot.tui.tree_game import PHASE_RUNNING
+
+        position = self.position
+        if self.experience is None or position.phase != PHASE_RUNNING:
+            return None
+        try:
+            return self.context.config.agent(position.node)
+        except KeyError:
+            return None
+
+    def _reflex_ready(self, action: str) -> bool:
+        """Whether the reflex that runs `action` would do anything now."""
+        face = self.context
+        if action in (REFLEX_CANCEL, REFLEX_PROGRESS):
+            return self.running
+        if action == REFLEX_QUIET:
+            return self.running or face.playing
+        if action == REFLEX_REPEAT:
+            return bool(face.last_summary)
+        if action == REFLEX_SERVER:
+            return face.seams.watch is not None
+        return True
 
     def _experience_disabled_skills(self) -> set[str]:
         """The keys the running experience's `disabled_skills` names; empty when idle."""
@@ -1281,15 +1758,22 @@ class FaceModel:
         if not line:
             return
         self.ticker.note(line)
+        self.context.publish({"event": "note", "text": line})
         # The eyes are an experience's while one runs: the ticker says it then.
         if self.experience is None:
             self.eyes.play("notice")
 
     def _finish_if_done(self) -> None:
-        if self.experience is not None and self.experience.done:
+        experience = self.experience
+        if experience is not None and experience.done:
             self.experience = None
             self.context.reactions = None
             self.context._disabled_skills.clear()
+            # The answer stays for the linger of what ran, then goes home.
+            linger = getattr(experience, "linger_seconds", ENDED_LINGER_SECONDS)
+            if isinstance(linger, bool) or not isinstance(linger, int | float):
+                linger = ENDED_LINGER_SECONDS
+            self._linger(float(linger))
 
 
 def _speech_ended_at(event: Event, arrived: float) -> float:

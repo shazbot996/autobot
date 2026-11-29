@@ -3,7 +3,7 @@
 import pytest
 
 from autobot.config import DEFAULT_REFLEXES, REFLEX_CANCEL, REFLEX_QUIET, ReflexConfig
-from autobot.reflexes import ends_with_wake, match_reflex, scrub
+from autobot.reflexes import ends_with_wake, match_call, match_reflex, scrub
 
 WAKE = ("autobot",)
 
@@ -125,3 +125,23 @@ def test_a_sentence_that_ends_in_the_wake_phrase_is_told_apart(
     sentence: str, ends: bool
 ) -> None:
     assert ends_with_wake(sentence, WAKE) is ends
+
+
+HOME = ("go back", "go home")
+
+
+@pytest.mark.parametrize(
+    ("transcript", "word"),
+    [
+        ("Autobot, go back.", "go back"),
+        ("auto bot go home", "go home"),
+        ("go back", None),
+        ("autobot go back to what you said", None),
+        ("hey autobot go back", None),
+        ("", None),
+    ],
+)
+def test_a_call_is_the_wake_phrase_and_one_of_the_words_alone(
+    transcript: str, word: str | None
+) -> None:
+    assert match_call(transcript, WAKE, HOME) == word

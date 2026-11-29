@@ -4,6 +4,22 @@ type: plan
 title: The deck and the daemon
 authority: prescriptive
 status: active
+steps:
+  total: 11
+  completed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  current: 12
+  status:
+    1: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T18:39:12Z" }
+    2: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T18:51:48Z" }
+    4: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T18:51:48Z" }
+    3: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T19:07:52Z" }
+    5: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T19:07:52Z" }
+    8: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T19:07:52Z" }
+    10: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T19:07:52Z" }
+    11: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T19:07:52Z" }
+    6: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T19:19:32Z" }
+    7: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T19:19:32Z" }
+    9: { state: "completed", written: "schiele/the-deck-and-the-daemon-plan-all-of-it", at: "2026-11-29T19:26:44Z" }
 describes:
   - src/autobot/config.py
   - src/autobot/agents/base.py
@@ -82,6 +98,9 @@ provenance:
     mode: revise
   - run: schiele/0263
     at: 2026-11-29T18:33:55.925Z
+    mode: revise
+  - written: schiele/the-deck-and-the-daemon-plan-all-of-it
+    at: 2026-11-29T18:39:12Z
     mode: revise
 ---
 

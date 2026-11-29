@@ -164,6 +164,8 @@ class Speaker:
             if not held(face, self._hold):
                 return
             self._hold = None
+            # What a device's page is told with the audio (DK-19).
+            face.saying = (self.text, self.persona)
             try:
                 face.play(self._clip)
             except FaceError as error:

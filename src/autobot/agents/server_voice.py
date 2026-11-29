@@ -199,6 +199,7 @@ class StreamSpeaker(Speaker):
                 self._ear = face.hold(hold_seconds(self.sent))
             if not held(face, self._ear):
                 return
+            face.saying = (self.text, self.persona)
             try:
                 face.play_stream(buffer)
             except FaceError as error:

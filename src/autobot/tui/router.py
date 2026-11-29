@@ -34,11 +34,19 @@ a `Position` each frame, which the game screen follows (AG-3):
    (AG-15), what is heard is dropped unread, except while the agent asks a
    confirmation of its own (`FaceContext.confirm`), which is always heard.
 4. **Done.** The agent's experience ends: the session returns to the root
-   and ends.
+   and ends. Its answer stays on the screen for the definition's
+   `linger_seconds` (`linger_seconds` here, which the face reads), and the
+   screen then goes home to the map.
 5. **Nothing heard.** When no command came within `[session] idle_seconds`,
    the summary says so and the session ends. The wait is measured on the
    session's clock (`FaceContext.session_clock`), as every confirmation's
    is (edge control plane spec EC-9).
+6. **Going home.** A home word (`[words] home`, "go back") said alone, at
+   any step and whatever the agent's `listening`, ends the session at
+   once: the agent's work is dropped, the sound is cut, the requests in
+   flight are closed, and the screen goes home with no linger. It is
+   tried before the global action keywords: `cancel` goes back one level,
+   a home word all the way.
 
 **The listener's session.** The listener opens a session on its own wake
 and publishes what is said in it as `turn` events, whatever the wake
@@ -78,7 +86,7 @@ from autobot.agents.personas import SPEAKER_DID_NOT_CATCH, speaker_persona
 from autobot.agents.registry import AGENTS
 from autobot.agents.speech import Speaker
 from autobot.agents.tree import LEVEL_AGENTS, LEVEL_ROOT
-from autobot.agents.words import action_keyword
+from autobot.agents.words import action_keyword, home_word
 from autobot.cascade import (
     TIER_KEYWORD,
     Decision,
@@ -90,7 +98,12 @@ from autobot.cascade import (
 )
 from autobot.config import AGENT_MOTHER
 from autobot.routing import Match, commands_text
-from autobot.tui.face import SKILL_CANCEL, Experience, FaceContext
+from autobot.tui.face import (
+    ENDED_LINGER_SECONDS,
+    SKILL_CANCEL,
+    Experience,
+    FaceContext,
+)
 from autobot.tui.face_reactions import ReactionSet
 from autobot.tui.runner import FunctionTask, Task
 from autobot.tui.tree_game import (
@@ -120,6 +133,8 @@ KEEP_FAILED = "the listener's session was not renewed: {reason}"
 NOT_CONFIRMED = "Not confirmed: the {agent} agent was not started."
 NO_ANSWER = "No answer: the {agent} agent was not started."
 KEYWORD = 'heard "{text}": the keyword {keyword}'
+HOME_HEARD = 'heard "{text}": the home word {word}'
+GOING_HOME = "Going home."
 # What the summary says when no tier is admitted and the core agent cannot
 # take the request (IS-17).
 DID_NOT_CATCH = "I didn't catch that."
@@ -170,6 +185,8 @@ class Router:
     def __init__(self, agents: Mapping[str, Agent] | None = None) -> None:
         self._agents = AGENTS if agents is None else agents
         self._since = 0.0
+        # When the words being decided were taken, on the face's clock.
+        self._heard_at = 0.0
         self._done = False
         # Where the session stands on the tree: the game screen follows it.
         self.position = Position(LEVEL_AGENTS, "", PHASE_WAKE)
@@ -194,6 +211,14 @@ class Router:
         # The agent and the stage last seen, and when the session came to it.
         self._stage: tuple[str, str] | None = None
         self._stage_since = 0.0
+        # How long the screen stays once the session has ended, before it
+        # goes home: the agent's own linger once one has finished.
+        self._linger = ENDED_LINGER_SECONDS
+
+    @property
+    def linger_seconds(self) -> float:
+        """How long the ended session's screen stays before it goes home, in seconds."""
+        return self._linger
 
     @property
     def reactions(self) -> ReactionSet | None:
@@ -264,6 +289,8 @@ class Router:
         if self._done:
             return
         self._keep_session(face)
+        if self._home_heard(face):
+            return
         if self._saying is not None:
             self._saying.tick(face)
             if self._saying.done:
@@ -333,6 +360,12 @@ class Router:
             self._decided(face)
         while face.heard and self._listening_for_a_command and self._deciding is None:
             text = face.heard.popleft()
+            self._heard_at = face.clock()
+            word = home_word(text, face.config)
+            if word is not None:
+                face.detail.append(HOME_HEARD.format(text=text, word=word))
+                self._go_home(face)
+                return
             keyword = _keyword(text, face)
             if keyword is not None:
                 # One level up from here is the root: the session ends.
@@ -421,6 +454,17 @@ class Router:
             return
         self.decision = decision
         tier = decision.tier
+        # What the cascade decided, and how long it took from the words (DK-26).
+        face.publish(
+            {
+                "event": "decision",
+                "agent": name,
+                "mode": decision.mode,
+                "tier": tier,
+                "confidence": round(decision.confidence, 3),
+                "seconds": round(max(0.0, face.clock() - self._heard_at), 3),
+            }
+        )
         self.position = Position(LEVEL_AGENTS, name, PHASE_COMMAND, tier)
         said = TO_CORE if name == AGENT_MOTHER and not tier else decision.describe()
         face.detail.append(f'{said}, heard "{decision.transcript}"')
@@ -468,6 +512,9 @@ class Router:
             decision.route.command
             if decision.route is not None and decision.tier == TIER_KEYWORD
             else "",
+            # Whose session it is, and who is speaking (DK-9, DK-10).
+            device=face.source,
+            person=face.person,
         )
         experience = self._agents[name].make(launch)
         self.agent = experience
@@ -514,9 +561,46 @@ class Router:
 
     def _finish_if_done(self, face: FaceContext) -> None:
         if self.agent is not None and self.agent.done:
+            if self.decision is not None:
+                self._linger = face.config.agent(self.decision.agent).linger_seconds
             self.position = Position(LEVEL_ROOT, "", PHASE_DONE)
             self._done = True
             self._close_session(face)
+
+    # --- going home -----------------------------------------------------------------
+
+    def _home_heard(self, face: FaceContext) -> bool:
+        """Whether a home word was said alone: the session then ends and goes home."""
+        for text in face.heard:
+            word = home_word(text, face.config)
+            if word is None:
+                continue
+            face.detail.append(HOME_HEARD.format(text=text, word=word))
+            self._go_home(face)
+            return True
+        return False
+
+    def _go_home(self, face: FaceContext) -> None:
+        """End the session at once, from any step, and go home with no linger."""
+        cancel = getattr(self.agent, "cancel", None)
+        if callable(cancel):
+            cancel()
+        if self._deciding is not None:
+            self._deciding[0].cancel()
+        face.hush()
+        face.in_flight.close_all()
+        face.heard.clear()
+        face.summary.add(GOING_HOME)
+        face.react("done")
+        self.agent = None
+        self.decision = None
+        self._deciding = None
+        self._confirmation = None
+        self._saying = None
+        self.position = Position(LEVEL_ROOT, "", PHASE_DONE)
+        self._linger = 0.0
+        self._done = True
+        self._close_session(face)
 
     def _end(self, face: FaceContext, text: str, *, trouble: bool = False) -> None:
         if trouble:

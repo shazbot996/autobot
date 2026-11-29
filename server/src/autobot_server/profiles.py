@@ -76,6 +76,9 @@ Reply with one JSON object and nothing else:
 {"summary": "...", "detail": ["...", "..."]}
 The summary is read aloud: one to three short sentences in plain words.
 The detail is a few short lines for a small text screen, or an empty list.
+You may add "content": a list of things to show on a larger screen, each
+{"kind": "text", "lines": ["..."]} or
+{"kind": "table", "columns": ["..."], "rows": [["...", "..."]], "caption": "..."}.
 To hand the owner's request to one of the agents below, add
 "handoff": {{"agent": "<name>", "query": "<the question that agent should get>"}}
 and make the summary one short line saying that you are asking it.

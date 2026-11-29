@@ -30,6 +30,9 @@ A yes acts. A no, or the window without an answer, is one summary line,
 and the session goes on where it was, its speech with it. A reflex heard
 while another's confirmation is open takes its place.
 
+A reflex tapped on the deck (its line carries `tapped`) is never asked
+first: the touch is as deliberate as a yes, and it acts at once.
+
 **`cancel`** (EC-10), in this order:
 
 1. playback stops, the queued speech is cleared and the renders not yet
@@ -335,7 +338,7 @@ class Reflexes:
                 face.stop()
                 face.release()
             self._resume(face)
-        if not reflex.confirm:
+        if not reflex.confirm or event.get("tapped") is True:
             self._act(model, reflex, heard.voiced_at)
             return
         self.pending = Pending(

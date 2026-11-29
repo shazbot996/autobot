@@ -129,9 +129,50 @@ echo-cancel-uninstall: venv-check ## Remove the echo canceller's drop-ins and re
 echo-cancel-status: venv-check ## Say whether the echo canceller's nodes and audio devices are there (NUC only)
 	@$(PYTHON) -m autobot.listener.echo_cancel status
 
+# --- deck-up ----------------------------------------------------------------
+# The daemon serves the deck, the browser console, over HTTPS on [deck] port
+# of the NUC's LAN address (deck spec DK-39). The deck-* targets mirror `up`,
+# `down`, `status` and `logs`; all but `deck-status` and `deck-logs`, which
+# only read, refuse off the NUC with one line.
+.PHONY: deck-up
+deck-up: venv-check ## Deck: start the daemon and print the deck's address (the systemd unit when it is installed; NUC only)
+	@$(PYTHON) -m autobot.daemon.control up
+
+# --- deck-down --------------------------------------------------------------
+.PHONY: deck-down
+deck-down: venv-check ## Deck: stop the daemon (NUC only)
+	@$(PYTHON) -m autobot.daemon.control down
+
+# --- deck-status ------------------------------------------------------------
+.PHONY: deck-status
+deck-status: venv-check ## Deck: show whether the daemon runs, its address, the sessions open and the devices connected
+	@$(PYTHON) -m autobot.daemon.control status
+
+# --- deck-logs --------------------------------------------------------------
+# `make deck-logs` prints the end of run/daemon.log; FOLLOW=1 follows it.
+.PHONY: deck-logs
+deck-logs: venv-check ## Deck: print the end of the daemon log (FOLLOW=1 keeps following it)
+	@$(PYTHON) -m autobot.daemon.control logs $(if $(FOLLOW),--follow)
+
+# --- deck-install -----------------------------------------------------------
+# Installs the unit and nothing more: it neither starts nor enables it.
+# `python -m autobot.daemon.control enable` starts it at boot.
+.PHONY: deck-install
+deck-install: venv-check ## Deck: install the daemon's systemd user unit (NUC only)
+	@$(PYTHON) -m autobot.daemon.control install
+
+# --- deck-cert --------------------------------------------------------------
+# Makes the deck's own certificate authority and server certificate under
+# secrets/deck/ with openssl (DK-38), and prints the path of the authority's
+# certificate, the one file a device is given to trust. It refuses to
+# overwrite an authority that is already there.
+.PHONY: deck-cert
+deck-cert: venv-check ## Deck: make the deck's certificate authority and certificate under secrets/deck/ (NUC only)
+	@$(PYTHON) -m autobot.deck.cert
+
 # --- launch -----------------------------------------------------------------
 .PHONY: launch
-launch: venv-check ## Open the application: the wake-word training studio and the settings screens
+launch: venv-check ## Open the application: the wake-word training studio and the settings screens, the Deck screen among them
 	@$(PYTHON) -m autobot.tui
 
 # --- fetch-models -----------------------------------------------------------

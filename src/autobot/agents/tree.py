@@ -30,7 +30,7 @@ scrolls it, it never wraps.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 
 from autobot.agents.registry import AGENTS
@@ -168,12 +168,18 @@ class Tree:
         return tuple(edge for edge in self.edges if edge.node == node)
 
 
-def build_tree(config: Config) -> Tree:
-    """The tree of `config`: its first wake phrase, its rules, its agents, its words."""
+def build_tree(config: Config, without: Collection[str] = ()) -> Tree:
+    """The tree of `config`: its first wake phrase, its rules, its agents, its words.
+
+    `without` names agents to leave out, with their rules: what a session
+    is not offered is not on its map (the camera on a device, DK-32).
+    """
     root = Node(config.wake_phrases[0].phrase, root=True)
     nodes: dict[str, Node] = {}
     edges: list[Edge] = []
     for route in config.routes:
+        if route.agent in without:
+            continue
         node = nodes.get(route.agent)
         if node is None:
             definition = config.agent(route.agent)

@@ -229,6 +229,7 @@ def test_frames_taken_together_give_one_line_for_the_latest() -> None:
         "event": "level",
         "dbfs": -20.0,
         "peak_dbfs": -0.9,
+        "source": "room",
         "at": "2026-11-25T21:30:00.500+00:00",
     }
 

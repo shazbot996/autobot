@@ -156,6 +156,7 @@ def test_every_key_of_a_definition_is_read() -> None:
                 "confirm_request": True,
                 "confirm_request_question": "Spend?",
                 "listening": False,
+                "linger_seconds": 4.5,
                 "model": "local",
                 "fallback": ["gemini", " Sorry,  not now. "],
                 "parameters": [
@@ -189,6 +190,7 @@ def test_every_key_of_a_definition_is_read() -> None:
         confirm_request=True,
         confirm_request_question="Spend?",
         listening=False,
+        linger_seconds=4.5,
         model="local",
         fallback=("gemini", "Sorry, not now."),
         parameters=(
@@ -235,6 +237,22 @@ def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
         (
             with_agents({"name": "weather", "folder": "x"}),
             r"\[agents #1\] folder is not a setting of the weather agent",
+        ),
+        (
+            with_agents({"name": "time", "stays": True}),
+            r"\[agents #1\] stays is not a setting of the time agent",
+        ),
+        (
+            with_agents({"name": "time", "linger_seconds": 61}),
+            r"\[agents #1\] linger_seconds must be a number of seconds from 0 to 60",
+        ),
+        (
+            with_agents({"name": "time", "linger_seconds": -1}),
+            r"\[agents #1\] linger_seconds must be a number of seconds from 0 to 60",
+        ),
+        (
+            with_agents({"name": "time", "linger_seconds": True}),
+            r"\[agents #1\] linger_seconds must be a number of seconds from 0 to 60",
         ),
         (
             with_agents({"name": "echo", "colour": "red"}),
@@ -452,3 +470,33 @@ def test_a_rule_reads_its_example_phrases() -> None:
         ),
         RouteConfig("time", "time"),
     )
+
+
+def test_the_time_agent_lingers_briefly_and_mother_stays() -> None:
+    config = parse_config(data())
+    assert config.agent("time").linger_seconds == 2.0
+    assert config.agent(AGENT_MOTHER).stays is True
+    # Only Mother's code reads `stays`: every other agent keeps it off.
+    assert not any(
+        definition.stays
+        for definition in DEFAULT_AGENTS
+        if definition.name != AGENT_MOTHER
+    )
+
+
+def test_mother_can_be_set_to_time_out_and_an_agent_to_go_home_at_once() -> None:
+    config = parse_config(
+        with_agents(
+            {"name": "mother", "stays": False}, {"name": "time", "linger_seconds": 0}
+        )
+    )
+    assert config.agent(AGENT_MOTHER).stays is False
+    assert config.agent("time").linger_seconds == 0.0
+
+
+def test_the_home_words_are_read_and_stand_in_one_list_only() -> None:
+    assert parse_config(data()).words.home == ("go back", "go home")
+    config = parse_config(data(words={"home": ["Take  me home"]}))
+    assert config.words.home == ("Take me home",)
+    with pytest.raises(ConfigError, match="'cancel' is in both actions and home"):
+        parse_config(data(words={"home": ["cancel"]}))

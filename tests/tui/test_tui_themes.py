@@ -332,7 +332,10 @@ def every_screen_keys() -> list[Key]:
         "7",
         ESC,
         ESC,
-        "9",  # host
+        "9",  # the deck
+        -1,
+        ESC,
+        "0",  # host
         ESC,
         F1,
         ESC,
@@ -366,6 +369,7 @@ def test_every_screen_draws_in_every_theme_at_every_size(
         "═ Threshold ",
         "═ Service ",
         "═ Uninstall the unit ",
+        "═ Deck ",
         "═ Host ",
         "═ Help ",
     ):

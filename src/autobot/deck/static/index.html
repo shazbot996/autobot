@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1c20">
+<title>autobot deck</title>
+<link rel="stylesheet" href="/static/deck.css">
+</head>
+<body data-sample-rate="{{sample_rate}}" data-frame-samples="{{frame_samples}}">
+<noscript><p class="plain-notice">The deck draws and plays with JavaScript, served by the NUC itself. Turn it on for this page to use the deck.</p></noscript>
+<div id="deck" class="deck tier1">
+
+  <section id="crt" class="zone" aria-label="Character screen">
+    <div class="bezel">
+      <div id="tube" class="tube" role="button" tabindex="0" aria-label="Tap to wake">
+        <canvas id="character" width="480" height="320"></canvas>
+        <div class="static" aria-hidden="true"></div>
+        <p id="question" class="question" hidden></p>
+        <p class="tube-foot"><span id="persona">AUTOBOT</span><span id="state" role="status">idle</span></p>
+      </div>
+      <p class="plate"><span class="brand">autobot</span><span id="who" class="who"></span></p>
+    </div>
+    <div class="controls">
+      <button id="mic-switch" class="switch" type="button" aria-pressed="false">
+        <span class="track" aria-hidden="true"><span class="lever"></span></span>
+        <span class="switch-label">MIC</span>
+      </button>
+      <div id="meter" class="meter" role="img" aria-label="Microphone level"></div>
+      <p class="lamps">
+        <span id="lamp-listening" class="lamp">LISTEN</span>
+        <span id="lamp-hold" class="lamp hot">HOLD</span>
+      </p>
+    </div>
+  </section>
+
+  <section id="calculator" class="zone" aria-label="Telemetry and transcript">
+    <div id="indicators" class="indicators">
+      <span id="ind-link" class="ind">LINK</span>
+      <span id="ind-listener" class="ind">LISTENER</span>
+      <span id="ind-server" class="ind">SERVER</span>
+      <span id="ind-mic" class="ind">MIC</span>
+      <span id="ind-aec" class="ind">AEC</span>
+      <span id="ind-hold" class="ind">HOLD</span>
+      <span id="ind-rtt" class="ind">RTT</span>
+      <button id="fold" class="fold" type="button" aria-expanded="true" aria-controls="readout" aria-label="Fold the panel"></button>
+    </div>
+    <div id="readout" class="readout">
+      <div class="lcd">
+        <p class="cell"><span class="cell-label">RTT ms</span><span class="segments"><span class="ghost" aria-hidden="true">8888</span><span id="seg-rtt" class="lit">----</span></span></p>
+        <p class="cell"><span class="cell-label">TIER</span><span class="segments"><span class="ghost" aria-hidden="true">8</span><span id="seg-tier" class="lit">-</span></span></p>
+        <p class="cell"><span class="cell-label">CONF</span><span class="segments"><span class="ghost" aria-hidden="true">8.88</span><span id="seg-confidence" class="lit">-.--</span></span></p>
+        <p class="cell"><span class="cell-label">SECONDS</span><span class="segments"><span class="ghost" aria-hidden="true">88.88</span><span id="seg-seconds" class="lit">--.--</span></span></p>
+      </div>
+      <p id="fallback" class="fallback" hidden></p>
+      <ul id="reflex-status" class="lines reflex-status" hidden></ul>
+      <p id="ticker" class="ticker" aria-live="off"></p>
+      <h2 class="rule">Decisions</h2>
+      <ol id="decisions" class="lines"></ol>
+      <h2 class="rule">Turns</h2>
+      <ol id="turns" class="lines turns"></ol>
+      <h2 class="rule">Summary</h2>
+      <ol id="summaries" class="lines turns"></ol>
+      <h2 class="rule">Measured</h2>
+      <ol id="measures" class="lines"></ol>
+    </div>
+  </section>
+
+  <section id="projection" class="zone" aria-label="Projection">
+    <header class="projection-head">
+      <button id="hud-toggle" class="key" type="button" aria-expanded="false" aria-controls="hud">SKILLS</button>
+      <button id="home" class="key" type="button" aria-label="Go home: end the session and show the map">HOME</button>
+      <h1 id="where">MAP</h1>
+      <span id="tier-mark" class="tier-mark">T1</span>
+    </header>
+    <div class="projection-body">
+      <aside id="hud" class="hud" aria-label="Skills">
+        <h2 class="rule">Skills</h2>
+        <ul id="skills" class="skills"></ul>
+      </aside>
+      <div id="stage" class="stage">
+        <canvas id="map" width="800" height="600"></canvas>
+        <div id="view" class="view" hidden>
+          <ol id="said" class="said" hidden></ol>
+          <div id="content" class="content"></div>
+        </div>
+        <p id="ears" class="ears" role="status" hidden></p>
+        <p id="summary" class="summary" hidden></p>
+      </div>
+    </div>
+    <p id="notice" class="notice" role="alert" hidden><span id="notice-text"></span><button id="notice-action" class="key" type="button" hidden></button></p>
+  </section>
+
+</div>
+<script src="/static/deck.js"></script>
+</body>
+</html>

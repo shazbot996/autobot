@@ -282,6 +282,17 @@ class StreamBuffer:
             self._taken += len(have)
         return out
 
+    def take_available(self) -> Samples:
+        """Every sample that has arrived and not been taken; none of silence.
+
+        For an output that forwards the audio rather than plays it at a
+        rate of its own: a device's page (DK-21).
+        """
+        with self._lock:
+            have = self._all()[self._taken :].copy()
+            self._taken += len(have)
+        return have
+
     def level_at(self, elapsed: float, block_seconds: float = 0.08) -> float:
         """The RMS, in sample units, of the block playing at `elapsed` seconds.
 

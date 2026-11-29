@@ -169,6 +169,9 @@ def test_the_core_prompt_is_the_personality_then_the_format_text(
         '{"summary": "...", "detail": ["...", "..."]}\n'
         "The summary is read aloud: one to three short sentences in plain words.\n"
         "The detail is a few short lines for a small text screen, or an empty list.\n"
+        'You may add "content": a list of things to show on a larger screen, each\n'
+        '{"kind": "text", "lines": ["..."]} or\n'
+        '{"kind": "table", "columns": ["..."], "rows": [["...", "..."]], "caption": "..."}.\n'
         "To hand the owner's request to one of the agents below, add\n"
         '"handoff": {"agent": "<name>", "query": "<the question that agent should get>"}\n'
         "and make the summary one short line saying that you are asking it.\n"

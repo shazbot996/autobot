@@ -27,8 +27,9 @@ from gcp.gcp_fakes import ready_cloud
 LEFT = curses.KEY_LEFT
 RIGHT = curses.KEY_RIGHT
 
-# `0` is the main menu's tenth entry, the Agent editor.
-OPEN: list[Key] = ["0"]
+# Up from the first entry wraps to Quit; then Google Cloud, Word lists,
+# Agent routing and the Agent editor, which has no number.
+OPEN: list[Key] = [UP, UP, UP, UP, UP, ENTER]
 # From the tree: Down to the agents' level, then along it.
 QUESTION: list[Key] = [*OPEN, DOWN, ENTER]
 WEATHER: list[Key] = [*OPEN, DOWN, RIGHT, ENTER]

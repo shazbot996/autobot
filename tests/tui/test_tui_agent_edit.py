@@ -149,6 +149,7 @@ def test_the_weather_agents_fields_end_in_its_own_settings() -> None:
         "Question",
         "Listening",
         "Voice",
+        "Linger seconds",
         "zip_code",
         "daily_limit",
         "minute_limit",
@@ -184,9 +185,24 @@ def test_the_request_confirmation_is_offered_only_to_an_agent_that_sends_request
         "Question",
         "Listening",
         "Voice",
+        "Linger seconds",
     ]
     assert labels("camera")[-2:] == ["folder", "commands"]
     assert field("camera", "commands").kind == MULTI_LINE
+
+
+def test_every_agent_has_its_linger_and_mother_her_stay() -> None:
+    linger = field("time", "Linger seconds")
+    assert (linger.kind, linger.value, linger.key) == (TEXT, 2.0, "linger_seconds")
+    assert linger.complaint("2.5") is None and linger.complaint("0") is None
+    assert linger.complaint("61") == "a linger is from 0 to 60 seconds"
+    assert linger.complaint("soon") == "a linger is a number of seconds"
+    # Written as a number, never as text.
+    assert linger.change(" 1.5 ").value == 1.5
+    stays = field("mother", "Stays until sent home")
+    assert (stays.kind, stays.value, stays.key) == (TOGGLE, True, "stays")
+    assert stays.change().value is False
+    assert "Stays until sent home" not in labels("time")
 
 
 def test_the_name_the_commands_and_the_model_are_read_only() -> None:

@@ -407,7 +407,7 @@ def test_a_stretch_said_as_the_gate_reopens_is_sent_without_the_quiet_before_it(
     rig.feed(1)
     rig.session.work(timeout=0.0)
     rig.feed(1)
-    assert [turn.source for turn in rig.turns()] == [f"server:{MODEL}"]
+    assert [turn.transcriber for turn in rig.turns()] == [f"server:{MODEL}"]
     samples = sent_frames(client.sent[0][0])
     # The pre-roll heard while the gate was closed is left out; the rest is sent.
     assert samples.min() == 18
@@ -523,8 +523,8 @@ def test_the_turn_line() -> None:
     # How long ago the owner stopped speaking, before when it was published (MO-12).
     assert line == (
         '{"event": "turn", "stretch": 9, "text": "Echo that.", '
-        f'"source": "server:{MODEL}", "latency_ms": 840, '
-        '"at": "2026-11-25T21:30:00.500+00:00"}'
+        f'"transcriber": "server:{MODEL}", "latency_ms": 840, '
+        '"source": "room", "at": "2026-11-25T21:30:00.500+00:00"}'
     )
     # A turn whose last voiced frame is not known leaves the key out.
     plain = to_json_line(TurnEvent(9, "Echo that.", f"server:{MODEL}", FIXED_TIME))

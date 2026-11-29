@@ -20,6 +20,9 @@ provenance:
   - run: schiele/0236
     at: 2026-11-29T14:03:16.163Z
     mode: revise
+  - run: schiele/0237
+    at: 2026-11-29T14:09:21.288Z
+    mode: revise
 ---
 
 # Mother's voice: text-to-speech on the inference server
@@ -55,7 +58,7 @@ It amends the persona spec (MO-5, MO-9 and MO-22) and the specs listed under "Ch
      It answers `503` with `Retry-After` while `tts` is not ready or busy (IS-24).
    - **Authorisation.** The bearer token and the address filter apply as they do to every endpoint (IS-13). The request goes under `/v1`, on port `8300` (IS-2).
 
-   Reason: `core.py` already cuts the answer into sentences, so one sentence is the natural unit. A length cap keeps one request from holding the card for a whole paragraph. Naming a persona, not an engine voice, keeps the NUC independent of the engine (MV-18). A `format` field lets a second format be added without breaking the contract (IS-22).
+   Reason: `core.py` already cuts the answer into sentences, so one sentence is the natural unit. A length cap keeps one request from holding the card for a whole paragraph. Naming a persona, not an engine voice, keeps the NUC independent of the engine (MV-18). A `format` field lets a second format be added without breaking the contract (IS-22). The stream carries `pcm16`, not Opus: 24 kHz mono is under 50 kB/s on the house LAN, and Opus would add an encoder on the server and a decoder on the NUC without any gain the owner would hear.
 
 2. **MV-2. The audio streams back as server-sent events on the same port.**
    - **Events.** Each `audio` event carries one chunk: base64 samples, with the sample rate in the first one. A `done` event closes the stream with:
@@ -193,7 +196,7 @@ It amends the persona spec (MO-5, MO-9 and MO-22) and the specs listed under "Ch
 
     On a timeout the NUC closes the connection, falls back at once, and does not try again (IS-4). Reason: the owner asked for timeouts in the style of `stt_timeout_base` and `stt_timeout_per_second`. The length of the text is known before the request and the length of the audio is not, so the per-unit term counts characters.
 
-17. **MV-17. The NUC never waits on the server's voice.** Piper loads both personas' voices when the face opens (MO-12), so a fallback never waits for a voice to load. The next answer asks the server again only if the watcher says `tts` is ready. A watcher that says it is not ready sends the whole answer to piper without asking. Reason: IS-4 holds. A server that is away costs at most one timeout per answer, never one per sentence.
+17. **MV-17. The NUC never waits on the server's voice.** Piper loads both personas' voices when the face opens (MO-12), so a fallback never waits for a voice to load. The next answer asks the server again only if the watcher says `tts` is ready. A watcher that says it is not ready sends the whole answer to piper without asking. When something takes the card (IS-24) and `tts` reports not ready, the answer it struck finishes in piper as MV-15 says, and each later answer follows the watcher, so Mother returns to the server's voice as soon as the card is free. Reason: IS-4 holds. A server that is away costs at most one timeout per answer, never one per sentence. The watcher already stops asking a server that is not ready, so no separate session-long state is needed.
 
 ### Choosing the voice on `GAMEON1`
 
@@ -280,6 +283,8 @@ It amends the persona spec (MO-5, MO-9 and MO-22) and the specs listed under "Ch
 - **Default.** A sentence cut off part-way is said again whole in piper, and the rest of the answer stays on piper (MV-15).
 - **Default.** After `stop talking`, what she had already said is kept as her turn (MV-13).
 - **Default.** The text limit is 500 characters, and `pcm16` is the only format for now (MV-1).
+- **Decided by the owner.** The stream carries `pcm16`, not Opus (MV-1).
+- **Decided by the owner.** When the card is taken and `tts` is not ready, the struck answer finishes in piper and each later answer follows the watcher (MV-17). The owner expects the card to be taken rarely if ever, since `GAMEON1` runs nothing but the server.
 
 ## Changes needed elsewhere
 
@@ -331,5 +336,4 @@ It amends the persona spec (MO-5, MO-9 and MO-22) and the specs listed under "Ch
 
 ## Open Questions
 
-- **Opus or raw PCM over the LAN.** Should the stream carry Opus rather than `pcm16`? Recommended: `pcm16`, because 24 kHz mono is under 50 kB/s on the house LAN, and Opus would add an encoder on the server and a decoder on the NUC without any gain the owner would hear.
-- **A game taking the card.** When a game takes the GPU (IS-24) and `tts` is not ready, should Mother fall to piper for the rest of the session, or only for the sentence or answer it struck? Recommended: the rest of the answer as MV-15 says, then for each later answer follow the watcher's readiness, because the watcher already stops asking a server that is not ready and this switches back as soon as the card is free.
+None.

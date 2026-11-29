@@ -12,12 +12,12 @@ only puts them down:
   creature (MO-17). A terminal's cell is about twice as tall as it is wide,
   so a column counts for half a row, and the circle is round on the screen.
 - **Her view**, `printout`: a mainframe's printout, made by layout and by the
-  characters used, since a terminal fixes the typeface (MO-26). Her
-  transcript, the narratives she has spoken, is the left column, newest
-  last. The main area is the content she chose to show beside the latest
-  one (MO-27). The headers are upper-case, the rules are `-`, a banner line
-  carries a job number and the time, and every line has its number in the
-  left margin.
+  characters used, since a terminal fixes the typeface (MO-26). It is the
+  content she chose to show beside what she says (MO-27), and under it the
+  status of the turn. What she says is not repeated here: it is in the
+  face's Summary panel, with everything else that is spoken. The headers
+  are upper-case, the rules are `-`, a banner line carries a job number and
+  the time, and every line has its number in the left margin.
 
 Both use only characters the theme's glyph set has, and plain ASCII where it
 has no blocks.
@@ -45,16 +45,10 @@ STROKE = 0.5
 # The header of her panel and of her printout: spaced capitals stand in for
 # the display type a terminal does not have (MO-18).
 HEADER = "M O T H E R"
-TRANSCRIPT = "TRANSCRIPT"
 CONTENT = "CONTENT"
 STATUS = "STATUS"
 BANNER = "AUTOBOT / {header}   TIER 2   JOB {job:04d}"
-NO_TRANSCRIPT = "(NOTHING SPOKEN YET)"
 NO_CONTENT = "(NO CONTENT)"
-# The left column's share of the width, and its bounds.
-TRANSCRIPT_SHARE = 0.38
-TRANSCRIPT_MIN = 18
-TRANSCRIPT_MAX = 44
 # The margin of line numbers: three digits and a space.
 NUMBER_WIDTH = 4
 # The status lines kept at the foot of the main area, at most.
@@ -130,14 +124,7 @@ def _numbered(lines: Sequence[str], width: int) -> list[str]:
     return [f"{number:03d} {text}"[:width] for number, text in enumerate(rows, start=1)]
 
 
-def transcript_width(cols: int) -> int:
-    """The width of the transcript column in a printout `cols` wide."""
-    wanted = int(cols * TRANSCRIPT_SHARE)
-    return max(0, min(cols // 2, max(TRANSCRIPT_MIN, min(TRANSCRIPT_MAX, wanted))))
-
-
 def printout(
-    transcript: Sequence[str],
     content: Sequence[str],
     rows: int,
     cols: int,
@@ -146,45 +133,28 @@ def printout(
     job: int = 1,
     time: str = "",
 ) -> list[str]:
-    """Her view as a printout `rows` by `cols`: the transcript left, the content right.
+    """Her view as a printout `rows` by `cols`: her content, and the turn's status.
 
-    `transcript` is her spoken narratives so far, oldest first: the newest
-    are kept when they do not all fit. `content` is the lines she chose to
-    show beside the latest one. `status` is what the face says of the turn
-    (which model answered, how fast), kept at the foot of the main area.
-    Every row is exactly `cols` wide, and there are exactly `rows` of them.
+    `content` is the lines she chose to show beside what she says. `status`
+    is what the face says of the turn (which model answered, how fast), kept
+    at the foot. Every row is exactly `cols` wide, and there are exactly
+    `rows` of them.
     """
     rows, cols = max(0, rows), max(0, cols)
     if rows == 0 or cols == 0:
         return []
-    left = transcript_width(cols)
-    # The column rule takes three cells: a space, a bar, a space.
-    right = max(0, cols - left - 3)
     banner = BANNER.format(header=HEADER, job=job)
     if time and len(banner) + len(time) + 2 <= cols:
         banner = banner + " " * (cols - len(banner) - len(time)) + time
-    out = [banner, "-" * cols]
-
-    def pair(first: str, second: str, rule: str = "|") -> str:
-        return f"{first[:left].ljust(left)} {rule} {second[:right].ljust(right)}"
-
-    out.append(pair(TRANSCRIPT, CONTENT))
-    out.append(pair("-" * left, "-" * right, "+"))
+    out = [banner, "-" * cols, CONTENT, "-" * cols]
     body = max(0, rows - len(out))
-    said = _numbered(transcript, left) or [NO_TRANSCRIPT[:left]]
-    shown = _numbered(content, right) or [NO_CONTENT[:right]]
+    shown = _numbered(content, cols) or [NO_CONTENT]
     foot: list[str] = []
     if status and body > 3:
         kept = [line.upper() for line in status][-STATUS_ROWS:]
         kept = kept[-max(0, body - 3) :]
-        foot = ["-" * right, STATUS, *kept]
+        foot = ["-" * cols, STATUS, *kept]
     main_rows = max(0, body - len(foot))
-    # The newest narratives stay in view, as on a printout that feeds upward.
-    said = said[-body:] if body else []
     shown = shown[:main_rows]
-    main = [*shown, *[""] * (main_rows - len(shown)), *foot]
-    for row in range(body):
-        first = said[row] if row < len(said) else ""
-        second = main[row] if row < len(main) else ""
-        out.append(pair(first, second))
+    out += [*shown, *[""] * (main_rows - len(shown)), *foot]
     return [line[:cols].ljust(cols) for line in out[:rows]]

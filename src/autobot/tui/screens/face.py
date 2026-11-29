@@ -26,13 +26,15 @@ back to the root.
 
 Mother has a level of her own at the end of the map, where she is the
 boss (MO-23): her node and her two edges are drawn in Tier 2's colour.
-When she runs, the protagonist walks to her node and the whole screen
-then shifts into **Mother mode** (MO-24): her character panel, a circle on
-a CRT, green on black, with a ring that follows her speech (MO-25); her
-view, a mainframe's printout with her transcript on the left and the
-content she shows in the main area (MO-26); the skills panel, since the
-wake word, the reflexes and the commands stay on; and autobot's own last
-line, in Tier 1's colour. When she ends, the screen is the map again.
+When she runs, the protagonist walks to her node and the face shifts into
+**Mother mode** (MO-24). The screen keeps its four panels, each where it
+is and at its size, and two of them change what they show. The character
+panel shows her in place of the eyes: a circle on a CRT, green on black,
+with a ring that follows her speech (MO-25). The playing field is her
+view, as it is every agent's: a mainframe's printout of the content she
+shows (MO-26). The Summary panel is, as always, what is spoken, hers and
+a reflex's alike, and the Skills panel stays as it is. When she ends, the
+eyes and the map are back.
 
 The skills panel stays while an agent runs. It lists the configured
 reflexes, each marked ` ?` when it asks first, and under `Always` the
@@ -76,13 +78,7 @@ from autobot.tui.app import App, View
 from autobot.tui.echo import prepare
 from autobot.tui.face import MARK_CANCELLED, SKILL_CANCEL, FaceModel, Skill
 from autobot.tui.face_meters import Bar
-from autobot.tui.face_mother import (
-    HEADER,
-    NUMBER_WIDTH,
-    circle,
-    printout,
-    transcript_width,
-)
+from autobot.tui.face_mother import HEADER, NUMBER_WIDTH, circle, printout
 from autobot.tui.face_reactions import draw_eyes
 from autobot.tui.router import Router
 from autobot.tui.tree_game import (
@@ -130,17 +126,8 @@ SUMMARY_FIFTHS = 3
 # The meters' widths, in cells.
 MIC_CELLS = 12
 MOUTH_CELLS = 9
-# Mother mode (MO-24): the left column's width, a third of the screen
-# within these bounds, and her character panel's height, two fifths of the
-# body within these.
-MOTHER_LEFT_MIN = 24
-MOTHER_LEFT_MAX = 40
-MOTHER_PANEL_MIN_ROWS = 7
-MOTHER_PANEL_MAX_ROWS = 15
 # How fine the ring's radius follows the mouth: its steps from 0 to 1.
 MOTHER_LEVELS = 24
-# autobot's own last line, under her view: Tier 1 speaks there.
-AUTOBOT_LINE = "AUTOBOT: {text}"
 
 
 def draw_bar(canvas: Canvas, y: int, x: int, meter: Bar) -> None:
@@ -342,10 +329,6 @@ class FaceScreen(View):
         if rect.height < 4 or rect.width < 20:
             return
         self.draw_header(canvas, Rect(rect.y, rect.x, 1, rect.width))
-        if self.mother_mode:
-            self.draw_mother(canvas, rect)
-            self.draw_ticker(canvas, Rect(rect.bottom - 1, rect.x, 1, rect.width))
-            return
         body = rect.height - 2
         band = min(body, max(BAND_MIN_ROWS, body // 3))
         summary_width = rect.width * SUMMARY_FIFTHS // 5
@@ -411,8 +394,12 @@ class FaceScreen(View):
         """The eyes, centred, and the mouth meter under them.
 
         Where the panel has no row to spare under the eyes, the mouth is set
-        into the panel's lower edge.
+        into the panel's lower edge. In Mother mode the panel is hers: her
+        circle on the CRT, in the same place (MO-25).
         """
+        if self.mother_mode:
+            self.draw_mother_character(canvas, rect)
+            return
         theme = canvas.theme
         inside = canvas.panel(rect, "autobot", title_attr=theme.heading)
         if inside.height <= 0 or inside.width <= 0:
@@ -507,6 +494,10 @@ class FaceScreen(View):
             at = len(title) + 5
             if at + len(text) <= rect.width - 2:
                 canvas.put_in(rect, 0, at, text, theme.warning)
+        if self.mother_mode:
+            # Her view is a printout, laid out whole (MO-26).
+            self.draw_printout(canvas, inside)
+            return
         lines = detail.shown(inside.height)
         if not lines:
             canvas.put_in(inside, 0, 0, fit(DETAIL_EMPTY, inside.width), theme.dim)
@@ -602,33 +593,6 @@ class FaceScreen(View):
 
     # --- Mother mode (MO-24) -----------------------------------------------------
 
-    def draw_mother(self, canvas: Canvas, rect: Rect) -> None:
-        """The whole screen as Mother's: her character, her view, and what stays autobot's.
-
-        Left, her character panel over the skills panel; right, her
-        printout; under them autobot's own last line. The header above
-        and the ticker below are drawn by `draw`.
-        """
-        body = Rect(rect.y + 1, rect.x, rect.height - 2, rect.width)
-        if body.height < 3:
-            return
-        # The last row of the body is autobot's line.
-        area = Rect(body.y, body.x, body.height - 1, body.width)
-        left = min(MOTHER_LEFT_MAX, max(MOTHER_LEFT_MIN, area.width // 3))
-        left = min(left, area.width // 2)
-        panel_rows = min(
-            MOTHER_PANEL_MAX_ROWS, max(MOTHER_PANEL_MIN_ROWS, area.height * 2 // 5)
-        )
-        panel_rows = min(panel_rows, area.height)
-        self.draw_mother_character(canvas, Rect(area.y, area.x, panel_rows, left))
-        skills = area.height - panel_rows
-        if skills >= 3:
-            self.draw_skills(canvas, Rect(area.y + panel_rows, area.x, skills, left))
-        self.draw_printout(
-            canvas, Rect(area.y, area.x + left + 1, area.height, area.width - left - 1)
-        )
-        self.draw_autobot_line(canvas, Rect(body.bottom - 1, body.x, 1, body.width))
-
     def draw_mother_character(self, canvas: Canvas, rect: Rect) -> None:
         """Her character panel: the CRT, green on black, the only panel drawn so (MO-25)."""
         theme = canvas.theme
@@ -649,19 +613,21 @@ class FaceScreen(View):
             canvas.put_in(inside, row, 0, text, attr)
 
     def draw_printout(self, canvas: Canvas, rect: Rect) -> None:
-        """Her view: the printout, with her transcript left and her content right (MO-26)."""
+        """Her view, in the playing field: the printout of her content (MO-26).
+
+        What she says is in the Summary panel, with every other voice, and
+        is not repeated here.
+        """
         if rect.height <= 0 or rect.width <= 0:
             return
         face = self.model.context
         detail = self.model.detail
-        # Her content is laid out to the main area as it is shown now (AG-4).
-        main = rect.width - transcript_width(rect.width) - 3 - NUMBER_WIDTH
-        detail.cols = max(1, main)
+        # Her content is laid out to the panel as it is shown now (AG-4).
+        detail.cols = max(1, rect.width - NUMBER_WIDTH)
         detail.page = max(1, rect.height)
         content = list(face.content)
         status = [line for line in detail.lines if line not in content]
         rows = printout(
-            face.narrative,
             content,
             rect.height,
             rect.width,
@@ -671,25 +637,6 @@ class FaceScreen(View):
         )
         for row, text in enumerate(rows):
             canvas.put_in(rect, row, 0, text, canvas.theme.normal)
-
-    def draw_autobot_line(self, canvas: Canvas, rect: Rect) -> None:
-        """autobot's own last line, in Tier 1's colour: control stays his (MO-16).
-
-        A barge-in, a cancel or an aside puts its mark at the row's end.
-        """
-        theme = canvas.theme
-        lines = self.model.summary.lines
-        if lines:
-            last = lines[-1]
-            attr = theme.warning if last.trouble else theme.tier1
-            text = AUTOBOT_LINE.format(text=last.text)
-            canvas.put_in(rect, 0, 1, fit(text, rect.width - 2), attr)
-        mark = self.model.mark
-        if mark:
-            text = f"[{mark}]"
-            at = rect.width - len(text) - 1
-            if at > 0:
-                canvas.put_in(rect, 0, at, text, theme.warning)
 
     def target(self, position: Position) -> Node | None:
         """The node the protagonist is at or heading for; None between the levels."""

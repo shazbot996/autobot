@@ -18,7 +18,6 @@ from autobot.tui.face_mother import (
     largest_radius,
     printout,
     ring_radius,
-    transcript_width,
 )
 from autobot.tui.themes import PALETTES
 from autobot.tui.ui import Glyphs
@@ -131,73 +130,49 @@ def test_a_panel_too_small_for_a_circle_is_still_drawn() -> None:
 
 # --- her view: a mainframe's printout (MO-26) ----------------------------------------
 
-NARRATIVES = [
-    "The sky is blue because air scatters blue light more than red.",
-    "At sunset the light crosses more air, so the blue is scattered away.",
-]
 CONTENT = ["Rayleigh scattering", "blue scatters five times more than red"]
 
 
-def test_the_printout_puts_the_narrative_left_and_the_content_in_the_main_area() -> (
-    None
-):
-    rows = printout(NARRATIVES, CONTENT, 24, 80, job=2, time="09:14:02")
+def test_the_printout_is_her_content_under_a_banner() -> None:
+    rows = printout(CONTENT, 24, 80, job=2, time="09:14:02")
     assert len(rows) == 24 and all(len(row) == 80 for row in rows)
-    left = transcript_width(80)
     # A banner with the job and the time, then a rule of `-` across.
     assert rows[0].startswith("AUTOBOT / M O T H E R   TIER 2   JOB 0002")
     assert rows[0].endswith("09:14:02")
     assert rows[1] == "-" * 80
-    # Upper-case headers over the two columns, and a rule under them.
-    assert rows[2][:left].strip() == "TRANSCRIPT"
-    assert rows[2][left + 3 :].strip() == "CONTENT"
-    assert set(rows[3][:left]) == {"-"} and rows[3][left + 1] == "+"
-    body = rows[4:]
-    transcript = [row[:left].rstrip() for row in body]
-    main = [row[left + 3 :].rstrip() for row in body]
-    assert all(row[left + 1] == "|" for row in body)
-    # Her narratives are in the left column, in upper case, numbered in the margin.
-    said = " ".join(line[4:] for line in transcript if line)
-    assert said == " ".join(NARRATIVES).upper()
-    assert [line[:4] for line in transcript if line][:3] == ["001 ", "002 ", "003 "]
-    # The content she chose to show is in the main area, and not in the left one.
-    assert main[0] == "001 RAYLEIGH SCATTERING"
-    assert main[1] == "002 BLUE SCATTERS FIVE TIMES MORE THAN RED"
-    assert "RAYLEIGH" not in " ".join(transcript)
-    assert "SKY IS BLUE" not in " ".join(main)
+    # An upper-case header, and a rule under it.
+    assert rows[2].strip() == "CONTENT" and rows[3] == "-" * 80
+    # The content she chose to show, in upper case, numbered in the margin.
+    assert rows[4].rstrip() == "001 RAYLEIGH SCATTERING"
+    assert rows[5].rstrip() == "002 BLUE SCATTERS FIVE TIMES MORE THAN RED"
+    # One column: what she says is in the Summary panel, not here.
+    assert not any("TRANSCRIPT" in row or "|" in row for row in rows)
 
 
-def test_the_newest_narratives_stay_when_they_do_not_all_fit() -> None:
-    many = [f"Narrative number {number}." for number in range(1, 40)]
-    rows = printout(many, [], 12, 100)
-    left = transcript_width(100)
-    transcript = [row[:left].rstrip() for row in rows[4:]]
-    assert transcript[-1].endswith("NARRATIVE NUMBER 39.")
-    assert not any("NUMBER 1." in line for line in transcript)
-    # With nothing to show, the main area says so.
-    assert rows[4][left + 3 :].strip() == "(NO CONTENT)"
-    empty = printout([], [], 8, 60)
-    assert empty[4][: transcript_width(60)].strip() == "(NOTHING SPOKEN YET)"
+def test_a_long_line_is_folded_to_the_width_and_nothing_to_show_says_so() -> None:
+    rows = printout(["word " * 30], 12, 40)
+    body = [row.rstrip() for row in rows[4:] if row.strip()]
+    assert len(body) > 1 and all(len(row) <= 40 for row in body)
+    assert [row[:4] for row in body[:2]] == ["001 ", "002 "]
+    assert printout([], 8, 60)[4].strip() == "(NO CONTENT)"
 
 
-def test_the_status_of_the_turn_is_at_the_foot_of_the_main_area() -> None:
+def test_the_status_of_the_turn_is_at_the_foot() -> None:
     status = ["reached by the mother command", "answered by the local model (qwen3:8b)"]
-    rows = printout(NARRATIVES, CONTENT, 24, 80, status=status)
-    left = transcript_width(80)
-    main = [row[left + 3 :].rstrip() for row in rows]
-    assert main[-3:] == [
+    rows = [row.rstrip() for row in printout(CONTENT, 24, 80, status=status)]
+    assert rows[-3:] == [
         "STATUS",
         "REACHED BY THE MOTHER COMMAND",
         "ANSWERED BY THE LOCAL MODEL (QWEN3:8B)",
     ]
-    assert set(main[-4]) == {"-"}
+    assert rows[-4] == "-" * 80
 
 
 @pytest.mark.parametrize(
     ("rows", "cols"), [(24, 80), (10, 40), (3, 20), (1, 5), (0, 0), (30, 200)]
 )
 def test_the_printout_is_exactly_the_size_it_is_given(rows: int, cols: int) -> None:
-    drawn = printout(NARRATIVES, CONTENT, rows, cols, status=["x"], time="09:14:02")
+    drawn = printout(CONTENT, rows, cols, status=["x"], time="09:14:02")
     assert len(drawn) == rows
     assert all(len(row) == cols for row in drawn)
     assert all(row.isascii() for row in drawn)
@@ -286,31 +261,76 @@ def run_mother(
     return harness, shots, attrs
 
 
+def panel_at(shot: str, title: str) -> tuple[int, int]:
+    """Where the panel titled `title` starts: its row and its column."""
+    for row, line in enumerate(shot.splitlines()):
+        if f"┌─ {title} " in line:
+            return row, line.index(f"┌─ {title} ")
+    raise AssertionError(f"no panel titled {title}")
+
+
 def test_the_map_then_the_walk_then_mother_mode_then_the_map_again(
     tmp_path: Path,
 ) -> None:
     _harness, shots, _attrs = run_mother(tmp_path)
     opened, walking, mother, back = shots
     # Before a wake: the map, and autobot's own panel.
-    assert "┌─ Map " in opened and "TRANSCRIPT" not in opened
+    assert "┌─ Map " in opened and "JOB 0001" not in opened
     assert "┌─ autobot " in opened
-    # After the command he is on his way: still the map, and no full-screen view.
-    assert "┌─ Map " in walking and "TRANSCRIPT" not in walking
-    # Mother mode: her panel, headed with her name, and her printout.
-    assert "┌─ M O T H E R " in mother
-    assert "┌─ Map " not in mother and "┌─ autobot " not in mother
-    assert "┌─ Summary " not in mother
+    # After the command he is on his way: still the map and his own face.
+    assert "┌─ Map " in walking and "┌─ autobot " in walking
+    # Mother mode: her character in the character panel, her view in the field.
+    assert "┌─ M O T H E R " in mother and "┌─ autobot " not in mother
+    assert "┌─ mother " in mother and "┌─ Map " not in mother
     assert "AUTOBOT / M O T H E R   TIER 2   JOB 0001" in mother
-    assert "TRANSCRIPT" in mother and "CONTENT" in mother
-    assert "(NOTHING SPOKEN YET)" in mother
+    assert "CONTENT" in mother and "TRANSCRIPT" not in mother
     # What brought her is in the status of her printout.
     assert "REACHED BY THE MOTHER COMMAND" in mother
-    # autobot keeps listening: the skills and his own line stay on the screen.
-    assert "┌─ Skills " in mother and "● cancel" in mother
-    assert "AUTOBOT: Routing to Mother." in mother
     # After `cancel` the screen is the map again.
     assert "┌─ Map " in back and "┌─ M O T H E R " not in back
-    assert "┌─ autobot " in back and "TRANSCRIPT" not in back
+    assert "┌─ autobot " in back and "JOB 0001" not in back
+
+
+def test_mother_mode_keeps_the_four_panels_where_they_are(tmp_path: Path) -> None:
+    """Only the character and the field's contents change: the layout does not."""
+    _harness, shots, _attrs = run_mother(tmp_path)
+    opened, _walking, mother, _back = shots
+    # The same four panels, each at the cell it has on autobot's own screen.
+    assert panel_at(mother, "Summary") == panel_at(opened, "Summary")
+    assert panel_at(mother, "Skills") == panel_at(opened, "Skills")
+    assert panel_at(mother, "M O T H E R") == panel_at(opened, "autobot")
+    assert panel_at(mother, "mother") == panel_at(opened, "Map")
+    # The panels have the sizes they had: the same frame lines above the field,
+    # and the same bottom edge under it.
+    top = panel_at(opened, "Skills")[0]
+    frame = "┌┐└┘"
+
+    def corners(shot: str) -> list[tuple[int, int]]:
+        lines = shot.splitlines()
+        bottom = max(row for row, line in enumerate(lines) if "└" in line)
+        return [
+            (row, col)
+            for row, line in enumerate(lines)
+            for col, char in enumerate(line)
+            if char in frame and (row <= top or row == bottom)
+        ]
+
+    assert corners(mother) == corners(opened)
+    # The Summary is what is spoken, and the skills stay as they are.
+    summary_row, summary_col = panel_at(mother, "Summary")
+    character_col = panel_at(mother, "M O T H E R")[1]
+    skills_row = panel_at(mother, "Skills")[0]
+    spoken = [
+        line[summary_col:character_col]
+        for line in mother.splitlines()[summary_row + 1 : skills_row]
+    ]
+    assert any("Routing to Mother." in line for line in spoken)
+    assert "● cancel" in mother
+    # Her view repeats nothing of the other three panels.
+    field_col = panel_at(mother, "mother")[1]
+    field = [line[field_col:] for line in mother.splitlines()[skills_row:]]
+    assert not any("Routing to Mother." in line for line in field)
+    assert not any("AUTOBOT:" in line for line in field)
 
 
 @pytest.mark.parametrize("theme", ["light", "dark", "sun"])
@@ -401,7 +421,7 @@ def test_the_face_draws_mother_mode_in_the_smallest_terminal(tmp_path: Path) -> 
     ]
     # The fake screen raises on any write off its edge: the drawing clips.
     assert harness.run() == 0
-    assert HEADER in shots[0] and "TRANSCRIPT" in shots[0]
+    assert HEADER in shots[0] and "CONTENT" in shots[0]
 
 
 def test_the_faces_map_has_no_keyword_beside_it(tmp_path: Path) -> None:

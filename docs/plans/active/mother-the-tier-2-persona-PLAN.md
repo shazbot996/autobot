@@ -63,6 +63,9 @@ provenance:
   - run: schiele/0240
     at: 2026-11-29T14:17:40.439Z
     mode: revise
+  - run: schiele/0243
+    at: 2026-11-29T14:22:01.657Z
+    mode: revise
 ---
 
 # Mother, the Tier 2 persona — Implementation Plan
@@ -86,7 +89,7 @@ Nothing of it is built yet. The core agent is still named `core` (`AGENT_CORE` i
 | MO-9 Piper is her fallback voice | Not applicable yet. | No change: `[voices] mother` is the only voice she has in this spec (covered by step 1). |
 | MO-10 No preamble, no extra call | Core adds a "Thinking..." summary line, which is shown and not spoken, and no extra request. | Implemented (no change) for speech and network. The tier cues are added in steps 4, 8 and 11. |
 | MO-11 Face marks the tier | Plain node. The "answered by the … model" line exists. | Draw her in Tier 2's colour, with a CRT character panel and a mainframe view. Add a "reached by" detail line (steps 4, 7, 8). |
-| MO-12 First word within 2.0 s | Only the time to the first token is shown. | `latency_ms` on `turn` and `transcript` events. Measure the time to her first spoken word and add an over-budget line. Preload both voices when the face opens (steps 3, 4, 5). |
+| MO-12 First word within 2.0 s | Only the time to the first token is shown. | `latency_ms` on `turn` and `transcript` events. Measure the time to her first spoken word and add an over-budget line. The budget and the pause before a later turn are read from `[timing]`. Preload both voices when the face opens (steps 1, 3, 4, 5). |
 | MO-13 No earcon | Nothing plays before she speaks. | Implemented (no change) |
 | MO-14 `mother` command | No route. `ROUTE_AGENTS` holds `core`. | A `[[routes]]` entry `mother` placed first. Her first turn is the whole utterance after the wake phrase. Saying "mother" alone opens her session silently (steps 1, 4). |
 | MO-15 Server away, `mother` still works | Route launches bypass the fall-through gate. Her chain already passes over `local`. | Add a test that the route launches her with the server away and that Gemini answers in her voice (step 4). |
@@ -119,13 +122,18 @@ Nothing of it is built yet. The core agent is still named `core` (`AGENT_CORE` i
   - `CORE_PROMPT` becomes `MOTHER_PROMPT`. It introduces her as Mother, a part of autobot the owner talks with when no command fits. It asks for one to three calm, plain sentences, with no film references or catchphrases (MO-19). It asks for every answer in two parts: a narrative to be spoken, and the content to show on her screen (MO-27).
   - Her definition gets `voice = "mother"`.
 - `DEFAULT_ROUTES` gains `RouteConfig(command="mother", agent=AGENT_MOTHER)` first.
+- Add `TimingConfig`, a `[timing]` table holding the two timing values this plan touches, so they can be tuned after the face is running without a code change:
+  - `turn_quiet_seconds`, shipped as `1.2`: the silence Mother waits for before she takes a later turn. It replaces the constant `TURN_QUIET_SECONDS`.
+  - `first_word_budget_seconds`, shipped as `2.0`: the budget MO-12 measures against. It replaces the constant `FIRST_WORD_BUDGET_SECONDS`.
+  - Each is a positive number. A value that is not is refused in one line. Each carries a one-line comment in `config/autobot.toml` saying what it times.
 - In `config/autobot.toml`:
   - Add `[voices]` and remove `[ack] voice`.
+  - Add `[timing]`.
   - The `[[agents]]` table `core` becomes `mother`, with the new description, prompt and `voice = "mother"`.
   - Add the `mother` route first.
   - Rewrite the comments: "The core agent is autobot himself" and "has no route", and "tier 2/3" in `[server]`, which becomes "cascade tier 2/3".
 
-**Done when:** `make test` passes the new config tests: a bad voice name, a missing persona, a duplicate voice, `[ack] voice`, an unknown agent `voice` and `name = "core"` are each refused with one line. `load_config()` on the shipped file gives `config.agent("mother").voice == "mother"` and `config.routes[0].command == "mother"`.
+**Done when:** `make test` passes the new config tests: a bad voice name, a missing persona, a duplicate voice, `[ack] voice`, an unknown agent `voice` and `name = "core"` are each refused with one line. `load_config()` on the shipped file gives `config.agent("mother").voice == "mother"` and `config.routes[0].command == "mother"`. It also gives `config.timing.turn_quiet_seconds == 1.2` and `config.timing.first_word_budget_seconds == 2.0`, and a zero or negative value is refused with one line.
 
 ## 2. Fetch every persona's voice and point the acknowledgement at `reflex`
 
@@ -171,7 +179,8 @@ Nothing of it is built yet. The core agent is still named `core` (`AGENT_CORE` i
 - Timing (MO-12):
   - She records the time from the owner's speech end (step 5) to the first sentence's `played_at`.
   - The detail panel shows `first word after X s` beside `first token after …`.
-  - When the time exceeds `FIRST_WORD_BUDGET_SECONDS = 2.0`, she adds one line: `over budget: first word after X s (budget 2.0 s)`.
+  - When the time exceeds `[timing] first_word_budget_seconds` (shipped as 2.0), she adds one line: `over budget: first word after X s (budget 2.0 s)`, with the configured value in place of `2.0`.
+  - She waits `[timing] turn_quiet_seconds` before a later turn.
 - `registry.py`: the `mother` entry, with an `about` text naming Mother.
 - `router.py`:
   - `TO_CORE` becomes `no cascade tier matched -> Mother`.
@@ -282,7 +291,7 @@ Nothing of it is built yet. The core agent is still named `core` (`AGENT_CORE` i
 
 1. **Narrative and visual content are AG-4's summary and detail.** MO-27 defines no structure yet, so the existing two-part schema carries them. Her prompt says what each part is for.
 2. **Speech end comes from the listener.** It is taken from a new `latency_ms` on `turn` and `transcript` events, mirroring `reflex`'s, because the face has no other knowledge of the last voiced frame.
-3. **Later turns include the 1.2 s pause.** `TURN_QUIET_SECONDS` is part of "the end of the owner's turn" as measured, and this plan does not change it.
+3. **Later turns keep the 1.2 s pause.** `[timing] turn_quiet_seconds` is part of "the end of the owner's turn" as measured. This plan ships it at 1.2 s and does not shorten it: MO-12's new measurement shows real numbers first, and over-budget is a detail line, not an error. Both timing values this plan touches are in the `[timing]` table (step 1), so tuning them later is a change to `config/autobot.toml`.
 4. **One echo-check clip per persona**, each played ten times, rather than one file with blocks. This keeps a per-persona report free of segment bookkeeping.
 5. **The boss is a third level** under the agents, reached by both the `mother` edge and the default edge.
 6. **Michroma is committed** as a woff2 under the console's `static/` with its SIL OFL licence beside it, so the console loads nothing from outside (IC-3, IC-21).
@@ -320,14 +329,14 @@ Nothing of it is built yet. The core agent is still named `core` (`AGENT_CORE` i
   - EC-14: `turn` gains `latency_ms`.
 - **docs/specs/active/autobot-inference-server-console-SPEC.md.** Terms, IC-15, IC-16 and IC-24, as the spec lists. IC-3 or IC-21 should also note the served Michroma font.
 - **docs/context/GLOSSARY.md.** Add Mother, persona and Tier 1, 2 and 3. Restate tier as "cascade tier".
-- **docs/context/SCHEMA.md.** Add `[voices]` and the agent field `voice`. Remove `[ack] voice`. Add `latency_ms` on `turn` and `transcript`.
+- **docs/context/SCHEMA.md.** Add `[voices]` and the agent field `voice`. Remove `[ack] voice`. Add `[timing]` with `turn_quiet_seconds` and `first_word_budget_seconds`. Add `latency_ms` on `turn` and `transcript`.
 - **docs/context/ARCH.md.** The spoken-response seam speaks in the persona of the agent whose session it is.
 - **docs/decisions/ (new ADR).** "Mother, and a voice per tier", numbered after 0008.
 - **AGENTS.md.** The agents list gains `mother`. Fetch-models fetches Lessac. Describe the boss node and Mother mode.
 - **tests/fixtures/audio/README.md.** Describe `echo-check-mother.wav`.
 - **docs/publish/reflex-mother-and-the-fleet-a-three-tier-voice-architecture-PUB.html.** Once this is built: her voice, her prompt, Q2, and the status row.
-- **CHANGELOG.md.** Record Mother, the personas, the `mother` command, the tier marks, the boss node and Mother mode under Unreleased.
+- **CHANGELOG.md.** Record Mother, the personas, the `mother` command, the tier marks, the boss node, Mother mode and the `[timing]` table under Unreleased.
 
 ## Open Questions
 
-- **The pause before a later turn.** Mother waits `TURN_QUIET_SECONDS` (1.2 s) of silence before she takes a later turn, so those turns start with most of MO-12's 2.0 s spent. Should this plan shorten the pause? Recommended: leave it at 1.2 s and let MO-12's new measurement show real numbers first, because the spec treats over-budget as a detail line, not an error.
+- **Other timing variables.** Only `turn_quiet_seconds` and `first_word_budget_seconds` are in `[timing]`. Which other timing values in the listener and the face should move there so they can be tuned once it is running?

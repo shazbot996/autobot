@@ -23,6 +23,9 @@ provenance:
   - run: schiele/0257
     at: 2026-11-29T18:15:24.787Z
     mode: revise
+  - run: schiele/0259
+    at: 2026-11-29T18:20:02.818Z
+    mode: revise
 ---
 
 # autobot — the deck: a browser game console on branch.local, and the daemon behind it
@@ -79,7 +82,7 @@ The **deck** is a second face of autobot: a local web application served by the 
 
 11. **DK-11. Several sessions share one home model and one Google Cloud identity.** The inference server runs one request per job at a time and holds one waiting (IS-24). When two sessions ask at once, the second gets `503` and falls back on its own as IS-4 says: routing to cascade tiers 1 and 2, Mother to her chain (IS-18), speech-to-text to `tiny.en`, Mother's voice to piper (MV-15). The telemetry panel says when a fall-back was because the server was busy (DK-26). Every Gemini call is made as the service account (GC-4), under GC-10's caps and each agent's `confirm_request` (AG-13), from every session alike. The existing Vertex AI and Gemini caps are left as they are for the household, and no quota or cap is kept per person. Reason: IS-4's promise that the NUC never waits on the server now covers several askers. The owner should see that a slow or odd answer came from a busy card and not from a broken deck. The house is a handful of people, and its spend is watched on the Rate limits step of the Google Cloud screen, as it is today.
 
-12. **DK-12. No authentication yet, and the deck does nothing that would need it.** Beyond DK-8 the deck asks nothing of a person: no login, no cookie of identity, no secret in the page. Nothing in the deck changes autobot's configuration, approves a device, runs a command the camera agent would not run from the room, or shows a credential. When authentication is added, it is a spec of its own and this one does not pre-build for it. Reason: the owner says authentication comes "eventually" and the MAC list is the fast way now. A page that can change nothing has little to protect beyond the house LAN itself.
+12. **DK-12. No authentication yet, and the deck does nothing that would need it.** Beyond DK-8 the deck asks nothing of a person: no login, no cookie of identity, no secret in the page. Nothing in the deck changes autobot's configuration, approves a device, runs a command an agent would not run from the room, or shows a credential. When authentication is added, it is a spec of its own and this one does not pre-build for it. Reason: the owner says authentication comes "eventually" and the MAC list is the fast way now. A page that can change nothing has little to protect beyond the house LAN itself.
 
 ### Audio: the device's microphone and speaker through Chrome
 
@@ -214,9 +217,9 @@ The **deck** is a second face of autobot: a local web application served by the 
 31. **DK-31. An image is served from the session's own scratch, and is gone with the session.** An agent that shows an image writes it under `run/deck/<session>/`, and the daemon serves it to that session's device only, at a path that names the session. The directory is removed when the session returns to the root, and `run/deck/` is emptied when the daemon starts. No image is written anywhere else, kept, or served to another session. Reason: an image is the one piece of a response that must touch disk to be served; a scratch that dies with the session keeps TS-5's and AG-11's shape of keeping nothing.
 
 32. **DK-32. A `page` is an HTTPS address on the house LAN named in the agent's definition, and only that.** The daemon embeds a page only when its URL is listed in that agent's `[[agents]]` table (a `pages` list), its host is a private address on the house LAN or the NUC's own, and the scheme is `https`. An `http` URL is never framed: the deck is served from `https://branch.local:8443`, and Chrome blocks an `http` page framed inside it as mixed content. The page is shown in a sandboxed frame.
-    - **The camera view.** In the room session the camera agent keeps opening Firefox on the NUC's desktop, as built (AG-6). In a device session it starts only `make fourway-server` and returns the camera application's view as a `page` item. The view's URL stands in the camera agent's `pages` under the NUC's LAN hostnames, `branch.local` and `branch.lan`, never `localhost`, and the daemon frames the one under the name the device opened the deck by. `make fourway-server` serves the view itself over `https`, with a server certificate signed by the deck's authority (DK-38), so the camera application streams its view to the device as it does today; the daemon does not proxy it (DK-4).
+    - **No camera on the deck.** The camera agent is not part of the deck. In a device session the deck does not show it on the map or in the skills HUD, does not serve its view, and offers no `page` for it. The agent stays in the model and in the room session as built (AG-6): there it still starts its local commands and opens Firefox on the NUC's desktop, and if it does so while a device is in session, the window appearing on the NUC's screen is accepted; the deck simply does not show it. The owner already has the Google Home app for cameras, so the deck builds nothing for them.
 
-    Reason: an embedded page is the one place the deck would show something it did not draw, and a list in the definition, edited in the Agent editor (AG-10), keeps that an owner's choice, not a model's. A person in another room cannot see the NUC's desktop, and `localhost` on a phone is the phone itself. A device resolves only one of the two names (DK-38), so the frame uses the name that already worked for the deck.
+    Reason: an embedded page is the one place the deck would show something it did not draw, and a list in the definition, edited in the Agent editor (AG-10), keeps that an owner's choice, not a model's. With the camera view out, no agent in this build produces a `page`; the kind stays declared in DK-30 for the first one that does.
 
 33. **DK-33. The Agent-Scoped Skills HUD is FS-16's skills panel, drawn as a diegetic drawer in the projection.**
     - **What it shows.** Exactly what the daemon publishes as the session's skills (`FaceModel.skills`): each configured reflex with its phrase and whether it asks first, Cancel as the skill the character always has, and, at the agents' level, the commands that reach each agent with their modes (AG-2, AG-7), and, inside an agent, that agent's modes and its own listening state (AG-15).
@@ -298,13 +301,11 @@ The **deck** is a second face of autobot: a local web application served by the 
 - **Spend caps per person:** none. The household shares the existing caps (DK-11).
 - **Changes to the inference server or its console:** none. The NUC stays the only client (IS-1).
 - **The wake-word studio and the voice dataset:** untouched; a device never records into `data/voice/` (TS-5).
+- **Cameras on the deck:** none (DK-32).
 
 ## Settled without asking
 
-- **Resolved.** DK-32 allowed an `http` page. The deck is served over HTTPS and Chrome blocks an `http` frame inside it as mixed content, so DK-32 now accepts only `https` URLs, and the camera view's way to HTTPS is left open.
-- **Resolved.** The camera view's URL is listed under both `branch.local` and `branch.lan`, and the daemon frames the one under the name the device opened the deck by. A device resolves only one of the two (DK-38), and that name is known to work for that device.
-- **Resolved.** The opening paragraph and DK-37 now give the deck's address with its port, 8443, to match DK-4.
-- **Resolved.** The camera view reaches HTTPS by `make fourway-server` serving it itself, with a certificate from the deck's authority, rather than by the daemon proxying it.
+- **Resolved.** With the camera out of the deck, the camera view's `https` serving, its `pages` entry and the token question went with it. DK-32 keeps its rule for `page` items, DK-12 no longer names the camera agent, and the Open Question on `fourway-server` is gone.
 
 ## Changes needed elsewhere
 
@@ -317,17 +318,16 @@ The **deck** is a second face of autobot: a local web application served by the 
 - **docs/context/CONVENTIONS.md.** "Control layers": the terminal user interface is the configuration and training face; the deck is the face in use; no web interface is built on the NUC *but the deck*, served by the daemon; the Face screen reads the daemon. "Local-only speech": the browser never runs speech recognition or synthesis.
 - **docs/context/INFRASTRUCTURE.md.** Record the daemon's unit, its port 8443 and its log, the deck's address `https://branch.local:8443`, Avahi and `branch.local`, the certificate authority under `secrets/deck/`, the devices approved, and the requirement that household devices use their hardware MAC or a static per-network MAC on the home Wi-Fi.
 - **docs/specs/active/autobot-the-face-SPEC.md.** FS-1: the face is a view of the room session read from the daemon. FS-4: the meter reads the listener's `level` lines. FS-13: speech is rendered by the daemon; the face itself opens no audio device. FS-14: the face's logic (router, echo, reactions, panels) lives in the daemon's modules, still drawing nothing.
-- **docs/specs/active/autobot-agents-and-the-agent-tree-SPEC.md.** AG-1 and AG-10: the definition gains `pages`. AG-3: the game screen is also the deck's projection. AG-4: a response may carry content for the projection. AG-6: in a device session the camera agent starts only `make fourway-server` and returns its view as a `page`; in the room session it keeps opening Firefox. AG-11: state, when built, is per person. AG-12: the face's network connections are the daemon's, and the deck's connection to devices is on the house LAN.
+- **docs/specs/active/autobot-agents-and-the-agent-tree-SPEC.md.** AG-1 and AG-10: the definition gains `pages`. AG-3: the game screen is also the deck's projection. AG-4: a response may carry content for the projection. AG-6: the camera agent is unchanged, stays in the model and works from the room; the deck does not show or serve it (DK-32). AG-11: state, when built, is per person. AG-12: the face's network connections are the daemon's, and the deck's connection to devices is on the house LAN.
 - **docs/specs/active/autobot-edge-control-plane-SPEC.md.** EC-2: the listener hears every source, the room and each device, and the daemon is a consumer of its events, not of its frames. EC-3: Chrome's canceller is a device's canceller; PipeWire's is the room's. EC-13 and EC-16: the speaking gate, the holds and the budgets are per source. EC-19: everything the control plane does is shown on the deck as well.
 - **docs/specs/active/wake-word-listener-SPEC.md.** Add remote sources, `run/listener.sources.sock`, the `source` field, and `--source` on `hold` and `session`.
 - **docs/specs/active/mother-the-tier-2-persona-and-the-control-boundary-SPEC.md.** MO-11, MO-17, MO-18, MO-24, MO-25, MO-26: Mother's tier mark, her CRT, her mode, her circle and her view appear on the deck as DK-24 and DK-28 say; the deck joins the list of surfaces.
 - **docs/specs/active/mother-s-voice-text-to-speech-on-the-inference-server-SPEC.md.** MV-9, MV-12, MV-14: Mother's server voice is played on a device as well, with the hold per source and Chrome's canceller as that device's reference.
 - **docs/specs/active/agent-sessions-SPEC.md and rules-first-routing-SPEC.md.** A session belongs to a device or to the room; the router runs in the daemon.
-- **config/autobot.toml.** Add `[deck]` with `port = 8443`, and an empty `[[devices]]` comment block. The camera agent gains `pages`, with the camera view's `https` URL under `branch.local` and `branch.lan`.
-- **assistant/ (the `fourway-server` of `make fourway-server`).** Serve the camera view over `https` with a server certificate signed by the deck's authority under `secrets/deck/`, naming `branch.local`, `branch.lan` and the NUC's LAN address, so the view streams to the device as it does today and Chrome frames it inside the deck.
+- **config/autobot.toml.** Add `[deck]` with `port = 8443`, and an empty `[[devices]]` comment block. The camera agent is unchanged and gains no `pages`.
 - **AGENTS.md.** Add the daemon, the deck, the `deck-*` targets, the Deck screen and the `source` field. Add to what agents never touch: `secrets/deck/` (all but the authority's certificate), approving a device, installing the authority on a device, and opening Chrome with a flag that disables certificate checks. The sentence "No web interface, PWA or wall UI is built (ADR 0006)" names the deck as the one exception, on the NUC, by the new ADR.
 - **README.md and CHANGELOG.md.** "Running it" gains `make deck-up`, the address `https://branch.local:8443`, trusting the certificate and approving a device. Record the deck, the daemon, per-device sessions and the move of the face under Unreleased.
 
 ## Open Questions
 
-- **Can `fourway-server` serve the camera view over `https` and stream it as it does now, and how does its token reach the framed page?** The owner wants the camera view streamed by `fourway-server` itself, and would be glad if that works, but did not know whether it can. It has not been checked against `assistant/`. The owner says the view uses a token today. DK-12 allows no secret in the page, and a `page` item's `url` is sent to the device (DK-30, DK-32). Whether the token can stay out of the URL the deck sends, or what else carries it, is not settled. If `fourway-server` cannot serve `https`, DK-32's camera view has no way into a device session.
+None.

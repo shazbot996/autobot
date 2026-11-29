@@ -9,11 +9,17 @@ A shape's JSON keys are its field names, in both directions: `to_json`
 builds the object from the fields, and `from_json` refuses an unknown key, a
 missing required key and a value of the wrong type, with a `ContractError`
 whose message is one line. A field marked `OMIT_EMPTY` is left out of the
-JSON when it is empty, and may be absent from it.
+JSON when it is empty (none, an empty text or list, or a count of zero), and
+may be absent from it.
 
 Chat tokens are streamed as server-sent events: `event: token` for each
 piece of the answer, then `event: done` (IS-9). `format_event` writes one
 event and `iter_stream` reads them from the lines of a stream.
+
+Mother's speech is streamed the same way (MV-1, MV-2): `POST /v1/tts` takes
+a `TtsRequest`, one sentence of text, and answers `event: audio` for each
+chunk of 16-bit mono PCM as the engine makes it, then `event: done`, or
+`event: error` when the engine fails part-way. `iter_tts_stream` reads them.
 
 The contract's version lives once, in `server/contract/contract.json`, and
 `contract_version` reads it.
@@ -26,7 +32,7 @@ import binascii
 import json
 import types
 import typing
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Self
@@ -51,6 +57,17 @@ NO_AGENT = "none"
 # The events of a streamed chat answer (IS-9).
 EVENT_TOKEN = "token"
 EVENT_DONE = "done"
+
+# The events of a streamed sentence of speech (MV-2).
+EVENT_AUDIO = "audio"
+EVENT_ERROR = "error"
+
+# The one audio format of `/v1/tts`: 16-bit mono PCM, little-endian (MV-1).
+FORMAT_PCM16 = "pcm16"
+# The one persona the server speaks as (MV-9, MV-18).
+PERSONA_MOTHER = "mother"
+# The most characters of one `/v1/tts` request: a sentence, not a page (MV-1).
+TTS_TEXT_CHARS = 500
 
 # An allowed value of a parameter, of the parameter's type (IS-18).
 type ParameterValue = str | int | float | bool
@@ -99,6 +116,8 @@ class JobHealth(Shape):
     model: str
     # Why the job is not ready, in one line; empty when it is.
     reason: str = ""
+    # The voice the job speaks in: the `tts` job's only (MV-5).
+    voice: str = field(default="", metadata=OMIT_EMPTY)
 
 
 @dataclass(frozen=True)
@@ -108,6 +127,8 @@ class Jobs(Shape):
     stt: JobHealth
     route: JobHealth
     chat: JobHealth
+    # Mother's voice: text-to-speech (MV-5).
+    tts: JobHealth
 
 
 @dataclass(frozen=True)
@@ -115,6 +136,8 @@ class Budget(Shape):
     """The VRAM budget of IS-10, in MiB."""
 
     stt_mib: int
+    # Text-to-speech, taken from speech-to-text's line (MV-6).
+    tts_mib: int
     llm_weights_mib: int
     llm_kv_cache_mib: int
     cuda_contexts_mib: int
@@ -136,8 +159,6 @@ class Health(Shape):
     server_version: str
     contract_version: str
     jobs: Jobs
-    # Text-to-speech is reserved, so false in the first version (IS-10).
-    tts: bool
     budget: Budget
     gpu: GpuMemory
     # The installed profile's name; left out when none is installed (IC-9).
@@ -333,9 +354,83 @@ class StreamDone(Shape):
 
 type StreamEvent = StreamToken | StreamDone
 
-_EVENT_SHAPES: dict[str, type[StreamToken | StreamDone]] = {
+_EVENT_SHAPES: dict[str, type[Shape]] = {
     EVENT_TOKEN: StreamToken,
     EVENT_DONE: StreamDone,
+}
+
+
+@dataclass(frozen=True)
+class TtsRequest(Shape):
+    """The request of `POST /v1/tts`: one sentence to be spoken (MV-1)."""
+
+    # The sentence, already scrubbed by the NUC; at most `TTS_TEXT_CHARS`.
+    text: str
+    # The persona who speaks: `PERSONA_MOTHER`. The server's profile maps it
+    # to the engine's voice (MV-18).
+    voice: str = PERSONA_MOTHER
+    # `FORMAT_PCM16`.
+    format: str = FORMAT_PCM16
+
+
+@dataclass(frozen=True)
+class TtsAudio(Shape):
+    """One `event: audio`: the next chunk of the sentence's samples (MV-2)."""
+
+    # 16-bit mono PCM, little-endian, base64-encoded.
+    samples_base64: str
+    # The samples' rate in Hz, in the first chunk only.
+    sample_rate: int = field(default=0, metadata=OMIT_EMPTY)
+
+    @classmethod
+    def from_samples(cls, samples: bytes, sample_rate: int = 0) -> TtsAudio:
+        """The event for the PCM bytes `samples`."""
+        return cls(base64.b64encode(samples).decode("ascii"), sample_rate)
+
+    @property
+    def samples(self) -> bytes:
+        """The PCM bytes; `ContractError` when the field is not base64."""
+        try:
+            return base64.b64decode(self.samples_base64, validate=True)
+        except (binascii.Error, ValueError):
+            raise ContractError("TtsAudio.samples_base64 is not base64") from None
+
+
+@dataclass(frozen=True)
+class TtsDone(Shape):
+    """The `event: done` that ends a spoken sentence (MV-2)."""
+
+    # The length of the audio sent.
+    duration_seconds: float
+    # How long the engine took to its first chunk.
+    first_chunk_seconds: float
+    # The engine's model and the voice it spoke in.
+    model: str
+    voice: str
+
+
+@dataclass(frozen=True)
+class TtsError(Shape):
+    """The `event: error` of a sentence the engine failed part-way (MV-2)."""
+
+    # Why, in one line.
+    error: str
+
+
+type TtsEvent = TtsAudio | TtsDone | TtsError
+
+_TTS_SHAPES: dict[str, type[Shape]] = {
+    EVENT_AUDIO: TtsAudio,
+    EVENT_DONE: TtsDone,
+    EVENT_ERROR: TtsError,
+}
+# The name each event's shape is sent under.
+_EVENT_NAMES: dict[type[Shape], str] = {
+    StreamToken: EVENT_TOKEN,
+    StreamDone: EVENT_DONE,
+    TtsAudio: EVENT_AUDIO,
+    TtsDone: EVENT_DONE,
+    TtsError: EVENT_ERROR,
 }
 
 
@@ -353,9 +448,9 @@ def contract_version() -> str:
     return ContractInfo.from_json(data, CONTRACT_FILE).contract_version
 
 
-def format_event(event: StreamEvent) -> str:
+def format_event(event: StreamEvent | TtsEvent) -> str:
     """One server-sent event: its name, its data as one JSON line, a blank line."""
-    name = EVENT_TOKEN if isinstance(event, StreamToken) else EVENT_DONE
+    name = _EVENT_NAMES[type(event)]
     data = json.dumps(event.to_json(), ensure_ascii=False)
     return f"event: {name}\ndata: {data}\n\n"
 
@@ -367,13 +462,28 @@ def iter_stream(lines: Iterable[str]) -> Iterator[StreamEvent]:
     are joined with newlines, as server-sent events have it. An event that is
     not `token` or `done`, or whose data is not its shape, is a `ContractError`.
     """
+    for event in _iter_events(lines, _EVENT_SHAPES):
+        assert isinstance(event, StreamToken | StreamDone)
+        yield event
+
+
+def iter_tts_stream(lines: Iterable[str]) -> Iterator[TtsEvent]:
+    """The events of a streamed sentence of speech, read as `iter_stream` reads (MV-2)."""
+    for event in _iter_events(lines, _TTS_SHAPES):
+        assert isinstance(event, TtsAudio | TtsDone | TtsError)
+        yield event
+
+
+def _iter_events(
+    lines: Iterable[str], shapes: Mapping[str, type[Shape]]
+) -> Iterator[Shape]:
     name = ""
     data: list[str] = []
     for raw in lines:
         line = raw.rstrip("\r\n")
         if not line:
             if data:
-                yield _event(name, "\n".join(data))
+                yield _event(name, "\n".join(data), shapes)
             name, data = "", []
             continue
         if line.startswith(":"):
@@ -386,12 +496,11 @@ def iter_stream(lines: Iterable[str]) -> Iterator[StreamEvent]:
             data.append(value)
 
 
-def _event(name: str, data: str) -> StreamEvent:
-    shape = _EVENT_SHAPES.get(name)
+def _event(name: str, data: str, shapes: Mapping[str, type[Shape]]) -> Shape:
+    shape = shapes.get(name)
     if shape is None:
         raise ContractError(
-            f"stream event {name or 'message'!r} is not one of: "
-            f"{', '.join(_EVENT_SHAPES)}"
+            f"stream event {name or 'message'!r} is not one of: {', '.join(shapes)}"
         )
     try:
         parsed = json.loads(data)
@@ -406,7 +515,7 @@ def _encode(value: object) -> Any:
         encoded: dict[str, Any] = {}
         for item in fields(value):
             content = getattr(value, item.name)
-            if item.metadata.get("omit_empty") and content in (None, (), ""):
+            if item.metadata.get("omit_empty") and _empty(content):
                 continue
             encoded[item.name] = _encode(content)
         return encoded
@@ -415,6 +524,16 @@ def _encode(value: object) -> Any:
     if isinstance(value, dict):
         return {key: _encode(item) for key, item in value.items()}
     return value
+
+
+def _empty(content: object) -> bool:
+    """Whether a field marked `OMIT_EMPTY` has nothing to say: none, empty, or a zero count."""
+    return (
+        content is None
+        or content == ()
+        or content == ""
+        or (type(content) is int and content == 0)
+    )
 
 
 def _decode_shape[S: Shape](shape: type[S], data: object, where: str) -> S:

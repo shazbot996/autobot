@@ -1,0 +1,9 @@
+event: audio
+data: {"samples_base64": "AACwBGAJsAQAAFD7", "sample_rate": 24000}
+
+event: audio
+data: {"samples_base64": "oPZQ+wAAWAIsAQAA"}
+
+event: done
+data: {"duration_seconds": 0.0005, "first_chunk_seconds": 0.12, "model": "kokoro-82m", "voice": "af_heart"}
+

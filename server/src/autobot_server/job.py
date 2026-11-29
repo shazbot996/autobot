@@ -1,4 +1,4 @@
-"""One job of the server, `stt`, `route` or `chat`, and the model behind it (IS-23, IS-24).
+"""One job of the server, `stt`, `route`, `chat` or `tts`, and the model behind it (IS-23, IS-24).
 
 A `Job` wraps one `Engine`: the model, loaded once at start and kept
 resident. The job is `loading` until the model has loaded and answered one
@@ -31,7 +31,7 @@ from typing import Any, Protocol
 from autobot_server.contract import JobHealth
 
 # The jobs of the server, in the order `/health` lists them (IS-11).
-JOB_NAMES = ("stt", "route", "chat")
+JOB_NAMES = ("stt", "route", "chat", "tts")
 
 LOADING = "loading"
 READY = "ready"

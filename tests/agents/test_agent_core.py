@@ -961,3 +961,38 @@ def test_her_answers_two_parts_go_to_her_view(tmp_path: Path) -> None:
         "Air scatters blue light.",
         "At sunset the path is longer.",
     ]
+
+
+# --- stop talking ends the answer, in piper's voice too (EC-8, MV-13) -----------------
+
+
+def test_stop_talking_keeps_only_the_sentences_she_finished(tmp_path: Path) -> None:
+    local = FakeModel(replies=[reply("It is three. It is cold. Wear a coat.")])
+    rig = rig_with(tmp_path, local=local)
+    agent = start(rig)
+    # The first sentence has been said, and the second is being said.
+    rig.frames(0.4)
+    assert agent.stage == "thinking"
+    rig.face.hush()
+    agent.quiet()
+    until(rig, agent, "listening", limit=FRAME * 2)
+    assert [message.role for message in agent.messages] == ["user", "assistant"]
+    assert json.loads(agent.messages[-1].content) == {
+        "summary": "It is three.",
+        "detail": [],
+    }
+    # The rest is never said, and the model is not asked again for it.
+    rig.frames(2.0)
+    assert "Wear a coat." not in rig.voice.said
+    assert len(local.chats) == 1
+    assert agent.voice == "piper" and "voice: piper" in rig.detail
+
+
+def test_stop_talking_while_she_listens_changes_nothing(tmp_path: Path) -> None:
+    rig = rig_with(tmp_path, local=FakeModel(replies=[reply("Fine.")]))
+    agent = start(rig)
+    until(rig, agent, "listening")
+    before = list(agent.messages)
+    agent.quiet()
+    rig.frames(FRAME)
+    assert agent.stage == "listening" and agent.messages == before

@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "autobot-server"
 version = "0.1.0"
-description = "autobot's GPU inference server on GAMEON1: speech-to-text, routing and chat for the NUC over the LAN."
+description = "autobot's GPU inference server on GAMEON1: speech-to-text, routing, chat and Mother's voice for the NUC over the LAN."
 requires-python = ">=3.12"
 # The server itself is the standard library: `http.server`, `tomllib`, `hmac`.
 dependencies = []
@@ -22,6 +22,11 @@ gpu = [
     "faster-whisper>=1.1",
     "nvidia-cublas-cu12",
     "nvidia-cudnn-cu12>=9",
+    # Mother's voice (MV-7): Kokoro-82M, which brings torch, loaded from
+    # local files only; and piper, which renders the NUC's own voice for
+    # the console's listening check (MV-8).
+    "kokoro>=0.9",
+    "piper-tts>=1.2",
 ]
 # The three checks, on GAMEON1, where only `.venv-server` exists (IC-24):
 # `make server-test`, `make server-lint` and `make server-typecheck`.

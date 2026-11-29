@@ -69,8 +69,20 @@ the model's context, `[server] llm_context` less a margin for the reply.
    The wait is measured on the session's clock (`FaceContext.session_clock`),
    as the router's and every confirmation's are (EC-9).
 
-**Quiet.** The `quiet` reflex drops the sentences still to be said of the
-answer under way, and the agent listens when it has ended (EC-8).
+**Her voice, on the server.** With `[server] tts_enabled` on and the
+server's `tts` job ready, an answer's sentences are sent to the server to be
+spoken, one request in flight at a time, the next fetched while the one
+before plays (`autobot.agents.server_voice`, MV-9, MV-11). The choice is
+made once for an answer, and the detail panel says `voice: server` or
+`voice: piper` beside the time to her first word (MV-10). A sentence the
+server cannot say is said whole by piper, and so is the rest of the answer,
+with one line saying why (MV-15).
+
+**Quiet.** The `quiet` reflex, "stop talking", ends the answer under way
+(EC-8, MV-13): the chat stream and the speech request are closed, the
+sentences waiting and their audio are dropped, and only the sentences she
+had finished saying join the conversation as her turn, as a two-part answer
+with an empty detail. Then she listens.
 
 **Progress.** `stage` and `waiting_on` are what the `progress` reflex reads
 through the router (EC-12): the stage, and whether it waits on the home
@@ -112,9 +124,11 @@ from autobot.agents.models import (
 )
 from autobot.agents.personas import persona_of
 from autobot.agents.response import Response, layout, parse_model_response
-from autobot.agents.speech import Reply, Speaker
+from autobot.agents.server_voice import PIPER, SERVER, StreamSpeaker, choose_voice
+from autobot.agents.speech import Speaker
 from autobot.config import AGENT_MOTHER, MODEL_GEMINI, MODEL_LOCAL, AgentConfig, Config
 from autobot.reflexes import ends_with_wake
+from autobot.server.client import InFlight
 from autobot.server.contract import (
     ROLE_ASSISTANT,
     ROLE_TOOL,
@@ -137,6 +151,10 @@ THINKING = "Thinking..."
 LISTENING = "Go on: I'm listening."
 HEARD = 'you: "{text}"'
 FIRST_TOKEN = "first token after {seconds:.2f} s"
+# Which voice an answer is spoken in, beside the time to her first word (MV-10).
+VOICE = "voice: {voice}"
+# One line when the server's voice failed and piper took the answer over (MV-15).
+FELL_BACK = "voice: fell back to piper: {reason}"
 # From the end of the owner's speech to the start of her first sentence (MO-12).
 FIRST_WORD = "first word after {seconds:.2f} s"
 OVER_BUDGET = "over budget: first word after {seconds:.1f} s (budget {budget:.1f} s)"
@@ -470,7 +488,18 @@ class Core:
         self._rounds = 0
         self._confirmation: Confirmation | None = None
         self._handoff: tuple[AgentConfig, str] | None = None
-        self._reply: Reply | None = None
+        # True once the handed-off answer has come and is being spoken.
+        self._handed = False
+        # The voice of the answer under way, chosen once: `SERVER` or `PIPER`.
+        self.voice = PIPER
+        # Why the server's voice gave this answer over to piper; empty when it did not.
+        self._fell_back = ""
+        # Whether the panel has been told which voice speaks this answer.
+        self._voice_said = False
+        # The sentences of the answer under way whose playback has ended.
+        self._spoken: list[str] = []
+        # The face's registry of requests in flight, kept from `start`.
+        self._in_flight: InFlight | None = None
         self._turn: list[str] = []
         self._turn_at = 0.0
         self._listen_until = 0.0
@@ -503,7 +532,7 @@ class Core:
         if self.stage == "confirming":
             return WAITING_ANSWER
         if self.stage == "handoff":
-            if self._reply is not None or self._handoff is None:
+            if self._handed or self._handoff is None:
                 return ""
             return WAITING_ON.get(self._handoff[0].model, "")
         if self.stage == "listening":
@@ -511,6 +540,7 @@ class Core:
         return ""
 
     def start(self, face: FaceContext) -> None:
+        self._in_flight = face.in_flight
         reached = REACHED_BY_COMMAND if self._command else REACHED_BY_FALL_THROUGH
         if self._command and _words(self._first) == _words(self._command):
             # "Mother" said alone: she says nothing before she listens, and
@@ -546,15 +576,39 @@ class Core:
         self._done = True
 
     def quiet(self) -> None:
-        """The owner had autobot stop talking (EC-8): what is left of this answer is not said.
+        """The owner had her stop talking (EC-8, MV-13): the answer under way ends here.
 
-        The sentences waiting are dropped, and those of the answer still
-        arriving are not spoken. The turn goes on, and the agent listens for
-        the next one when the answer has ended.
+        The chat stream and the speech request are closed, the sentences
+        waiting and their audio are dropped, and nothing more of the answer
+        is read, spoken or kept. On the next frame the sentences she had
+        finished saying join the conversation as her turn, and she listens.
+        Outside an answer nothing is in flight, and nothing changes.
         """
+        for speaker in (self._speaking, *self._waiting):
+            if isinstance(speaker, StreamSpeaker):
+                speaker.abandon()
         self._waiting.clear()
         self._speaking = None
-        self._quiet = True
+        if self.stage == "thinking" or (self.stage == "handoff" and self._handed):
+            # A worker of this answer hands nothing more on.
+            self._generation += 1
+            if self._in_flight is not None:
+                self._in_flight.close_all()
+            self._quiet = True
+
+    def _quieted(self, face: FaceContext) -> None:
+        """After `quiet`: what she had said is her turn, and she listens (MV-13)."""
+        self._task = None
+        self._end = None
+        self._handed = False
+        self._handoff = None
+        self._quiet = False
+        if self._spoken:
+            # One shape for every turn of hers: AG-4's two parts, the detail empty.
+            said = json.dumps({"summary": " ".join(self._spoken), "detail": []})
+            self.messages.append(Message(role=ROLE_ASSISTANT, content=said))
+            self._spoken = []
+        self._listen(face)
 
     # --- a turn ---------------------------------------------------------------------
 
@@ -653,6 +707,11 @@ class Core:
         self.stage = "thinking"
         self._quiet = False
         self._asking = ""
+        self._spoken = []
+        self._fell_back = ""
+        self._voice_said = False
+        # The answer's voice, chosen once, from what the watcher last learned (MV-9).
+        self.voice = choose_voice(face.config, seams.watch, self._persona)
         self._pieces = pieces
         self._stream = SummaryStream([wake.phrase for wake in face.config.wake_phrases])
         self._end = None
@@ -665,6 +724,9 @@ class Core:
 
     def _answering(self, face: FaceContext) -> None:
         """Take what the model has sent since the last frame, and speak what is whole."""
+        if self._quiet:
+            self._quieted(face)
+            return
         while self._end is None:
             try:
                 piece = self._pieces.get_nowait()
@@ -692,9 +754,11 @@ class Core:
     def _queue(self, sentences: Sequence[str]) -> None:
         if self._quiet:
             return
-        self._waiting.extend(
-            Speaker(sentence, persona=self._persona) for sentence in sentences
-        )
+        for sentence in sentences:
+            if self.voice == SERVER:
+                self._waiting.append(StreamSpeaker(sentence, persona=self._persona))
+            else:
+                self._waiting.append(Speaker(sentence, persona=self._persona))
 
     def _speak(self, face: FaceContext) -> bool:
         """Say the sentences that wait, one at a time; whether all have been said."""
@@ -704,27 +768,75 @@ class Core:
                     return True
                 self._speaking = self._waiting.popleft()
                 self._speaking.start(face)
-            self._speaking.tick(face)
-            self._first_word(face, self._speaking)
-            if not self._speaking.done:
+            speaking = self._speaking
+            self._release(face, speaking)
+            speaking.tick(face)
+            self._first_word(face, speaking)
+            if not speaking.done:
                 return False
-            if self._speaking.error:
+            if isinstance(speaking, StreamSpeaker) and speaking.fallback_reason:
+                self._fall_back(face, speaking)
+                continue
+            if speaking.error:
                 # Shown though not said: the render or the playback failed.
-                face.summary.add(self._speaking.text)
-                face.detail.append(f"voice: {self._speaking.error}")
+                face.summary.add(speaking.text)
+                face.detail.append(f"voice: {speaking.error}")
+            elif speaking.played_at is not None:
+                self._spoken.append(speaking.text)
             self._speaking = None
 
+    def _release(self, face: FaceContext, speaking: Speaker) -> None:
+        """Send the next sentence's request, so that one is in flight at a time (MV-11).
+
+        The speaking sentence's first; then, once its stream has ended, the
+        next waiting one's, so that it is fetched while this one plays.
+        """
+        if not isinstance(speaking, StreamSpeaker):
+            return
+        if not speaking.requested:
+            speaking.release_request(face)
+            return
+        if not speaking.stream_done or not self._waiting:
+            return
+        following = self._waiting[0]
+        if isinstance(following, StreamSpeaker) and not following.requested:
+            following.release_request(face)
+
+    def _fall_back(self, face: FaceContext, struck: StreamSpeaker) -> None:
+        """The server's voice failed: piper says this sentence whole, and the rest (MV-15)."""
+        waiting = list(self._waiting)
+        for speaker in waiting:
+            if isinstance(speaker, StreamSpeaker):
+                speaker.abandon()
+        self._waiting = deque(
+            Speaker(speaker.text, persona=self._persona) for speaker in waiting
+        )
+        self.voice = PIPER
+        self._fell_back = struck.fallback_reason
+        face.detail.append(FELL_BACK.format(reason=struck.fallback_reason))
+        # The struck sentence is in the summary already: it is not shown twice.
+        self._speaking = Speaker(struck.text, persona=self._persona, shown=True)
+        self._speaking.start(face)
+
     def _first_word(self, face: FaceContext, speaker: Speaker) -> None:
-        """Note when her first sentence of this turn began to play (MO-12)."""
-        if self.first_word_seconds is not None or speaker.played_at is None:
+        """Note when her first sentence of this turn began to play, and in which voice (MO-12, MV-10)."""
+        if speaker.played_at is None:
+            return
+        if self.first_word_seconds is not None:
             return
         ended = self._speech_ended_at
         if ended is None:
             # Nothing says when the owner stopped speaking: nothing to count from.
+            if not self._voice_said:
+                self._voice_said = True
+                face.detail.append(VOICE.format(voice=self.voice))
             return
         seconds = max(0.0, speaker.played_at - ended)
         self.first_word_seconds = seconds
         face.detail.append(FIRST_WORD.format(seconds=seconds))
+        if not self._voice_said:
+            self._voice_said = True
+            face.detail.append(VOICE.format(voice=self.voice))
         budget = face.config.timing.first_word_budget_seconds
         if seconds > budget:
             # One line, as a slow reflex is one line: not an error.
@@ -799,6 +911,10 @@ class Core:
             budget = face.config.timing.first_word_budget_seconds
             if seconds > budget:
                 face.detail.append(OVER_BUDGET.format(seconds=seconds, budget=budget))
+        # Which voice spoke the answer, and why piper took it over if it did.
+        face.detail.append(VOICE.format(voice=self.voice))
+        if self._fell_back:
+            face.detail.append(FELL_BACK.format(reason=self._fell_back))
 
     def _printed(self, face: FaceContext, response: Response) -> None:
         """Give her view the answer's two parts: the narrative, and the content (MO-27).
@@ -917,12 +1033,15 @@ class Core:
             return first_answer(target, seams, config, repo, asking)
 
         self.stage = "handoff"
-        self._reply = None
+        self._handed = False
         self._task = face.spawn(ask)
         self._handing_off(face)
 
     def _handing_off(self, face: FaceContext) -> None:
-        if self._reply is None:
+        if self._quiet:
+            self._quieted(face)
+            return
+        if not self._handed:
             task = self._task
             if task is None:
                 return
@@ -940,9 +1059,8 @@ class Core:
                 # The answer of the agent she handed to is hers to speak (MO-7).
                 handed = parse_model_response(answered.text)
                 self._printed(face, handed)
-                self._reply = Reply(face, handed, self._persona)
             elif answered is not None and answered.choice.kind == KIND_LINE:
-                self._reply = Reply(face, Response(answered.choice.line), self._persona)
+                handed = Response(answered.choice.line)
             else:
                 reason = (answered.trouble if answered else "") or result.summary()
                 name = target.name if target is not None else "other"
@@ -952,10 +1070,20 @@ class Core:
                 face.react("trouble")
                 self._listen(face)
                 return
-        self._reply.tick(face)
-        if self._reply.done:
-            self._reply = None
-            self._listen(face)
+            # It is laid out as every answer is (AG-4), and spoken as her own
+            # sentences are: cut, queued, and in the voice of this answer (MV-9).
+            face.detail.clear()
+            for line in layout(handed, face.detail.page, face.detail.cols):
+                face.detail.append(line)
+            face.last_summary = handed.summary
+            wakes = [wake.phrase for wake in face.config.wake_phrases]
+            self._spoken = []
+            self._queue(SummaryStream(wakes).finish(handed.summary))
+            self._handed = True
+        if not self._speak(face):
+            return
+        self._handed = False
+        self._listen(face)
 
     # --- the next turn (IS-19) ----------------------------------------------------------
 

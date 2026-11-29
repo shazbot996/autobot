@@ -20,6 +20,10 @@ when the reflexes or a persona's voice change:
 
     .venv/bin/python tests/fixtures/audio/synthesise.py --only echo-check
 
+One echo-check clip is not made here: `echo-check-mother-server.wav`, Mother
+in the inference server's voice. Its engine is on `GAMEON1`, so it is made
+there by `make server-echo-fixture` and committed from there (MV-26).
+
 Nothing here opens a microphone or the network.
 
 This is a tool, not a test: pytest does not collect it and the tests never

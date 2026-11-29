@@ -2,7 +2,8 @@
 
 It is built from the jobs' states and the card's memory, and never touches a
 model: a job reports ready only once its model has loaded and answered a
-warm-up (IS-23). Text-to-speech is reserved, so `tts` is false (IS-10).
+warm-up (IS-23). Text-to-speech is the fourth job, `tts`: it carries the
+voice it speaks in, and is not ready while none is chosen (MV-5).
 
 When the card cannot be read, `/health` still answers, with the memory as
 zero used and zero free; the jobs' reasons say what is wrong with them.
@@ -14,9 +15,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from autobot_server import __version__
-from autobot_server.contract import GpuMemory, Health, Jobs
+from autobot_server.contract import GpuMemory, Health, JobHealth, Jobs
 from autobot_server.gpu import Gpu, GpuError, budget
 from autobot_server.job import Readiness
+
+# What `/health` says of `tts` on a server built without the job.
+NO_TTS = "no text-to-speech engine"
 
 
 @dataclass(frozen=True)
@@ -38,11 +42,12 @@ def health(
     server_version: str = __version__,
     status: Status | None = None,
 ) -> Health:
-    """The `/health` body from `jobs`, keyed `stt`, `route` and `chat`, and `gpu`."""
+    """The `/health` body from `jobs`, keyed `stt`, `route`, `chat` and `tts`, and `gpu`."""
     try:
         memory = gpu.memory()
     except GpuError:
         memory = GpuMemory(used_mib=0, free_mib=0)
+    tts = jobs.get("tts")
     return Health(
         server_version=server_version,
         contract_version=contract_version,
@@ -50,8 +55,12 @@ def health(
             stt=jobs["stt"].health(),
             route=jobs["route"].health(),
             chat=jobs["chat"].health(),
+            tts=(
+                tts.health()
+                if tts is not None
+                else JobHealth(ready=False, model="", reason=NO_TTS)
+            ),
         ),
-        tts=False,
         budget=budget(),
         gpu=memory,
         profile=status.profile if status else "",

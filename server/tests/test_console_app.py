@@ -34,6 +34,9 @@ HOST = {"Host": f"127.0.0.1:{PORT}"}
 ORIGIN = f"http://127.0.0.1:{PORT}"
 CONSOLE_DIR = Path("server/src/autobot_server/console")
 
+# Everything from the console itself; a WAV it was answered plays from a blob.
+CSP_VALUE = "default-src 'self'; media-src 'self' blob:"
+
 
 def body_of(response: Response) -> dict[str, Any]:
     assert isinstance(response.body, bytes)
@@ -103,7 +106,7 @@ def test_the_page_is_served_in_a_new_session_with_the_csp() -> None:
     response = page.get()
     assert response.status == 200
     assert header(response, "Content-Type") == "text/html; charset=utf-8"
-    assert header(response, "Content-Security-Policy") == "default-src 'self'"
+    assert header(response, "Content-Security-Policy") == CSP_VALUE
     cookie = header(response, "Set-Cookie")
     assert cookie.startswith("console=")
     assert cookie.endswith("; HttpOnly; SameSite=Strict; Path=/")
@@ -194,7 +197,7 @@ def test_a_change_from_the_page_is_made() -> None:
     response = page.post(page.open(), {"name": "x"})
     assert response.status == 200
     assert page.changed == [{"name": "x"}]
-    assert header(response, "Content-Security-Policy") == "default-src 'self'"
+    assert header(response, "Content-Security-Policy") == CSP_VALUE
     assert page.log[-1] == "POST /api/thing 200 0.000"
     # Nothing of the body is in the log.
     assert not any("name" in line for line in page.log)
@@ -255,7 +258,7 @@ def test_a_get_changes_nothing_and_no_cors_header_is_ever_sent() -> None:
         assert not any(
             name.lower().startswith("access-control") for name, _ in response.headers
         )
-        assert header(response, "Content-Security-Policy") == "default-src 'self'"
+        assert header(response, "Content-Security-Policy") == CSP_VALUE
 
 
 def test_paths_and_methods_the_console_does_not_have() -> None:
@@ -522,7 +525,7 @@ def test_michroma_is_served_by_the_console_with_the_csp() -> None:
     response = page.get("/static/michroma.woff2")
     assert response.status == 200
     assert header(response, "Content-Type") == "font/woff2"
-    assert header(response, "Content-Security-Policy") == "default-src 'self'"
+    assert header(response, "Content-Security-Policy") == CSP_VALUE
     assert isinstance(response.body, bytes)
     # A WOFF2 file, the one in the package.
     assert response.body[:4] == b"wOF2"
@@ -558,3 +561,31 @@ def test_the_script_draws_the_crt_only_where_an_answer_says_so() -> None:
     assert "data.core.panel" in script and "data.chat.panel" in script
     assert "job.panel" in script
     assert "core agent" not in script
+
+
+# --- the page plays what it is answered, and loads nothing from outside (IC-3, MV-20) ---
+
+
+def test_the_csp_lets_the_page_play_a_blob_and_nothing_from_outside() -> None:
+    page = Page()
+    policy = header(page.get("/"), "Content-Security-Policy")
+    assert policy == "default-src 'self'; media-src 'self' blob:"
+    directives = dict(part.strip().split(" ", 1) for part in policy.split(";"))
+    assert directives == {"default-src": "'self'", "media-src": "'self' blob:"}
+    # No directive names another host, a wildcard, or anything unsafe.
+    assert "http" not in policy and "*" not in policy and "unsafe" not in policy
+
+
+def test_the_voices_screen_is_in_the_nav_and_draws_her_panel_from_the_answer() -> None:
+    script = (STATIC_DIR / "console.js").read_text(encoding="utf-8")
+    assert '["voices", "Mother: voice"]' in script and "voices: drawVoices" in script
+    assert "installed.panel" in script and "candidate.panel" in script
+    # Audio is played from a blob the page was answered, and let go after.
+    assert "URL.createObjectURL(await response.blob())" in script
+    assert "URL.revokeObjectURL(url)" in script
+    # The check's two clips are named by id only: the page is told no side.
+    assert (
+        "side"
+        not in script.split("function drawVoices")[1].split("\n// The screen named")[0]
+    )
+    assert '"crt"' not in script

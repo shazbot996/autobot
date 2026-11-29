@@ -46,6 +46,8 @@ from autobot_server.eval import (
     CHAT_FIRST_TOKEN_BUDGET_SECONDS,
     REPORT_NAME,
     ROUTE_BUDGET_SECONDS,
+    TTS_FIRST_AUDIO_BUDGET_SECONDS,
+    TTS_REAL_TIME_FACTOR_BUDGET,
     favoured,
 )
 from autobot_server.profiles import effective, find
@@ -211,6 +213,9 @@ def side_by_side(found: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     for data in found:
         route, chat, stt = data["route"], data["chat"], data.get("stt")
         profile = data.get("profile")
+        tts = data.get("tts") if isinstance(data.get("tts"), dict) else None
+        loaded = tts.get("under_load") if tts else None
+        listening = tts.get("listening") if tts else None
         rows.append(
             {
                 "file": data.get("file", ""),
@@ -232,6 +237,24 @@ def side_by_side(found: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 if isinstance(stt, dict)
                 else None,
                 "stt_seconds": _spread(stt, "seconds") if isinstance(stt, dict) else {},
+                # Mother's voice (MV-8): beside the mark too, and not part of it.
+                "tts_voice": tts.get("voice", "") if tts else "",
+                "tts_first_audio_seconds": (
+                    _spread(loaded, "first_audio_seconds")
+                    if isinstance(loaded, dict)
+                    else {}
+                ),
+                "tts_real_time_factor": (
+                    _spread(loaded, "real_time_factor")
+                    if isinstance(loaded, dict)
+                    else {}
+                ),
+                "tts_within_budget": bool(tts.get("within_budget")) if tts else None,
+                "tts_listening_passed": (
+                    bool(listening.get("passed"))
+                    if isinstance(listening, dict)
+                    else None
+                ),
                 "favoured": data is chosen,
             }
         )
@@ -269,13 +292,15 @@ class Evaluation:
             "budgets": {
                 "route_seconds": ROUTE_BUDGET_SECONDS,
                 "chat_first_token_seconds": CHAT_FIRST_TOKEN_BUDGET_SECONDS,
+                "tts_first_audio_seconds": TTS_FIRST_AUDIO_BUDGET_SECONDS,
+                "tts_real_time_factor": TTS_REAL_TIME_FACTOR_BUDGET,
             },
             "confirm": CONFIRM,
             "note": (
                 "The evaluation runs as a subprocess, one at a time. It reads the "
                 "committed utterances and speech fixtures, never the owner's voice. "
-                "The speech figures are for you to weigh; they are not part of the "
-                "mark."
+                "The speech figures, and those of Mother's voice, are beside the "
+                "criterion for you to weigh; they are not part of the mark."
             ),
         }
 

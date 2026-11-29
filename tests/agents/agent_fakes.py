@@ -17,9 +17,10 @@ no microphone, no speaker, no listener.
 
 from __future__ import annotations
 
+import json
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,10 +30,11 @@ from autobot.agents.base import Launch
 from autobot.agents.gemini import ChatAnswer, Model, Token
 from autobot.agents.hearing import LOCAL_SOURCE, Heard
 from autobot.audio_check import DeviceKind
-from autobot.config import Config, parse_config
+from autobot.config import Config, ServerConfig, parse_config
 from autobot.gcp.client import GcpError
+from autobot.server.client import InFlight, ServerClient
 from autobot.server.contract import ChatRequest
-from autobot.tui.audio import BlockHandler, Clip, InputStream
+from autobot.tui.audio import BlockHandler, Clip, InputStream, StreamBuffer
 from autobot.tui.face import Experience, FaceContext, FaceModel, Seams
 from autobot.tui.runner import CommandResult, FunctionTask, Task
 
@@ -291,10 +293,16 @@ class RigClock:
 
 
 class RigAudio:
-    """An output device, `pipewire`, that plays nothing and keeps what it was given."""
+    """An output device, `pipewire`, that plays nothing and keeps what it was given.
+
+    `streamed` are the buffers `play_stream` was handed: a sentence of the
+    server's voice each (MV-23). Nothing pulls from them: a buffer has its
+    time on the fake clock, as a clip has.
+    """
 
     def __init__(self) -> None:
         self.played: list[Clip] = []
+        self.streamed: list[StreamBuffer] = []
         self.stops = 0
 
     def query_devices(self) -> list[Mapping[str, Any]]:
@@ -310,6 +318,9 @@ class RigAudio:
 
     def play(self, clip: Clip, index: int) -> None:
         self.played.append(clip)
+
+    def play_stream(self, buffer: StreamBuffer, index: int) -> None:
+        self.streamed.append(buffer)
 
     def stop_playback(self) -> None:
         self.stops += 1
@@ -460,3 +471,161 @@ class AgentRig:
     @property
     def detail(self) -> list[str]:
         return list(self.model.detail.lines)
+
+
+# --- the server's voice (MV-23) ---------------------------------------------------------
+
+# One chunk of the fake server's voice: half a second at 24 kHz.
+TTS_RATE = 24000
+TTS_CHUNK = np.full(TTS_RATE // 2, 4000, dtype="<i2").tobytes()
+
+
+@dataclass
+class Said:
+    """How the fake server answers one `/v1/tts` request.
+
+    `chunks` audio events, then `done`. `status` other than 200 refuses it,
+    with `error` as the reason. `error` with status 200 is an `error` event
+    after `after` chunks. `late` moves the clock on before the first chunk,
+    `gap` is a wait for a chunk that times out after `after` of them, and
+    `cut` ends the stream after `after` chunks without its `done`.
+    """
+
+    chunks: int = 2
+    status: int = 200
+    error: str = ""
+    after: int = 0
+    late: float = 0.0
+    gap: bool = False
+    cut: bool = False
+
+
+class _TtsLines:
+    """The lines of one fake `/v1/tts` answer, counted open until closed."""
+
+    def __init__(self, transport: FakeTtsTransport, said: Said, number: int) -> None:
+        self._transport = transport
+        self._said = said
+        self.number = number
+        self.closed = False
+
+    def __iter__(self) -> Iterator[str]:
+        said, transport = self._said, self._transport
+        if said.status != 200:
+            yield json.dumps({"error": said.error})
+            return
+        import base64
+
+        data = base64.b64encode(TTS_CHUNK).decode("ascii")
+        for number in range(said.chunks):
+            if number == 0 and said.late:
+                transport.advance(said.late)
+            if number == said.after and (said.gap or said.cut or said.error):
+                break
+            rate = f', "sample_rate": {TTS_RATE}' if number == 0 else ""
+            yield "event: audio\n"
+            yield f'data: {{"samples_base64": "{data}"{rate}}}\n'
+            yield "\n"
+        else:
+            transport.log.append(f"done {self.number}")
+            yield "event: done\n"
+            yield (
+                'data: {"duration_seconds": 1.0, "first_chunk_seconds": 0.1, '
+                '"model": "kokoro-82m", "voice": "af_heart"}\n'
+            )
+            yield "\n"
+            return
+        if said.gap:
+            raise TimeoutError("timed out")
+        if said.error:
+            yield "event: error\n"
+            yield f'data: {{"error": "{said.error}"}}\n'
+            yield "\n"
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self._transport.open -= 1
+
+
+class FakeTtsTransport:
+    """The server's `/v1/tts`, scripted: a `Said` to a request, the last one again.
+
+    `texts` are the sentences asked for, in order; `log` is each request and
+    each `done` as they happen; `open` counts the streams not yet closed, and
+    `open_at_request` what it was when each request came, which is how a
+    test sees that only one request is ever in flight (MV-11).
+    """
+
+    def __init__(self, *said: Said, advance: Callable[[float], None] | None = None):
+        self.script = list(said) or [Said()]
+        self.advance: Callable[[float], None] = advance or (lambda seconds: None)
+        self.sent: list[dict[str, Any]] = []
+        self.log: list[str] = []
+        self.open = 0
+        self.open_at_request: list[int] = []
+        self.streams: list[_TtsLines] = []
+
+    @property
+    def texts(self) -> list[str]:
+        return [str(body["text"]) for body in self.sent]
+
+    def send(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: bytes | None,
+        timeout: float,
+        *,
+        opened: Callable[[Any], None],
+    ) -> tuple[int, bytes]:
+        raise AssertionError(f"the server voice asks only /v1/tts, not {url}")
+
+    def stream(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        body: bytes | None,
+        timeout: float,
+        *,
+        opened: Callable[[Any], None],
+    ) -> tuple[int, _TtsLines]:
+        assert url.endswith("/v1/tts"), url
+        self.sent.append(json.loads(body or b"{}"))
+        self.open_at_request.append(self.open)
+        number = len(self.sent)
+        self.log.append(f"request {number}")
+        said = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        opened(_Connection())
+        self.open += 1
+        lines = _TtsLines(self, said, number)
+        self.streams.append(lines)
+        return said.status, lines
+
+
+class _Connection:
+    def shutdown(self) -> None:
+        pass
+
+
+def fake_server(
+    tmp_path: Path,
+    transport: FakeTtsTransport,
+    clock: Callable[[], float],
+    in_flight: InFlight | None = None,
+    **server: Any,
+) -> ServerClient:
+    """A `ServerClient` on `transport`, with a stand-in token under `tmp_path`.
+
+    Its `[server]` is the shipped one with `tts_enabled` on, unless `server`
+    says otherwise.
+    """
+    token = tmp_path / "server-token"
+    token.write_text("a-test-token-that-is-not-a-secret\n", encoding="utf-8")
+    token.chmod(0o600)
+    config = replace(
+        ServerConfig(), token_file=str(token), **{"tts_enabled": True, **server}
+    )
+    return ServerClient(config, transport, clock=clock, in_flight=in_flight)

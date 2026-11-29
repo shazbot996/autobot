@@ -74,7 +74,7 @@ files = ["src", "tests", "server/src", "server/tests"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["faster_whisper", "onnxruntime", "sherpa_onnx", "sounddevice"]
+module = ["faster_whisper", "kokoro", "onnxruntime", "sherpa_onnx", "sounddevice", "torch"]
 ignore_missing_imports = true
 
 # The Google Cloud screen's two dependencies.

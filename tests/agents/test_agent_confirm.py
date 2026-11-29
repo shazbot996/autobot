@@ -10,7 +10,7 @@ import numpy as np
 from autobot.agents.confirm import NEITHER, Answer, Confirmation, answer
 from autobot.audio_check import DeviceKind
 from autobot.config import REFLEX_CANCEL, Config, WordsConfig, parse_config
-from autobot.tui.audio import BlockHandler, Clip, InputStream
+from autobot.tui.audio import BlockHandler, Clip, InputStream, StreamBuffer
 from autobot.tui.face import Experience, FaceContext, FaceModel
 from autobot.tui.face_reactions import ReactionSet
 from autobot.tui.router import Router
@@ -84,6 +84,9 @@ class FakeAudio:
 
     def play(self, clip: Clip, index: int) -> None:
         self.played.append(clip)
+
+    def play_stream(self, buffer: StreamBuffer, index: int) -> None:
+        raise AssertionError("a confirmation is never streamed")
 
     def stop_playback(self) -> None:
         pass

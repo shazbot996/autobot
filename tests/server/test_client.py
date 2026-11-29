@@ -28,6 +28,8 @@ from autobot.server.contract import (
     StreamToken,
     SttResponse,
     Tokens,
+    TtsAudio,
+    TtsDone,
 )
 from autobot.server.token import (
     NO_TOKEN,
@@ -46,6 +48,7 @@ from server.server_fakes import (
     Sent,
     client_on,
     example,
+    example_text,
     server_config,
     write_token,
 )
@@ -441,7 +444,7 @@ def test_ping_says_why_the_server_is_not_up(tmp_path: Path) -> None:
     health = example("health.json")
     health["contract_version"] = "2"
     other = ping.ping(config, FakeTransport(answers={"/health": (200, health)}))
-    assert ping.describe(config, other)[0] == "down: contract 2 is not 1.1"
+    assert ping.describe(config, other)[0] == "down: contract 2 is not 1.2"
 
     no_token = server_config(tmp_path / "none", token=False)
     assert ping.describe(no_token, ping.ping(no_token, FakeTransport()))[0] == (
@@ -451,3 +454,125 @@ def test_ping_says_why_the_server_is_not_up(tmp_path: Path) -> None:
     assert ping.describe(off, ping.ping(off, FakeTransport()))[0] == (
         "off: [server] enabled is false"
     )
+
+
+# --- Mother's voice: `stream_tts` and its three timeouts (MV-1, MV-16) ----------------
+
+SENTENCE = "It is a quarter past three."
+
+
+def test_a_spoken_sentence_yields_its_chunks_then_done(tmp_path: Path) -> None:
+    transport = FakeTransport()
+    client = client_on(tmp_path, transport)
+    events = list(client.stream_tts(SENTENCE, "mother"))
+    assert [type(event) for event in events] == [TtsAudio, TtsAudio, TtsDone]
+    first, second, done = events
+    assert isinstance(first, TtsAudio) and first.sample_rate == 24000
+    assert isinstance(second, TtsAudio) and second.sample_rate == 0
+    assert len(first.samples) == 12
+    assert isinstance(done, TtsDone) and done.voice == "af_heart"
+    (sent,) = transport.sent
+    # Each wait for a line is bounded by the longest gap between two chunks.
+    assert (sent.method, sent.path, sent.timeout) == ("POST", "/v1/tts", 0.5)
+    assert sent.body == {"text": SENTENCE, "voice": "mother", "format": "pcm16"}
+    assert sent.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert transport.streams[0].closed
+    assert len(client.in_flight) == 0
+
+
+def test_a_first_chunk_later_than_the_base_is_one_failure(tmp_path: Path) -> None:
+    clock = FakeClock()
+    # The first chunk's line comes 0.6 s after the request: over the 0.5 s base.
+    transport = FakeTransport(
+        on_line=lambda number: clock.advance(0.6 if number == 0 else 0)
+    )
+    client = client_on(tmp_path, transport, clock)
+    with pytest.raises(ServerUnavailable) as late:
+        list(client.stream_tts(SENTENCE, "mother"))
+    assert str(late.value) == "the server's voice took over 0.5 s to start"
+    assert transport.streams[0].closed and len(client.in_flight) == 0
+    assert len(transport.sent) == 1
+
+
+def test_a_gap_over_the_chunk_timeout_is_one_failure_after_what_came(
+    tmp_path: Path,
+) -> None:
+    # The socket waits `tts_chunk_timeout` for the second chunk, and gives up.
+    transport = FakeTransport(
+        stream_error=TimeoutError("timed out"), stream_error_after=3
+    )
+    client = client_on(tmp_path, transport, tts_chunk_timeout=0.25)
+    events = client.stream_tts(SENTENCE, "mother")
+    assert isinstance(next(events), TtsAudio)
+    with pytest.raises(ServerUnavailable) as gap:
+        next(events)
+    assert str(gap.value) == "the server's voice stopped: timed out"
+    assert transport.sent[0].timeout == 0.25
+    assert transport.streams[0].closed and len(client.in_flight) == 0
+
+
+def test_a_sentence_over_its_per_character_budget_is_one_failure(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock()
+    # 27 characters: 0.5 + 27 x 0.01 = 0.77 s in all. Each line takes 0.1 s.
+    transport = FakeTransport(on_line=lambda number: clock.advance(0.1))
+    client = client_on(tmp_path, transport, clock)
+    assert len(SENTENCE) == 27
+    events = client.stream_tts(SENTENCE, "mother")
+    assert isinstance(next(events), TtsAudio)
+    assert isinstance(next(events), TtsAudio)
+    with pytest.raises(ServerUnavailable) as slow:
+        next(events)
+    assert str(slow.value) == "the server's voice took over 0.77 s for the sentence"
+    assert transport.streams[0].closed and len(client.in_flight) == 0
+    # A longer sentence has longer: the same pace is within its budget.
+    clock = FakeClock()
+    transport = FakeTransport(on_line=lambda number: clock.advance(0.1))
+    client = client_on(tmp_path, transport, clock)
+    assert len(list(client.stream_tts(SENTENCE * 3, "mother"))) == 3
+
+
+def test_a_refusal_an_error_event_and_a_cut_stream_are_each_one_failure(
+    tmp_path: Path,
+) -> None:
+    busy = FakeTransport(answers={"/v1/tts": (503, {"error": "tts is busy"})})
+    with pytest.raises(ServerUnavailable) as refused:
+        list(client_on(tmp_path, busy).stream_tts(SENTENCE, "mother"))
+    assert str(refused.value) == "the server answered 503: tts is busy"
+
+    failed = FakeTransport(
+        stream_lines=["event: error", 'data: {"error": "CUDA out of memory"}', "", ""]
+    )
+    with pytest.raises(ServerUnavailable) as error:
+        list(client_on(tmp_path, failed).stream_tts(SENTENCE, "mother"))
+    assert str(error.value) == "the server's voice failed: CUDA out of memory"
+
+    lines = example_text("tts-stream.txt").splitlines()[:3]
+    cut = FakeTransport(stream_lines=[*lines, ""])
+    events = client_on(tmp_path, cut).stream_tts(SENTENCE, "mother")
+    assert isinstance(next(events), TtsAudio)
+    with pytest.raises(ServerUnavailable) as ended:
+        next(events)
+    assert str(ended.value) == "the server's voice ended before it was done"
+
+    away = FakeTransport(error=ConnectionRefusedError(111, "Connection refused"))
+    with pytest.raises(ServerUnavailable) as gone:
+        list(client_on(tmp_path, away).stream_tts(SENTENCE, "mother"))
+    assert str(gone.value) == "the server is away: Connection refused"
+
+
+def test_close_all_closes_a_spoken_sentence_and_it_ends_cancelled(
+    tmp_path: Path,
+) -> None:
+    transport = FakeTransport()
+    client = client_on(tmp_path, transport)
+    events = client.stream_tts(SENTENCE, "mother")
+    assert isinstance(next(events), TtsAudio)
+    assert len(client.in_flight) == 1
+    assert client.in_flight.close_all() == 1
+    assert transport.connections[0].shut
+    with pytest.raises(ServerUnavailable) as cancelled:
+        next(events)
+    assert str(cancelled.value) == CANCELLED
+    assert transport.streams[0].closed and len(client.in_flight) == 0

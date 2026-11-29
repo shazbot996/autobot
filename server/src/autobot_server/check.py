@@ -10,9 +10,12 @@ the server has besides the NUC (IS-1). It asks:
 - `POST /v1/stt`, with the committed synthetic fixture
   `tests/fixtures/audio/hey_autobot.wav`, which is not a recording of the
   owner (TS-5), and the hints of the contract's example;
-- `POST /v1/route` and `POST /v1/chat`, with the contract's examples.
+- `POST /v1/route` and `POST /v1/chat`, with the contract's examples;
+- `POST /v1/tts`, with the contract's example sentence. While `tts` is not
+  ready, as before a voice is chosen, its `503` is reported and is not a
+  failure: the NUC then speaks with piper, and nothing else depends on it.
 
-Each answer must be `200` and have the contract's shape. One line is printed
+Each other answer must be `200` and have the contract's shape. One line is printed
 per check, and the exit status is non-zero when any failed. Nothing is
 written anywhere, and the token is never printed.
 """
@@ -44,8 +47,11 @@ from autobot_server.contract import (
     RouteResponse,
     SttRequest,
     SttResponse,
+    TtsAudio,
+    TtsError,
     contract_dir,
     contract_version,
+    iter_tts_stream,
 )
 from autobot_server.hostcheck import WrongHostError, require_server_host
 
@@ -179,6 +185,36 @@ def check_chat(send: Sender) -> str:
     )
 
 
+def check_tts(send: Sender) -> str:
+    """One sentence through `/v1/tts`; a `503` is said, and is not a failure (MV-17)."""
+    encoded = json.dumps(_example("tts-request.json")).encode("utf-8")
+    status, raw = send("POST", "/v1/tts", encoded)
+    text = raw.decode("utf-8", errors="replace")
+    if status == 503:
+        try:
+            reason = json.loads(text).get("error", "")
+        except (json.JSONDecodeError, AttributeError):
+            reason = ""
+        return f"503 {reason}: the NUC speaks with piper".replace(" :", ":")
+    if status != 200:
+        raise CheckError(f"{status} {text[:120]}".strip())
+    frames, rate, done = 0, 0, None
+    for event in iter_tts_stream(text.splitlines(keepends=True)):
+        if isinstance(event, TtsAudio):
+            rate = rate or event.sample_rate
+            frames += len(event.samples) // 2
+        elif isinstance(event, TtsError):
+            raise CheckError(f"the engine failed: {event.error}")
+        else:
+            done = event
+    if done is None or not frames or not rate:
+        raise CheckError("the stream ended without audio and a done event")
+    return (
+        f"{frames / rate:.2f} s of audio by {done.model} in {done.voice}, "
+        f"first chunk in {done.first_chunk_seconds:g} s"
+    )
+
+
 def run_checks(send: Sender, audio: bytes) -> list[Result]:
     """Every check, in order, each with its line; none stops the others."""
     checks: tuple[tuple[str, Callable[[], str]], ...] = (
@@ -186,6 +222,7 @@ def run_checks(send: Sender, audio: bytes) -> list[Result]:
         ("POST /v1/stt", lambda: check_stt(send, audio)),
         ("POST /v1/route", lambda: check_route(send)),
         ("POST /v1/chat", lambda: check_chat(send)),
+        ("POST /v1/tts", lambda: check_tts(send)),
     )
     results: list[Result] = []
     for name, check in checks:

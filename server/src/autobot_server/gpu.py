@@ -20,12 +20,14 @@ from typing import Protocol
 
 from autobot_server.contract import Budget, GpuMemory
 
-# The budget of IS-10, in MiB.
-STT_MIB = 3072
+# The budget of IS-10, in MiB. Text-to-speech has half a gigabyte, taken
+# from speech-to-text's line, so the total is what it was (MV-6).
+STT_MIB = 2560
+TTS_MIB = 512
 LLM_WEIGHTS_MIB = 5120
 LLM_KV_CACHE_MIB = 1536
 CUDA_CONTEXTS_MIB = 1024
-TOTAL_MIB = STT_MIB + LLM_WEIGHTS_MIB + LLM_KV_CACHE_MIB + CUDA_CONTEXTS_MIB
+TOTAL_MIB = STT_MIB + TTS_MIB + LLM_WEIGHTS_MIB + LLM_KV_CACHE_MIB + CUDA_CONTEXTS_MIB
 
 NVIDIA_SMI_ARGUMENTS = (
     "--query-gpu=memory.used,memory.free",
@@ -53,6 +55,7 @@ def budget() -> Budget:
     """The VRAM budget of IS-10."""
     return Budget(
         stt_mib=STT_MIB,
+        tts_mib=TTS_MIB,
         llm_weights_mib=LLM_WEIGHTS_MIB,
         llm_kv_cache_mib=LLM_KV_CACHE_MIB,
         cuda_contexts_mib=CUDA_CONTEXTS_MIB,

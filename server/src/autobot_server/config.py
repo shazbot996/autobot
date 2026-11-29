@@ -43,6 +43,7 @@ _STRINGS = (
     "hostname",
     "stt_model",
     "stt_compute_type",
+    "tts_model",
     "llm_model",
     "runtime",
     "runtime_url",
@@ -57,6 +58,10 @@ DEFAULT_CONSOLE_PORT = 8301
 _NUC_KEYS = (
     "enabled",
     "stt_enabled",
+    "tts_enabled",
+    "tts_timeout_base",
+    "tts_timeout_per_char",
+    "tts_chunk_timeout",
     "token_file",
     "health_timeout",
     "stt_timeout_base",
@@ -94,6 +99,9 @@ class ServerSettings:
     stt_model: str = "models/faster-whisper/large-v3-turbo"
     # One of `STT_COMPUTE_TYPES`.
     stt_compute_type: str = "int8_float16"
+    # The text-to-speech engine's directory, relative to the checkout; a
+    # profile may name another (MV-7, MV-18).
+    tts_model: str = "models/kokoro/v1.0"
     # The language model, as the runtime names it; empty until
     # `make server-eval` has chosen one (IS-26).
     llm_model: str = ""
@@ -238,6 +246,7 @@ def parse_settings(data: Mapping[str, object]) -> ServerSettings:
         hostname=strings["hostname"],
         stt_model=strings["stt_model"],
         stt_compute_type=strings["stt_compute_type"],
+        tts_model=strings["tts_model"],
         llm_model=strings["llm_model"],
         llm_context=context,
         runtime=strings["runtime"],

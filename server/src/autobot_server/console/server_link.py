@@ -1,7 +1,9 @@
 """The console's calls to the server, on loopback, with the server's token (IC-4, IC-5).
 
 The console is a separate process: it reads the server's state from `GET
-/health` and changes it only through the admin path (IC-6). Every call goes
+/health` and changes it only through the admin path (IC-6). A voice is
+heard through the admin path too, `speak`, and never through `/v1/tts`,
+which is the NUC's (IC-20, MV-20). Every call goes
 to `http://127.0.0.1:<the server's port>` and carries the server's bearer
 token in its header. The token is read once, by the console's `__main__`,
 from the server's own token file; it is held here and nowhere else: it is
@@ -23,7 +25,13 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
-from autobot_server.admin import HOLD_PATH, RELEASE_PATH, RELOAD_PATH
+from autobot_server.admin import (
+    HOLD_PATH,
+    RELEASE_PATH,
+    RELOAD_PATH,
+    SPEAK_PATH,
+    VOICES_PATH,
+)
 from autobot_server.chat import CHAT_PATH
 from autobot_server.config import ServerSettings
 from autobot_server.contract import ContractError, Health
@@ -36,6 +44,8 @@ HEALTH_PATH = "/health"
 TIMEOUT = 10.0
 # A reload loads and warms models: the speech model alone can take a minute.
 RELOAD_TIMEOUT = 180.0
+# A line spoken whole: a sentence takes the engine well under this.
+SPEAK_TIMEOUT = 30.0
 # How long one read of a streamed chat may wait, in seconds.
 STREAM_TIMEOUT = 180.0
 # How often a hold is renewed, in seconds: half its ten minutes.
@@ -122,6 +132,28 @@ class ServerLink:
         Closing the reply is the cancel (EC-11).
         """
         return self._reply("POST", CHAT_PATH, _encode(body), STREAM_TIMEOUT)
+
+    def voices(self) -> dict[str, Any]:
+        """The engine's name and directory, the voices it offers, and the one that runs."""
+        return self._json("POST", VOICES_PATH, b"", TIMEOUT)
+
+    def speak(self, text: str, voice: str) -> bytes:
+        """One line in one of the engine's voices, as a WAV file's bytes (MV-20).
+
+        The text goes in the request's body and nowhere else: it is not
+        part of any error's message.
+        """
+        reply = self._reply(
+            "POST", SPEAK_PATH, _encode({"text": text, "voice": voice}), SPEAK_TIMEOUT
+        )
+        try:
+            return b"".join(reply)
+        except OSError as error:
+            raise LinkError(
+                f"the server at {self._base} stopped answering: {type(error).__name__}"
+            ) from None
+        finally:
+            reply.close()
 
     def _reply(
         self, method: str, path: str, body: bytes | None, timeout: float

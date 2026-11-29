@@ -735,3 +735,34 @@ def test_the_words_after_the_wake_ended_their_transcripts_latency_ago(
     face = rig.model.context
     assert list(face.heard) == ["why is the sky blue"]
     assert face.speech_ended_at == 20.0 - 0.900
+
+
+# --- streamed playback on the face (MV-12, EC-13) ------------------------------------------
+
+
+def test_a_stream_plays_on_the_output_device_and_counts_as_speaking(
+    tmp_path: Path,
+) -> None:
+    import numpy as np
+
+    from autobot.tui.audio import StreamBuffer
+
+    rig = Rig(tmp_path)
+    face = rig.model.context
+    buffer = StreamBuffer(24000)
+    face.play_stream(buffer)
+    # The same device as a clip's, so the echo canceller has it as its reference.
+    ((streamed, index),) = rig.audio.streamed
+    assert streamed is buffer and index == face.output_device()
+    assert rig.audio.played == []
+    assert face.playing
+    buffer.append(np.full(24000, 6000, dtype=np.int16))
+    assert rig.model.mouth.level() == 6000.0
+    # `stop` covers the stream: the device is stopped and the mouth is flat.
+    stops = rig.audio.stops
+    face.stop()
+    assert rig.audio.stops == stops + 1 and not face.playing
+    # `hush` covers it too.
+    face.play_stream(StreamBuffer(24000))
+    face.hush()
+    assert not face.playing and rig.model.mouth.level() == 0.0

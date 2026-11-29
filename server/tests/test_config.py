@@ -106,3 +106,26 @@ def test_the_server_never_imports_autobot() -> None:
     importing = re.compile(r"^\s*(from|import)\s+autobot(\.|\s|$)", re.MULTILINE)
     for module in package.rglob("*.py"):
         assert not importing.search(module.read_text(encoding="utf-8")), module.name
+
+
+# --- Mother's voice (MV-7, MV-16, MV-18) ------------------------------------------------
+
+
+def test_the_engines_directory_is_read_and_the_nucs_voice_keys_are_known() -> None:
+    assert load_settings().tts_model == "models/kokoro/v1.0"
+    assert ServerSettings().tts_model == "models/kokoro/v1.0"
+    settings = parse_settings(
+        {
+            "server": {
+                "tts_model": "models/kokoro/other",
+                # Keys only the NUC reads: known here, and not read.
+                "tts_enabled": True,
+                "tts_timeout_base": 0.5,
+                "tts_timeout_per_char": 0.01,
+                "tts_chunk_timeout": 0.5,
+            }
+        }
+    )
+    assert settings.tts_model == "models/kokoro/other"
+    with pytest.raises(ServerConfigError, match=r"\[server\] tts_model must be"):
+        parse_settings({"server": {"tts_model": ""}})

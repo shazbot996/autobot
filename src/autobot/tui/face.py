@@ -95,7 +95,7 @@ from autobot.audio_check import AudioCheckError, resolve_device
 from autobot.config import PERSONA_REFLEX, Config, ReflexConfig, VoicesConfig
 from autobot.reflexes import match_reflex, scrub
 from autobot.server.client import InFlight
-from autobot.tui.audio import AudioBackend, AudioError, Capture, Clip
+from autobot.tui.audio import AudioBackend, AudioError, Capture, Clip, StreamBuffer
 from autobot.tui.face_meters import MicMeter, Mouth
 from autobot.tui.face_reactions import Eyes, Pose, ReactionSet
 from autobot.tui.face_ticker import (
@@ -770,12 +770,25 @@ class FaceContext:
             raise FaceError(str(error)) from None
         self.mouth.play(clip)
 
+    def play_stream(self, buffer: StreamBuffer) -> None:
+        """Play `buffer` as it fills, with the mouth following it; or `FaceError` (MV-12).
+
+        It is the same output device as a clip's, so the echo canceller
+        has it as its reference, and it counts as autobot speaking (EC-13).
+        """
+        index = self.output_device()
+        try:
+            self.audio.play_stream(buffer, index)
+        except AudioError as error:
+            raise FaceError(str(error)) from None
+        self.mouth.follow(buffer)
+
     @property
     def playing(self) -> bool:
         return self.mouth.playing
 
     def stop(self) -> None:
-        """Stop whatever is playing; the mouth is flat."""
+        """Stop whatever is playing, a clip or a stream; the mouth is flat."""
         self.audio.stop_playback()
         self.mouth.stop()
 

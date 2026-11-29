@@ -11,7 +11,9 @@ A profile holds everything the server's three jobs run with:
   the text the NUC puts after the core agent's personality;
 - the speech-to-text settings, `SttOptions`: the model, the compute type,
   the beam size, the VAD filter and its two settings, the hotwords wording
-  and the initial prompt.
+  and the initial prompt;
+- the text-to-speech settings, `TtsOptions`: the engine's directory and the
+  engine's voice Mother speaks in, empty until one is chosen (MV-18).
 
 Profiles are `[[server.profiles]]` tables of `config/autobot.toml`, in keys
 only the server reads (IC-10). `[server] profile` names the installed one,
@@ -30,13 +32,14 @@ one back with the file's comments kept:
 
 `effective(settings)` is the one shape the rest of the server reads: the
 installed profile, or, with none installed, a profile built from `[server]
-llm_model`, `llm_context`, `stt_model` and `stt_compute_type` with today's
+llm_model`, `llm_context`, `stt_model`, `stt_compute_type` and `tts_model` with today's
 built-in values, so that a checkout with no profile answers exactly as it
 did (IC-9, IC-25).
 
 `complaints` gives the refusals: the settings that would drop the start of
-a prompt, overrun the card, fail to render, or leave speech-to-text not
-ready (IC-11, IC-26). Anything else outside a safe range is only marked, by
+a prompt, overrun the card, fail to render, leave speech-to-text not
+ready, or name a voice the engine's directory does not hold (IC-11, IC-26,
+MV-19). Anything else outside a safe range is only marked, by
 the console.
 """
 
@@ -92,6 +95,13 @@ KV_KIB_PER_TOKEN = {"f16": 144.0, "q8_0": 72.0, "q4_0": 36.0}
 DEFAULT_CACHE_TYPE = "f16"
 # The files of a faster-whisper model directory the server needs.
 WHISPER_FILES = ("model.bin", "config.json", "tokenizer.json")
+# The text-to-speech engine's directory when a table names none (MV-7).
+DEFAULT_TTS_MODEL = "models/kokoro/v1.0"
+# The files of a Kokoro directory the server needs, and where its voices
+# are: one `.pt` file each, named for the voice.
+KOKORO_FILES = ("config.json", "kokoro-v1_0.pth")
+VOICES_DIR = "voices"
+VOICE_SUFFIX = ".pt"
 
 
 class ProfileError(Exception):
@@ -132,6 +142,17 @@ class SttOptions:
 
 
 @dataclass(frozen=True)
+class TtsOptions:
+    """How the `tts` job speaks (MV-18)."""
+
+    # The engine's directory, relative to the checkout.
+    model: str = DEFAULT_TTS_MODEL
+    # The engine's voice Mother speaks in; empty until one is chosen, and
+    # the job is not ready while it is.
+    voice: str = ""
+
+
+@dataclass(frozen=True)
 class Profile:
     """The home model's whole setting (IC-8)."""
 
@@ -147,6 +168,7 @@ class Profile:
     # The text the NUC puts after the core agent's personality.
     format_text: str
     stt: SttOptions
+    tts: TtsOptions = TtsOptions()
 
 
 # --- reading `[[server.profiles]]` ----------------------------------------------
@@ -169,6 +191,7 @@ _STT_KEYS = {
     "hotwords_wording": str,
     "initial_prompt": str,
 }
+_TTS_KEYS = {"model": str, "voice": str}
 _TOP_KEYS = {
     "name": str,
     "model": str,
@@ -183,6 +206,7 @@ PROFILE_KEYS: dict[str, type] = {
     **{f"route_{key}": kind for key, kind in _SAMPLING_KEYS.items()},
     **{f"chat_{key}": kind for key, kind in _SAMPLING_KEYS.items()},
     **{f"stt_{key}": kind for key, kind in _STT_KEYS.items()},
+    **{f"tts_{key}": kind for key, kind in _TTS_KEYS.items()},
 }
 _REQUIRED = ("name", "model", "context", "stt_model", "stt_compute_type")
 
@@ -258,6 +282,11 @@ def parse_profile(table: object, number: int) -> Profile:
         route_prompt=str(table.get("route_prompt", default_route_prompt())),
         format_text=str(table.get("format_text", DEFAULT_FORMAT_TEXT)),
         stt=SttOptions(**stt),  # type: ignore[arg-type]
+        tts=TtsOptions(
+            model=str(table.get("tts_model", DEFAULT_TTS_MODEL)).strip()
+            or DEFAULT_TTS_MODEL,
+            voice=str(table.get("tts_voice", "")).strip(),
+        ),
     )
 
 
@@ -292,6 +321,9 @@ def to_table(profile: Profile) -> dict[str, object]:
                 table[f"{prefix}_{key}"] = value
     for key in _STT_KEYS:
         table[f"stt_{key}"] = getattr(profile.stt, key)
+    table["tts_model"] = profile.tts.model
+    if profile.tts.voice:
+        table["tts_voice"] = profile.tts.voice
     table["route_prompt"] = profile.route_prompt
     table["format_text"] = profile.format_text
     return table
@@ -312,7 +344,8 @@ def first_profile(settings: ServerSettings, name: str = FIRST_PROFILE) -> Profil
 
     The model and context of `[server]`, the built-in routing prompt and
     format text, Ollama's own defaults for the model (every sampling field
-    left unset), and the speech values the server uses today.
+    left unset), the speech values the server uses today, and the
+    text-to-speech engine of `[server]` with no voice chosen.
     """
     return Profile(
         name=name,
@@ -325,6 +358,7 @@ def first_profile(settings: ServerSettings, name: str = FIRST_PROFILE) -> Profil
         stt=SttOptions(
             model=settings.stt_model, compute_type=settings.stt_compute_type
         ),
+        tts=TtsOptions(model=settings.tts_model),
     )
 
 
@@ -423,7 +457,61 @@ def complaints(
             f"the hotwords wording must contain {HINTS_PLACEHOLDER} exactly once "
             "and no other brace"
         )
+    lines += voice_complaints(profile.tts, models_root)
     return lines
+
+
+def tts_directory(model: str, models_root: Path | None = None) -> Path:
+    """The engine's directory `model`, under `models_root` or the checkout."""
+    from autobot_server.config import resolve_checkout_path
+
+    path = Path(model)
+    if path.is_absolute():
+        return path
+    return (
+        models_root / path if models_root is not None else resolve_checkout_path(path)
+    )
+
+
+def offered_voices(model: str, models_root: Path | None = None) -> tuple[str, ...]:
+    """The voices the engine's directory holds, read from its file names.
+
+    No model is loaded: a voice is a `.pt` file of the directory's `voices/`.
+    """
+    directory = tts_directory(model, models_root) / VOICES_DIR
+    if not directory.is_dir():
+        return ()
+    return tuple(
+        sorted(path.stem for path in directory.iterdir() if path.suffix == VOICE_SUFFIX)
+    )
+
+
+def voice_complaints(tts: TtsOptions, models_root: Path | None = None) -> list[str]:
+    """Why the voice `tts` names cannot be saved or installed (MV-19).
+
+    A profile with no voice asks nothing of the engine's files: the `tts`
+    job is then not ready, and says so in `/health`.
+    """
+    if not tts.voice:
+        return []
+    directory = tts_directory(tts.model, models_root)
+    missing = [name for name in KOKORO_FILES if not (directory / name).is_file()]
+    if missing:
+        files = ", ".join(missing)
+        return [
+            (
+                f"the text-to-speech model {tts.model} is missing {files}: "
+                "'make server-fetch-models' fetches the model"
+            )
+        ]
+    if tts.voice not in offered_voices(tts.model, models_root):
+        return [
+            (
+                f"the voice {tts.voice!r} is not one {tts.model} offers: its "
+                f"{VOICES_DIR}/ holds no {tts.voice}{VOICE_SUFFIX}"
+            )
+        ]
+    return []
 
 
 def renamed(profile: Profile, name: str) -> Profile:

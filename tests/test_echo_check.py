@@ -6,14 +6,23 @@ No test opens a microphone or a speaker, or loads a speech model.
 import math
 import socket
 import sys
+import wave
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from autobot import echo_check
-from autobot.config import CONFIG_ENV_VAR, ReflexConfig, parse_config
+from autobot.config import (
+    CONFIG_ENV_VAR,
+    Config,
+    ReflexConfig,
+    load_config,
+    parse_config,
+)
 from autobot.echo_check import (
+    SERVER_VOICE,
     EchoCheckError,
     Play,
     Results,
@@ -21,8 +30,10 @@ from autobot.echo_check import (
     Voiced,
     attenuation_db,
     check_host,
+    clip_names,
     fixture_path,
     heard,
+    load_clips,
     measure,
     read_fixture,
     verdict,
@@ -383,3 +394,118 @@ def test_a_missing_clip_says_how_to_make_one_for_each_persona(tmp_path: Path) ->
         read_fixture(tmp_path / "echo-check-mother.wav", RATE)
     assert "echo-check-mother.wav" in str(refused.value)
     assert "synthesise.py --only echo-check" in str(refused.value)
+
+
+# --- the server's voice is a third clip (MV-26) -------------------------------------
+
+
+def config_with_server_voice(enabled: bool) -> Config:
+    config = load_config()
+    return replace(config, server=replace(config.server, tts_enabled=enabled))
+
+
+def fixtures(root: Path, *names: str) -> None:
+    """A stand-in clip, a second of tone, for each of `names` under `root`."""
+    for name in names:
+        path = root / fixture_path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(RATE)
+            wav.writeframes(tone(1.0).astype("<i2").tobytes())
+
+
+def test_the_server_voice_is_played_only_while_it_is_enabled() -> None:
+    assert clip_names(config_with_server_voice(False)) == ["reflex", "mother"]
+    assert clip_names(config_with_server_voice(True)) == [
+        "reflex",
+        "mother",
+        "mother-server",
+    ]
+    assert SERVER_VOICE == "mother-server"
+    assert fixture_path(SERVER_VOICE) == Path(
+        "tests/fixtures/audio/echo-check-mother-server.wav"
+    )
+
+
+def test_three_blocks_with_the_server_voice_on_and_two_with_it_off(
+    tmp_path: Path,
+) -> None:
+    fixtures(tmp_path, "reflex", "mother", SERVER_VOICE)
+    for enabled, blocks in ((True, 3), (False, 2)):
+        config = config_with_server_voice(enabled)
+        clips = load_clips(config, tmp_path)
+        device = FakeDevice()
+        voices = measure(
+            clips,
+            device.record,
+            device.listen,
+            ["autobot"],
+            REFLEXES,
+            lambda line: None,
+        )
+        assert len(voices) == blocks
+        outcome = verdict(Results(voices, tries(10)))
+        assert outcome.passed
+        names = [line.split(":")[0] for line in outcome.lines[:-2]]
+        assert names == [name for name in clip_names(config) for _ in range(2)]
+        assert ("mother-server" in names) is enabled
+        # Ten plays of each clip, and of no other.
+        assert len(device.played) == 10 * blocks
+
+
+def test_a_reflex_heard_in_the_server_voices_block_fails_the_check(
+    tmp_path: Path,
+) -> None:
+    config = config_with_server_voice(True)
+    clips = {"reflex": clip(1), "mother": clip(2), SERVER_VOICE: clip(3)}
+    device = FakeDevice()
+    device.leak[3] = ["Autobot, cancel."]
+    voices = measure(
+        clips, device.record, device.listen, ["autobot"], REFLEXES, lambda line: None
+    )
+    assert [voiced.persona for voiced in voices] == clip_names(config)
+    outcome = verdict(Results(voices, tries(10)))
+    assert not outcome.passed
+    assert outcome.lines[1].endswith(": pass") and outcome.lines[3].endswith(": pass")
+    assert outcome.lines[5].startswith(
+        'mother-server: self-triggers: 10 of 10 plays (play 1: reflex "cancel"'
+    )
+    # A server voice not cancelled deeply enough fails it too (EC-4's first condition).
+    shallow = FakeDevice()
+    quiet = {"reflex": clip(1), "mother": clip(2)}
+    good = measure(
+        quiet, shallow.record, shallow.listen, ["autobot"], REFLEXES, lambda line: None
+    )
+    weak = FakeDevice(cancelled_db=10.0)
+    (server,) = measure(
+        {SERVER_VOICE: clip(3)},
+        weak.record,
+        weak.listen,
+        ["autobot"],
+        REFLEXES,
+        lambda line: None,
+    )
+    failed = verdict(Results((*good, server), tries(10)))
+    assert not failed.passed and failed.lines[4].startswith(
+        "mother-server: attenuation"
+    )
+    assert failed.lines[4].endswith(": fail")
+
+
+def test_a_missing_server_fixture_names_the_target_that_makes_it(
+    tmp_path: Path,
+) -> None:
+    fixtures(tmp_path, "reflex", "mother")
+    with pytest.raises(EchoCheckError) as missing:
+        load_clips(config_with_server_voice(True), tmp_path)
+    message = str(missing.value)
+    assert "echo-check-mother-server.wav" in message
+    assert "make server-echo-fixture" in message and "GAMEON1" in message
+    assert "\n" not in message
+    # With the voice off the file is not looked for.
+    assert set(load_clips(config_with_server_voice(False), tmp_path)) == {
+        "reflex",
+        "mother",
+    }

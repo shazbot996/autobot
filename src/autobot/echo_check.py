@@ -99,6 +99,35 @@ class EchoCheckError(Exception):
     """The echo check cannot run. The message is one line."""
 
 
+# The third voice the speaker plays while `[server] tts_enabled` is on:
+# Mother in the inference server's voice (MV-26). Its clip is made on
+# `GAMEON1`, where the engine is, and committed like the others.
+SERVER_VOICE = "mother-server"
+MAKE_PIPER = (
+    "tests/fixtures/audio/synthesise.py --only echo-check makes one for each "
+    "persona of [voices]"
+)
+MAKE_SERVER = (
+    "'make server-echo-fixture' on GAMEON1 makes it, and it is committed from there"
+)
+
+
+def clip_names(config: Config) -> list[str]:
+    """Every voice the speaker plays: each persona's, and the server's when it is on."""
+    names = list(config.voices.names)
+    if config.server.tts_enabled:
+        names.append(SERVER_VOICE)
+    return names
+
+
+def load_clips(config: Config, root: Path) -> dict[str, npt.NDArray[np.int16]]:
+    """The clip of every voice of `clip_names`, read from under `root`."""
+    return {
+        name: read_fixture(root / fixture_path(name), config.audio.sample_rate)
+        for name in clip_names(config)
+    }
+
+
 def fixture_path(persona: str) -> Path:
     """The clip of `persona`'s voice: `echo-check.wav` for `reflex`, else `echo-check-<persona>.wav`."""
     if persona == PERSONA_REFLEX:
@@ -350,11 +379,10 @@ def check_listener_down() -> None:
 def read_fixture(path: Path, sample_rate: int) -> npt.NDArray[np.int16]:
     """The fixture's samples: 16-bit mono at the configured rate."""
     if not path.is_file():
-        raise EchoCheckError(
-            f"the echo-check fixture is missing: {path} "
-            "(tests/fixtures/audio/synthesise.py --only echo-check makes one for "
-            "each persona of [voices])"
+        made = (
+            MAKE_SERVER if path.name == fixture_path(SERVER_VOICE).name else MAKE_PIPER
         )
+        raise EchoCheckError(f"the echo-check fixture is missing: {path} ({made})")
     with wave.open(str(path), "rb") as wav:
         if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
             raise EchoCheckError(f"{path} is not 16-bit mono")
@@ -486,12 +514,8 @@ def run_check(config: Config, *, talk: bool) -> Results:
             "echo-check needs a wake phrase and at least one reflex in config/autobot.toml"
         )
     # One clip for each persona's voice: every voice the speaker plays (MO-20).
-    clips = {
-        persona: read_fixture(
-            resolve_repo_path(fixture_path(persona)), audio.sample_rate
-        )
-        for persona in config.voices.names
-    }
+    # With the server's voice on, its clip is a third (MV-26).
+    clips = load_clips(config, resolve_repo_path(Path(".")))
     fixture = clips[PERSONA_REFLEX]
     try:
         hearing = _Hearing(config, SileroVad(audio.sample_rate), shared_transcriber())

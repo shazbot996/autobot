@@ -1,6 +1,6 @@
 {
   "server_version": "0.1.0",
-  "contract_version": "1.1",
+  "contract_version": "1.2",
   "jobs": {
     "stt": {
       "ready": true,
@@ -16,11 +16,16 @@
       "ready": true,
       "model": "qwen3:8b",
       "reason": ""
+    },
+    "tts": {
+      "ready": false,
+      "model": "kokoro-82m",
+      "reason": "no voice chosen"
     }
   },
-  "tts": false,
   "budget": {
-    "stt_mib": 3072,
+    "stt_mib": 2560,
+    "tts_mib": 512,
     "llm_weights_mib": 5120,
     "llm_kv_cache_mib": 1536,
     "cuda_contexts_mib": 1024,

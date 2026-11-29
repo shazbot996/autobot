@@ -643,6 +643,9 @@ class ServerConfig:
     # allow speech-to-text on the owner's other machine in the house: until
     # then every transcript is the NUC's own.
     stt_enabled: bool = False
+    # Whether Mother's sentences are sent to the server to be spoken in its
+    # voice (MV-9). Off: every line is piper's, on this machine.
+    tts_enabled: bool = False
     # The server's base URL, `http://host:port`; the port is what it binds.
     url: str = "http://gameon1.lan:8300"
     # The shared bearer token's file on the NUC, relative to the repository
@@ -654,6 +657,12 @@ class ServerConfig:
     health_timeout: float = 1.0
     stt_timeout_base: float = 0.5
     stt_timeout_per_second: float = 0.25
+    # Mother's voice (MV-16): the first chunk of a sentence must come within
+    # the base, the whole sentence within the base plus so much a character,
+    # and no gap between two chunks may be longer than the chunk timeout.
+    tts_timeout_base: float = 0.5
+    tts_timeout_per_char: float = 0.01
+    tts_chunk_timeout: float = 0.5
     route_timeout: float = 1.5
     chat_first_token_timeout: float = 3.0
     chat_timeout: float = 30.0
@@ -673,6 +682,9 @@ class ServerConfig:
     core_listen_seconds: float = 10.0
     # The server's speech-to-text model, relative to its checkout (IS-10).
     stt_model: str = "models/faster-whisper/large-v3-turbo"
+    # The text-to-speech engine's directory on the server, relative to its
+    # checkout; a profile may name another (MV-18).
+    tts_model: str = "models/kokoro/v1.0"
     # One of `STT_COMPUTE_TYPES`.
     stt_compute_type: str = "int8_float16"
     # The language model, as the runtime names it; empty until
@@ -1352,6 +1364,9 @@ _SERVER_SECONDS = (
     "health_timeout",
     "stt_timeout_base",
     "stt_timeout_per_second",
+    "tts_timeout_base",
+    "tts_timeout_per_char",
+    "tts_chunk_timeout",
     "route_timeout",
     "chat_first_token_timeout",
     "chat_timeout",
@@ -1371,6 +1386,7 @@ _SERVER_STRINGS = (
     "hostname",
     "stt_model",
     "stt_compute_type",
+    "tts_model",
     "llm_model",
     "runtime",
     "runtime_url",
@@ -1400,6 +1416,7 @@ def _server(data: Mapping[str, object]) -> ServerConfig:
         (
             "enabled",
             "stt_enabled",
+            "tts_enabled",
             *_SERVER_ONLY_KEYS,
             *_SERVER_STRINGS,
             *_SERVER_SECONDS,
@@ -1455,12 +1472,16 @@ def _server(data: Mapping[str, object]) -> ServerConfig:
     return ServerConfig(
         enabled=_bool(table, "server", "enabled", default=defaults.enabled),
         stt_enabled=_bool(table, "server", "stt_enabled", default=defaults.stt_enabled),
+        tts_enabled=_bool(table, "server", "tts_enabled", default=defaults.tts_enabled),
         url=strings["url"],
         token_file=strings["token_file"],
         hostname=strings["hostname"],
         health_timeout=seconds["health_timeout"],
         stt_timeout_base=seconds["stt_timeout_base"],
         stt_timeout_per_second=seconds["stt_timeout_per_second"],
+        tts_timeout_base=seconds["tts_timeout_base"],
+        tts_timeout_per_char=seconds["tts_timeout_per_char"],
+        tts_chunk_timeout=seconds["tts_chunk_timeout"],
         route_timeout=seconds["route_timeout"],
         chat_first_token_timeout=seconds["chat_first_token_timeout"],
         chat_timeout=seconds["chat_timeout"],
@@ -1473,6 +1494,7 @@ def _server(data: Mapping[str, object]) -> ServerConfig:
         tool_rounds=counts["tool_rounds"],
         core_listen_seconds=seconds["core_listen_seconds"],
         stt_model=strings["stt_model"],
+        tts_model=strings["tts_model"],
         stt_compute_type=strings["stt_compute_type"],
         llm_model=strings["llm_model"],
         llm_context=counts["llm_context"],

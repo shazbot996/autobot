@@ -4,6 +4,20 @@ type: plan
 title: Mother's voice on the inference server
 authority: prescriptive
 status: active
+steps:
+  total: 10
+  completed: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+  current: 10
+  status:
+    1: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:23:10Z" }
+    2: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:23:10Z" }
+    3: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:23:10Z" }
+    4: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:23:10Z" }
+    5: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:31:28Z" }
+    6: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:31:28Z" }
+    7: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:42:30Z" }
+    8: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:46:33Z" }
+    9: { state: "completed", written: "schiele/mother-s-voice-on-the-inference-server-plan-end-to-end", at: "2026-11-29T16:54:31Z" }
 describes:
   - config/autobot.toml
   - src/autobot/config.py
@@ -90,6 +104,9 @@ provenance:
     mode: revise
   - run: schiele/0249
     at: 2026-11-29T16:00:33.290Z
+    mode: revise
+  - written: schiele/mother-s-voice-on-the-inference-server-plan-end-to-end
+    at: 2026-11-29T16:23:10Z
     mode: revise
 ---
 

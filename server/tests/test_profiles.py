@@ -20,17 +20,20 @@ from autobot_server.profiles import (
     DEFAULT_FORMAT_TEXT,
     DEFAULT_HOTWORDS_WORDING,
     FIRST_PROFILE,
+    KOKORO_FILES,
     PROFILE_KEYS,
     WHISPER_FILES,
     Profile,
     ProfileError,
     Sampling,
     SttOptions,
+    TtsOptions,
     complaints,
     effective,
     find,
     first_profile,
     kv_cache_mib,
+    offered_voices,
     parse_profiles,
     renamed,
     to_table,
@@ -421,3 +424,69 @@ def test_the_built_in_texts_pass_their_own_rules() -> None:
     assert first.stt.hotwords_wording.count("{hints}") == 1
     # The format text keeps the NUC's own escaped braces and its one placeholder.
     assert DEFAULT_FORMAT_TEXT.count("{agents}") == 1 and "{{" in DEFAULT_FORMAT_TEXT
+
+
+# --- Mother's voice in the profile (MV-18, MV-19) --------------------------------------
+
+
+def kokoro(root: Path, voices: tuple[str, ...] = ("af_heart", "bf_emma")) -> Path:
+    """A stand-in Kokoro directory under `root`: empty files, named as the engine's are."""
+    directory = root / "models" / "kokoro" / "v1.0"
+    (directory / "voices").mkdir(parents=True)
+    for name in KOKORO_FILES:
+        (directory / name).write_bytes(b"")
+    for voice in voices:
+        (directory / "voices" / f"{voice}.pt").write_bytes(b"")
+    return root
+
+
+def test_a_profile_with_a_voice_goes_to_its_table_and_back() -> None:
+    table = {**TABLE, "tts_voice": "af_heart"}
+    (read,) = parse_profiles([table])
+    assert read.tts == TtsOptions(model="models/kokoro/v1.0", voice="af_heart")
+    written = to_table(read)
+    assert (written["tts_model"], written["tts_voice"]) == (
+        "models/kokoro/v1.0",
+        "af_heart",
+    )
+    assert parse_profiles([written]) == (read,)
+    # With no voice chosen the key is not written, and reads back empty.
+    (plain,) = parse_profiles([TABLE])
+    assert plain.tts.voice == "" and "tts_voice" not in to_table(plain)
+    assert {"tts_model", "tts_voice"} <= set(PROFILE_KEYS)
+    with pytest.raises(ProfileError, match="tts_voice must be a string"):
+        parse_profiles([{**TABLE, "tts_voice": 3}])
+
+
+def test_the_first_profile_copies_the_servers_engine_with_no_voice() -> None:
+    settings = replace(SETTINGS, tts_model="models/kokoro/other")
+    assert first_profile(settings).tts == TtsOptions(model="models/kokoro/other")
+    assert effective(settings).tts.voice == ""
+
+
+def test_a_profile_with_no_voice_asks_nothing_of_the_engines_files(
+    tmp_path: Path,
+) -> None:
+    root = models(tmp_path)
+    assert complaints(profile(), SETTINGS, models_root=root) == []
+
+
+def test_the_voice_refusals(tmp_path: Path) -> None:
+    root = models(tmp_path)
+    chosen = profile(tts=TtsOptions(voice="af_heart"))
+    # The engine's directory is not there at all.
+    (missing,) = complaints(chosen, SETTINGS, models_root=root)
+    assert missing == (
+        "the text-to-speech model models/kokoro/v1.0 is missing config.json, "
+        "kokoro-v1_0.pth: 'make server-fetch-models' fetches the model"
+    )
+    kokoro(root)
+    assert complaints(chosen, SETTINGS, models_root=root) == []
+    assert offered_voices("models/kokoro/v1.0", root) == ("af_heart", "bf_emma")
+    # A voice the directory holds no file for: read from the names, no model loaded.
+    other = profile(tts=TtsOptions(voice="zz_nobody"))
+    (unknown,) = complaints(other, SETTINGS, models_root=root)
+    assert unknown == (
+        "the voice 'zz_nobody' is not one models/kokoro/v1.0 offers: its voices/ "
+        "holds no zz_nobody.pt"
+    )

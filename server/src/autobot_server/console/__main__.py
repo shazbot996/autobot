@@ -34,12 +34,13 @@ from autobot_server.config import (
     config_path,
     load_settings,
 )
-from autobot_server.console import evaluation, playground, screens
+from autobot_server.console import evaluation, playground, screens, voices
 from autobot_server.console.app import ConsoleApp
 from autobot_server.console.evaluation import Evaluation, Runner
 from autobot_server.console.playground import Playground
 from autobot_server.console.server_link import LinkError, Renewer, ServerLink
 from autobot_server.console.store import ProfileStore
+from autobot_server.console.voices import Voices
 from autobot_server.hostcheck import WrongHostError, require_server_host
 from autobot_server.http import serve
 from autobot_server.ollama import Ollama
@@ -88,9 +89,12 @@ def build(settings: ServerSettings, token: str) -> tuple[ConsoleApp, ServerLink]
         ),
     )
     measuring = Evaluation(console=console, link=link, runner=Runner())
+    # Mother's voice: listed, heard, checked and chosen (MV-19).
+    speaking = Voices(console=console, link=link, models_root=checkout_root())
     for more_get, more_post in (
         playground.routes(trials),
         evaluation.routes(measuring),
+        voices.routes(speaking),
     ):
         get.update(more_get)
         post.update(more_post)

@@ -40,8 +40,12 @@ unless the line is an agent's answer and the agent's `voice` names another.
 A confirmation question and a side task's answer are always `reflex`,
 whoever's session it is.
 
-The voices are the face's local piper voices: no text leaves the machine to
-be spoken (`CN-2`).
+The voices here are the face's local piper voices: Tier 1's voice, and the
+fallback of Mother's. A sentence of hers may instead be spoken by the
+inference server's voice, on the house LAN, which is
+`autobot.agents.server_voice.StreamSpeaker`; whenever that cannot be used
+the sentence is a `Speaker` again, and nothing here ever leaves the machine
+(`CN-2`, MV-15, MV-25).
 """
 
 from __future__ import annotations
@@ -83,9 +87,17 @@ class Speaker:
     """One line said in a persona's voice, from its render to the end of its playback."""
 
     def __init__(
-        self, text: str, *, aside: bool = False, persona: str = PERSONA_REFLEX
+        self,
+        text: str,
+        *,
+        aside: bool = False,
+        persona: str = PERSONA_REFLEX,
+        shown: bool = False,
     ) -> None:
         self.text = text
+        # True when the line is in the summary already: a sentence the
+        # server's voice could not say, said again here (MV-15).
+        self._shown = shown
         # Who says it: a key of `[voices]` (MO-7).
         self.persona = persona
         # True for a side task's answer: it plays in a gap of the others (EC-12).
@@ -117,7 +129,11 @@ class Speaker:
         if error:
             self._fail(face, error)
             return
-        face.say(self.text, self.persona)
+        if self._shown:
+            # Queued to be spoken, and not shown a second time.
+            face.speech.append(self.text)
+        else:
+            face.say(self.text, self.persona)
         self.tick(face)
 
     def tick(self, face: FaceContext) -> None:

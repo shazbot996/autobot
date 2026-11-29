@@ -228,8 +228,18 @@ server-install: server-venv-check ## GAMEON1: install the server's systemd user 
 
 # --- server-check -----------------------------------------------------------
 .PHONY: server-check
-server-check: server-venv-check ## GAMEON1: loopback smoke test of /health, /v1/stt, /v1/route and /v1/chat
+server-check: server-venv-check ## GAMEON1: loopback smoke test of /health, /v1/stt, /v1/route, /v1/chat and /v1/tts
 	@$(SERVER_PYTHON) -m autobot_server.check
+
+# --- server-echo-fixture ----------------------------------------------------
+# Makes tests/fixtures/audio/echo-check-mother-server.wav: the wake phrase
+# and every reflex phrase in the installed profile's voice, for the NUC's
+# `make echo-check` to play (MV-26). It is the one deliberate write of
+# synthesised audio on GAMEON1, and is committed from there like the other
+# fixtures. It is never a recording.
+.PHONY: server-echo-fixture
+server-echo-fixture: server-venv-check ## GAMEON1: make the echo check's clip of Mother's server voice (tests/fixtures/audio/echo-check-mother-server.wav)
+	@$(SERVER_PYTHON) -m autobot_server.tts_fixture
 
 # --- server-eval ------------------------------------------------------------
 # Measures one language model against the real runtime and writes
@@ -240,7 +250,9 @@ server-check: server-venv-check ## GAMEON1: loopback smoke test of /health, /v1/
 # run/server-eval-<profile>.json (IC-18): make server-eval PROFILE=x.
 # Speech-to-text is measured for a profile, from the committed fixtures in
 # server/eval/fixtures.jsonl; STT=1 measures it for a model too, and
-# NO_STT=1 skips it.
+# NO_STT=1 skips it. Text-to-speech, Mother's voice, is measured for a
+# profile that names a voice, from the committed sentences in
+# server/eval/sentences.jsonl, idle and while a chat streams (MV-8).
 .PHONY: server-eval
 server-eval: server-venv-check ## GAMEON1: measure a model (MODEL=name) or a profile (PROFILE=name) and write run/server-eval-<name>.json
 	@$(SERVER_PYTHON) -m autobot_server.eval $(if $(MODEL),--model "$(MODEL)") $(if $(PROFILE),--profile "$(PROFILE)") $(if $(STT),--stt) $(if $(NO_STT),--no-stt)

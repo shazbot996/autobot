@@ -30,12 +30,15 @@ from autobot_server.eval import (
     example_agents,
     favoured,
     load_fixtures,
+    load_sentences,
     load_speech,
     load_utterances,
+    load_voice,
     report_path,
     score_chat,
     score_route,
     score_stt,
+    score_tts,
     spoken_words,
     summary_lines,
     word_error_rate,
@@ -46,18 +49,22 @@ from autobot_server.profiles import (
     Profile,
     Sampling,
     SttOptions,
+    TtsOptions,
     first_profile,
     to_table,
 )
 from autobot_server.runtime import Answer
 from autobot_server.stt import Transcribed, decode_wav
 from autobot_server.stt import Utterance as Speech
+from autobot_server.tts import PREVIEW_LINE
 from tests.server_fakes import (
     FakeClock,
     FakeLoader,
     FakeRuntime,
     FakeSpeechModel,
+    FakeTtsEngine,
     model_dir,
+    pcm,
 )
 
 AGENTS = example_agents()
@@ -503,6 +510,7 @@ def test_a_profiles_report_holds_its_every_setting() -> None:
             "hotwords_wording": "Glossary: {hints}.",
             "initial_prompt": "",
         },
+        "tts": {"model": "models/kokoro/v1.0", "voice": ""},
     }
     assert json.loads(json.dumps(data))["profile"]["name"] == "careful"
     # Without a speech model there is no speech figure, and the summary has none.
@@ -638,3 +646,153 @@ def test_the_make_target_takes_a_profile() -> None:
     assert "make server-eval PROFILE=x" in makefile
     assert '$(if $(PROFILE),--profile "$(PROFILE)")' in makefile
     assert '$(if $(MODEL),--model "$(MODEL)")' in makefile
+
+
+# --- Mother's voice is measured (MV-7, MV-8, MV-24) -------------------------------------
+
+
+def test_the_committed_sentences_are_five_short_lines_of_text_only() -> None:
+    path = checkout_root() / "server" / "eval" / "sentences.jsonl"
+    sentences = load_sentences(path)
+    assert len(sentences) == 5
+    assert all(0 < len(sentence) <= 120 for sentence in sentences)
+    # Text and nothing else: never a recording, and never a file to play (MV-24).
+    for line in path.read_text(encoding="utf-8").splitlines():
+        assert set(json.loads(line)) == {"text"}
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("not json", "line 1 is not valid JSON"),
+        ('{"text": ""}', "line 1 must be an object with only text"),
+        ('{"text": "Hi.", "voice": "x"}', "line 1 must be an object with only text"),
+        ('{"text": "' + "a" * 121 + '"}', "line 1 is 121 characters, over the 120"),
+        ("", "holds no sentence"),
+    ],
+)
+def test_a_line_that_is_not_a_sentence_is_refused(
+    tmp_path: Path, line: str, message: str
+) -> None:
+    path = tmp_path / "sentences.jsonl"
+    path.write_text(line + "\n", encoding="utf-8")
+    with pytest.raises(EvalError, match=message):
+        load_sentences(path)
+    with pytest.raises(EvalError, match="cannot read the sentences"):
+        load_sentences(tmp_path / "nowhere.jsonl")
+
+
+class Stepping(FakeClock):
+    """A clock a test moves by hand, safe to read from two threads."""
+
+
+def voiced(first: float, rest: float = 0.01) -> tuple[FakeTtsEngine, Stepping]:
+    """An engine whose first chunk takes `first` seconds, on a clock it moves.
+
+    Two chunks of half a second of audio each, so a sentence plays for a second.
+    """
+    clock = Stepping()
+    half = pcm(*([1000] * 12000))
+    engine = FakeTtsEngine([half, half])
+    engine.before_chunk = lambda number: clock.advance(first if number == 0 else rest)
+    return engine, clock
+
+
+def test_a_sentence_is_timed_to_its_first_audio_and_against_its_length() -> None:
+    engine, clock = voiced(0.1, 0.05)
+    result = score_tts(engine, "It is three.", "af_heart", clock)
+    assert result.error == ""
+    assert result.first_audio_seconds == pytest.approx(0.1)
+    assert result.audio_seconds == pytest.approx(1.0)
+    assert result.seconds == pytest.approx(0.15)
+    assert result.real_time_factor == pytest.approx(0.15)
+    assert engine.runs[0].voice == "af_heart" and engine.runs[0].text == "It is three."
+    # An engine that fails is one line, and never an exception.
+    engine.fail_after = 0
+    engine.error = RuntimeError("CUDA out of memory\nmore")
+    assert score_tts(engine, "x", "af_heart", clock).error == "CUDA out of memory"
+
+
+def tts_run(first: float, voice: str = "af_heart") -> dict[str, Any]:
+    engine, clock = voiced(first)
+    profile = replace(PROFILE, tts=TtsOptions(voice=voice))
+    runtime = FakeRuntime(
+        Answer(content="ready"),
+        routed("time"),
+        Answer(content='{"summary": "Done.", "detail": []}'),
+        model=profile.model,
+    )
+    data = evaluate(
+        runtime,
+        [Utterance("what time is it", "time")],
+        AGENTS,
+        chat_example(),
+        chat_runs=1,
+        clock=clock,
+        at="2026-11-29T12:00:00-05:00",
+        profile=profile,
+        voice=engine,
+        sentences=["One.", "Two.", "Three."],
+    )
+    data["_runs"] = engine.runs
+    return data
+
+
+def test_a_voice_at_a_tenth_of_a_second_is_within_the_budget() -> None:
+    data = tts_run(0.1)
+    tts = data["tts"]
+    assert (tts["model"], tts["voice"], tts["sentences"]) == (
+        "kokoro-82m",
+        "af_heart",
+        3,
+    )
+    assert tts["budget"] == {"first_audio_seconds": 0.3, "real_time_factor": 0.25}
+    assert tts["first_audio_seconds"]["p95"] == pytest.approx(0.1)
+    assert tts["under_load"]["first_audio_seconds"]["p95"] == pytest.approx(0.1)
+    assert tts["under_load"]["real_time_factor"]["p95"] == pytest.approx(0.11)
+    assert tts["within_budget"] is True and tts["errors"] == []
+    # Every other voice the engine offers has a time, from the preview line.
+    assert set(tts["voices"]) == {"af_bella", "bf_emma"}
+    runs = data["_runs"]
+    # Three idle, three under load, then one for each other voice.
+    assert [run.text for run in runs[:6]] == ["One.", "Two.", "Three."] * 2
+    assert {(run.text, run.voice) for run in runs[6:]} == {
+        (PREVIEW_LINE, "af_bella"),
+        (PREVIEW_LINE, "bf_emma"),
+    }
+    assert any(
+        line.startswith("text-to-speech: af_heart by kokoro-82m")
+        for line in summary_lines(data)
+    )
+    assert "within the 0.3 s and 0.25 budgets" in summary_lines(data)[-1]
+
+
+def test_a_voice_at_four_tenths_of_a_second_is_over_the_budget() -> None:
+    data = tts_run(0.4)
+    assert data["tts"]["under_load"]["first_audio_seconds"]["p95"] == pytest.approx(0.4)
+    assert data["tts"]["within_budget"] is False
+    assert "OVER the 0.3 s and 0.25 budgets" in summary_lines(data)[-1]
+    # It is beside the criterion, and not part of it (MV-8).
+    assert favoured([data]) is data
+
+
+def test_a_profile_with_no_voice_and_a_run_with_no_engine_measure_no_tts() -> None:
+    data, _runtime = profile_run()
+    assert "tts" not in data
+    assert not any(line.startswith("text-to-speech") for line in summary_lines(data))
+
+
+def test_the_voice_engine_is_loaded_as_the_profile_names_it(tmp_path: Path) -> None:
+    made: list[Path] = []
+
+    def make(path: Path) -> FakeTtsEngine:
+        made.append(path)
+        return FakeTtsEngine(path=path)
+
+    profile = replace(
+        PROFILE, tts=TtsOptions(model=str(tmp_path / "kokoro"), voice="af_heart")
+    )
+    engine = load_voice(profile, make)
+    assert made == [tmp_path / "kokoro"]
+    assert isinstance(engine, FakeTtsEngine)
+    assert (engine.loads, engine.warm_ups) == (1, 1)

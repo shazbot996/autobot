@@ -18,6 +18,7 @@ from autobot.tui.server_state import (
     badge,
     describe,
     reachable,
+    summary,
 )
 from autobot.tui.ui import Theme
 from server.server_fakes import FakeWatch
@@ -117,3 +118,15 @@ def test_a_face_given_no_watcher_notices_nothing(tmp_path: Path) -> None:
     rig = AgentRig(tmp_path)
     rig.frames(0.3)
     assert rig.model.ticker.text == ""
+
+
+def test_the_status_line_names_the_server_voice_only_while_it_is_ready() -> None:
+    """What the `server status` reflex says (MV-17)."""
+    assert describe(FakeWatch()) == "server: up (stt, route, chat)"
+    assert describe(FakeWatch(tts="")) == (
+        "server: up (stt, route, chat, tts); Mother's server voice is ready"
+    )
+    assert describe(FakeWatch(DOWN)) == "server: down: the server is away: timed out"
+    # The badge and the main screen's line do not turn on the voice.
+    assert badge(FakeWatch()) == "SERVER UP"
+    assert summary(FakeWatch(tts="no voice chosen")) == "up (stt, route, chat)"

@@ -26,14 +26,17 @@ from autobot_server.job import Job
 from autobot_server.route import ROUTE_PATH, route_endpoint
 from autobot_server.runtime import Answer
 from autobot_server.stt import STT_PATH, Transcribed, Utterance, stt_endpoint
+from autobot_server.tts import TTS_PATH, tts_endpoint
 from tests.server_fakes import (
     BEARER,
     FakeClock,
     FakeEngine,
     FakeRuntime,
+    FakeTtsEngine,
     health_jobs,
     llm_job,
     make_app,
+    tts_job,
 )
 
 FIXTURE = checkout_root() / "tests" / "fixtures" / "audio" / "hey_autobot.wav"
@@ -56,7 +59,7 @@ def example(name: str) -> str:
     return (contract_dir() / name).read_text(encoding="utf-8")
 
 
-def server(route_answer: str | None = None) -> Sender:
+def server(route_answer: str | None = None, tts_voice: str = "af_heart") -> Sender:
     """A sender into an app on fakes: no socket, the token of the fakes."""
     stt: Job[Utterance, Transcribed] = Job("stt", Hears(), clock=FakeClock())  # type: ignore[arg-type]
     stt.start()
@@ -79,13 +82,21 @@ def server(route_answer: str | None = None) -> Sender:
             STT_PATH: stt_endpoint(stt, "large-v3-turbo", clock=FakeClock()),
             ROUTE_PATH: route_endpoint(route),
             CHAT_PATH: chat_endpoint(chat, "qwen3:8b"),
+            TTS_PATH: tts_endpoint(
+                tts_job(FakeTtsEngine(), tts_voice), tts_voice, "kokoro-82m"
+            ),
         },
     )
 
     def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
         response = app.handle(method, path, BEARER, body or b"")
-        assert isinstance(response.body, bytes)
-        return response.status, response.body
+        # A streamed answer is read to its end, as the loopback sender reads it.
+        body = (
+            response.body
+            if isinstance(response.body, bytes)
+            else b"".join(response.body)
+        )
+        return response.status, body
 
     return send
 
@@ -100,6 +111,7 @@ def test_the_smoke_test_asks_every_endpoint_and_passes_on_a_healthy_server() -> 
         "POST /v1/stt",
         "POST /v1/route",
         "POST /v1/chat",
+        "POST /v1/tts",
     ]
     assert all(result.ok for result in results), [r.line() for r in results]
     assert results[1].detail.startswith("'Hey autobot.' by large-v3-turbo")
@@ -107,12 +119,26 @@ def test_the_smoke_test_asks_every_endpoint_and_passes_on_a_healthy_server() -> 
         "'will I need an umbrella this afternoon' -> weather (0.86) {'day': 'today'}"
     )
     assert results[3].line().startswith("ok   POST /v1/chat: ")
+    assert results[4].line() == (
+        "ok   POST /v1/tts: 0.00 s of audio by kokoro-82m in af_heart, "
+        "first chunk in 0 s"
+    )
+
+
+def test_a_voice_not_chosen_is_reported_and_is_not_a_failure() -> None:
+    """`tts` not ready is the NUC speaking with piper, not a broken server (MV-17)."""
+    results = run_checks(server(tts_voice=""), FIXTURE.read_bytes())
+    assert all(result.ok for result in results), [r.line() for r in results]
+    assert results[4].line() == (
+        "ok   POST /v1/tts: 503 tts is not ready: no voice chosen: "
+        "the NUC speaks with piper"
+    )
 
 
 def test_a_failing_endpoint_fails_its_check_and_not_the_others() -> None:
     bad = json.dumps({"agent": "lights", "mode": "", "confidence": 1, "parameters": {}})
     results = run_checks(server(bad), FIXTURE.read_bytes())
-    assert [result.ok for result in results] == [True, True, False, True]
+    assert [result.ok for result in results] == [True, True, False, True, True]
     assert results[2].line() == (
         "FAIL POST /v1/route: 503 route is not ready: "
         "the model named an agent outside the list"

@@ -359,6 +359,11 @@ enabled = true
 # CN-1 has been amended to allow speech-to-text on GAMEON1; the wake word is
 # never sent either way.
 stt_enabled = false
+# Whether Mother's sentences are sent to the server to be spoken in its
+# voice. Off: every line is piper's, on this machine. With it on, a
+# sentence still falls back to piper whenever the server's voice is not
+# ready or fails; autobot's own lines are always piper's.
+tts_enabled = false
 # The server's address, by its name on the LAN, as http://host:port. The
 # router's DNS answers gameon1.lan with the address it reserves for GAMEON1
 # (192.168.86.204). The port is the one the server binds and the firewall
@@ -376,6 +381,12 @@ hostname = "GAMEON1"
 health_timeout = 1.0
 stt_timeout_base = 0.5
 stt_timeout_per_second = 0.25
+# Mother's voice: the first chunk of a sentence must come within the base.
+tts_timeout_base = 0.5
+# The whole sentence must come within the base plus so much a character.
+tts_timeout_per_char = 0.01
+# The longest gap between two chunks of a sentence.
+tts_chunk_timeout = 0.5
 route_timeout = 1.5
 chat_first_token_timeout = 3.0
 chat_timeout = 30.0
@@ -403,6 +414,10 @@ core_listen_seconds = 10
 # `make server-fetch-models`; its compute type is "int8_float16" or "float16".
 stt_model = "models/faster-whisper/large-v3-turbo"
 stt_compute_type = "int8_float16"
+# The text-to-speech engine's directory, relative to the server's checkout,
+# fetched there by `make server-fetch-models`. It has 512 MiB of the card's
+# budget, half a gigabyte moved from speech-to-text, which keeps 2,560.
+tts_model = "models/kokoro/v1.0"
 # The language model, as the runtime names it. Empty until `make server-eval`
 # has measured the candidates and the owner has written the winner here.
 llm_model = "qwen3:8b"

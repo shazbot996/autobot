@@ -10,11 +10,18 @@ The states:
 - `off`: `[server] enabled` is false; nothing is ever asked.
 - `unknown`: nothing has been learned yet.
 - `up`: the server answers and `stt`, `route` and `chat` are all ready.
-- `degraded`: it answers, and some job is not ready; `reason` says which,
-  with the server's own one-line reason.
+- `degraded`: it answers, and one of those three is not ready; `reason`
+  says which, with the server's own one-line reason.
 - `down`: it does not answer, twice in a row; or the NUC has no usable
   token (IS-13); or the server's contract has another major version
   (IS-22). `reason` is the one line the main screen shows.
+
+`tts`, Mother's voice, is the fourth job. `up` and `degraded` are computed
+over `stt`, `route` and `chat` only: the NUC never depends on the server's
+voice, and a voice not yet chosen would otherwise show `DEGRADED` on every
+screen while everything the NUC needs works (plan choice 13). Why `tts` is
+not ready is kept beside it, in `voice_reason`, and `make server-ping` lists
+it with the other jobs.
 
 While the server is up it is asked every `poll_up_seconds`. A failed ask is
 tried again after `poll_down_min_seconds`, and each further failure doubles
@@ -43,8 +50,12 @@ UP = "up"
 DEGRADED = "degraded"
 DOWN = "down"
 
-# The server's jobs, in the order they are named (IS-11).
-JOBS = ("stt", "route", "chat")
+# The server's jobs, in the order they are named (IS-11, MV-5).
+JOBS = ("stt", "route", "chat", "tts")
+# The jobs the server's state is computed over: what the NUC's hearing,
+# routing and agents fall back from. The voice is not one of them.
+STATE_JOBS = ("stt", "route", "chat")
+TTS = "tts"
 # Failures in a row that mark the server down (IS-23).
 FAILURES_TO_DOWN = 2
 
@@ -99,7 +110,7 @@ class ServerWatch:
         return self._config.enabled
 
     def ready(self, job: str) -> bool:
-        """Whether the server can be handed `job` (`stt`, `route` or `chat`) now."""
+        """Whether the server can be handed `job` (one of `JOBS`) now."""
         if self.state not in (UP, DEGRADED) or self.health is None:
             return False
         return bool(getattr(self.health.jobs, job).ready)
@@ -109,6 +120,23 @@ class ServerWatch:
         if self.health is None:
             return ""
         return str(getattr(self.health.jobs, job).model)
+
+    @property
+    def voice_reason(self) -> str:
+        """Why the server's voice cannot be used, in one line; empty when it can.
+
+        It never changes the server's state: the NUC speaks with piper meanwhile.
+        """
+        if self.health is None:
+            return self.reason or self.state
+        tts = self.health.jobs.tts
+        return "" if tts.ready else (tts.reason or "no reason given")
+
+    def voice(self, job: str = TTS) -> str:
+        """The voice `job` speaks in, as the server last named it; empty when none."""
+        if self.health is None:
+            return ""
+        return str(getattr(self.health.jobs, job).voice)
 
     def ready_jobs(self) -> tuple[str, ...]:
         """The jobs that are ready, in order."""
@@ -167,7 +195,7 @@ class ServerWatch:
         self.health = health
         waiting = [
             f"{job} not ready ({getattr(health.jobs, job).reason or 'no reason given'})"
-            for job in JOBS
+            for job in STATE_JOBS
             if not getattr(health.jobs, job).ready
         ]
         self.state = DEGRADED if waiting else UP

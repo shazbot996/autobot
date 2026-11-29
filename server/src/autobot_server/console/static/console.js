@@ -20,6 +20,7 @@ const SCREENS = [
   ["prompts", "Prompts"],
   ["playground", "Playground"],
   ["evaluation", "Evaluation"],
+  ["voices", "Mother: voice"],
 ];
 // The Status screen is read again this often while it is open, in ms.
 const STATUS_EVERY = 5000;
@@ -133,6 +134,7 @@ const DRAW = {
   prompts: drawPrompts,
   playground: drawPlayground,
   evaluation: drawEvaluation,
+  voices: drawVoices,
 };
 
 function drawNav() {
@@ -1001,6 +1003,169 @@ function drawReports(box, data) {
           )
         )
       : el("p", { class: "note" }, "No report yet.")
+  );
+}
+
+// --- Mother: voice -----------------------------------------------------------
+
+// Play a WAV the console answers, from this page's memory: nothing is loaded
+// from outside, and nothing is kept once it has played.
+async function playWav(path, body) {
+  const response = await postRequest(path, body);
+  if (!response.ok) {
+    let data = {};
+    try {
+      data = await response.json();
+    } catch (error) {
+      data = {};
+    }
+    throw new Error(data.error || "the console answered " + response.status);
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const audio = new Audio(url);
+  audio.addEventListener("ended", () => URL.revokeObjectURL(url));
+  await audio.play();
+}
+
+function drawVoices(data) {
+  const text = el("input", {
+    type: "text",
+    maxlength: String(data.text_chars),
+    placeholder: data.preview_line,
+    "aria-label": "Line to speak",
+  });
+  const redraw = async (work, done) => {
+    const fresh = await act(work, done);
+    if (fresh && current === "voices") drawVoices(fresh);
+  };
+  const installed = data.installed;
+  const candidate = data.candidate;
+  draw(
+    data.title + ": voice",
+    // The voice in use and the candidate's are hers: her panel, as the answer says.
+    el(
+      "div",
+      { class: installed.panel || "" },
+      el("p", {}, "In use: ", installed.voice || "no voice chosen (the NUC speaks with piper)"),
+      el("p", {}, "Engine: ", installed.engine || installed.model, " — profile: ", installed.profile)
+    ),
+    candidate &&
+      el(
+        "div",
+        { class: candidate.panel || "" },
+        el("p", {}, "Candidate ", candidate.profile, ": ", candidate.voice || "no voice chosen"),
+        el("p", {}, "Engine: ", candidate.model)
+      ),
+    data.server_error && el("p", { class: "bad" }, data.server_error),
+    !data.editable && data.why_not && el("p", { class: "warn" }, data.why_not),
+    data.needs_install && el("p", { class: "warn" }, data.needs_install),
+    lines(data.complaints, "bad"),
+    el("h3", {}, "Voices"),
+    el("div", { class: "row" }, el("label", {}, "Line to speak: ", text)),
+    table(
+      ["Voice", "Time to first audio", "", ""],
+      data.voices.map((row) =>
+        el(
+          "tr",
+          {},
+          el("td", {}, row.voice, row.installed ? " (in use)" : "", row.chosen ? " (candidate)" : ""),
+          el("td", {}, row.measured),
+          el(
+            "td",
+            {},
+            el(
+              "button",
+              {
+                type: "button",
+                disabled: !row.can_preview,
+                onclick: () => act(() => playWav("/api/voices/preview", { voice: row.voice, text: text.value })),
+              },
+              "Preview"
+            )
+          ),
+          el(
+            "td",
+            {},
+            el(
+              "button",
+              {
+                type: "button",
+                disabled: !data.editable || row.chosen,
+                onclick: () => redraw(() => post("/api/voices/choose", { voice: row.voice }), "chosen for the candidate"),
+              },
+              "Choose"
+            )
+          )
+        )
+      )
+    ),
+    el("h3", {}, "Listening check"),
+    el("p", { class: "note" }, data.check_rule),
+    data.listening &&
+      el(
+        "p",
+        { class: data.listening.passed ? "good" : "bad" },
+        "Last check: preferred in ", data.listening.preferred, " of ", data.listening.pairs,
+        data.listening.passed ? ": passed" : ": not passed"
+      ),
+    el(
+      "div",
+      { class: "row" },
+      el(
+        "button",
+        { type: "button", onclick: () => redraw(() => post("/api/voices/check/start")) },
+        data.check ? "Start again" : "Start the check"
+      )
+    ),
+    data.check &&
+      table(
+        ["Pair", "Sentence", "First", "Second"],
+        data.check.pairs.map((pair) =>
+          el(
+            "tr",
+            {},
+            el("td", {}, pair.pair, pair.answered ? " (answered)" : ""),
+            el("td", {}, pair.text),
+            // Two unlabelled clips: the page is not told which voice is which.
+            pair.clips.map((id) =>
+              el(
+                "td",
+                {},
+                el(
+                  "button",
+                  { type: "button", onclick: () => act(() => playWav("/api/voices/check/audio", { id })) },
+                  "Listen"
+                ),
+                " ",
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    onclick: () => redraw(() => post("/api/voices/check/answer", { pair: pair.pair, id })),
+                  },
+                  "Prefer this"
+                )
+              )
+            )
+          )
+        )
+      ),
+    el("h3", {}, "The two settings"),
+    table(
+      ["Setting", "What it does", "Safe range", "Recommended", "Takes effect"],
+      data.explanations.map((row) =>
+        el(
+          "tr",
+          {},
+          el("td", {}, row.setting),
+          el("td", {}, row.words),
+          el("td", {}, row.safe_range),
+          el("td", {}, row.recommended_route),
+          el("td", {}, row.takes_effect)
+        )
+      )
+    ),
+    el("p", { class: "note" }, data.note)
   );
 }
 

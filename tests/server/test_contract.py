@@ -17,11 +17,13 @@ import pytest
 
 from autobot.server.contract import (
     NO_AGENT,
+    TTS_TEXT_CHARS,
     ChatRequest,
     ChatResponse,
     ContractError,
     ContractInfo,
     Health,
+    JobHealth,
     Message,
     RouteRequest,
     RouteResponse,
@@ -31,10 +33,15 @@ from autobot.server.contract import (
     SttRequest,
     SttResponse,
     Tokens,
+    TtsAudio,
+    TtsDone,
+    TtsError,
+    TtsRequest,
     contract_dir,
     contract_version,
     format_event,
     iter_stream,
+    iter_tts_stream,
 )
 
 # Each JSON example and the shape that reads it.
@@ -47,8 +54,10 @@ EXAMPLES: dict[str, type[Shape]] = {
     "route-response.json": RouteResponse,
     "chat-request.json": ChatRequest,
     "chat-response.json": ChatResponse,
+    "tts-request.json": TtsRequest,
 }
 STREAM = "chat-stream.txt"
+TTS_STREAM = "tts-stream.txt"
 
 
 def example(name: str) -> Any:
@@ -66,7 +75,7 @@ def test_the_contract_is_under_server_contract() -> None:
 
 def test_every_example_has_a_shape() -> None:
     names = {path.name for path in contract_dir().iterdir()}
-    assert names == {*EXAMPLES, STREAM}
+    assert names == {*EXAMPLES, STREAM, TTS_STREAM}
 
 
 @pytest.mark.parametrize("name", sorted(EXAMPLES))
@@ -109,10 +118,11 @@ def test_a_boolean_is_not_an_integer() -> None:
 
 
 def test_the_version_lives_in_contract_json_and_health_reports_it() -> None:
-    # 1.1: `/health` gained three optional fields, and nothing was taken away.
-    assert contract_version() == "1.1"
+    # 1.1: `/health` gained three optional fields. 1.2: the `tts` job, its
+    # budget line and `/v1/tts`; the reserved `tts` flag went (MV-5).
+    assert contract_version() == "1.2"
     health = Health.from_json(example("health.json"))
-    assert health.contract_version == "1.1"
+    assert health.contract_version == "1.2"
     assert (health.profile, health.context, health.hold) == ("default", 8192, "")
     # A server with no profile installed, or an older one, leaves them out.
     plain = {
@@ -127,12 +137,12 @@ def test_the_version_lives_in_contract_json_and_health_reports_it() -> None:
     assert "profile" not in held.to_json()
 
 
-def test_health_says_tts_is_not_ready() -> None:
+def test_the_budget_adds_up() -> None:
     health = Health.from_json(example("health.json"))
-    assert health.tts is False
     budget = health.budget
     assert budget.total_mib == (
         budget.stt_mib
+        + budget.tts_mib
         + budget.llm_weights_mib
         + budget.llm_kv_cache_mib
         + budget.cuda_contexts_mib
@@ -229,3 +239,67 @@ def test_a_missing_contract_file_is_one_line(
     monkeypatch.setattr("autobot.server.contract.contract_dir", lambda: tmp_path)
     with pytest.raises(ContractError, match="contract file not found"):
         contract_version()
+
+
+# --- Mother's voice: `/v1/tts` and the `tts` job (MV-1, MV-2, MV-5, MV-6) ----------
+
+
+def test_the_tts_stream_example_reads_back_as_it_stands() -> None:
+    text = (contract_dir() / TTS_STREAM).read_text(encoding="utf-8")
+    events = list(iter_tts_stream(text.splitlines(keepends=True)))
+    assert [type(event) for event in events] == [TtsAudio, TtsAudio, TtsDone]
+    assert "".join(format_event(event) for event in events) == text
+    first, second, done = events
+    assert isinstance(first, TtsAudio) and isinstance(second, TtsAudio)
+    # The rate is in the first chunk only; the samples are 16-bit PCM.
+    assert (first.sample_rate, second.sample_rate) == (24000, 0)
+    assert len(first.samples) == 12 and len(second.samples) == 12
+    assert TtsAudio.from_samples(first.samples, 24000) == first
+    assert isinstance(done, TtsDone) and done.voice == "af_heart"
+
+
+def test_an_error_event_and_a_chat_event_in_a_tts_stream() -> None:
+    lines = ["event: error\n", 'data: {"error": "CUDA out of memory"}\n', "\n"]
+    assert list(iter_tts_stream(lines)) == [TtsError(error="CUDA out of memory")]
+    assert format_event(TtsError(error="x")) == 'event: error\ndata: {"error": "x"}\n\n'
+    with pytest.raises(
+        ContractError, match="'token' is not one of: audio, done, error"
+    ):
+        list(iter_tts_stream(["event: token\n", 'data: {"text": "hi"}\n', "\n"]))
+    with pytest.raises(ContractError, match="samples_base64 is not base64"):
+        _ = TtsAudio(samples_base64="not base64!").samples
+
+
+def test_the_tts_request_is_one_sentence_for_mother_in_pcm16() -> None:
+    request = TtsRequest.from_json(example("tts-request.json"))
+    assert (request.voice, request.format) == ("mother", "pcm16")
+    assert 0 < len(request.text) <= TTS_TEXT_CHARS == 500
+    assert TtsRequest(text="Hello.").to_json() == {
+        "text": "Hello.",
+        "voice": "mother",
+        "format": "pcm16",
+    }
+
+
+def test_health_has_the_tts_job_and_no_tts_flag() -> None:
+    data = example("health.json")
+    assert "tts" not in data
+    health = Health.from_json(data)
+    assert health.jobs.tts == JobHealth(
+        ready=False, model="kokoro-82m", reason="no voice chosen"
+    )
+    # A job's voice is left out while it has none, and carried when it has one.
+    assert "voice" not in health.jobs.tts.to_json()
+    ready = JobHealth(ready=True, model="kokoro-82m", voice="af_heart")
+    assert ready.to_json()["voice"] == "af_heart"
+    assert JobHealth.from_json(ready.to_json()) == ready
+    # Half a gigabyte moved from speech-to-text: the total is what it was.
+    budget = health.budget
+    assert (budget.stt_mib, budget.tts_mib, budget.total_mib) == (2560, 512, 10752)
+    assert budget.total_mib == (
+        budget.stt_mib
+        + budget.tts_mib
+        + budget.llm_weights_mib
+        + budget.llm_kv_cache_mib
+        + budget.cuda_contexts_mib
+    )

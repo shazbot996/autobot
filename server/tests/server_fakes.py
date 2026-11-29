@@ -1,7 +1,7 @@
 """Fakes for the server's tests: the card, the models and the clock (IS-12).
 
 No test of the server needs a GPU, a model or a network: the card is a
-`FakeGpu`, every model is a `FakeEngine`, and the token file is written in a
+`FakeGpu`, every model is a `FakeEngine`, the voice is a `FakeTtsEngine`, and the token file is written in a
 temporary directory at mode `0600`.
 """
 
@@ -30,6 +30,8 @@ from autobot_server.job import Job, NotReady, Readiness
 from autobot_server.profiles import Sampling, SttOptions
 from autobot_server.runtime import Answer, LanguageModel, Request, Token
 from autobot_server.stt import Transcribed, Utterance
+from autobot_server.tts import Chunk, TtsJob
+from autobot_server.tts import Utterance as Sentence
 
 TOKEN = "a-test-token-that-is-not-a-secret"
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
@@ -113,6 +115,98 @@ class FakeEngine:
         self._released.set()
 
 
+def pcm(*samples: int) -> bytes:
+    """16-bit little-endian PCM of `samples`."""
+    return b"".join(sample.to_bytes(2, "little", signed=True) for sample in samples)
+
+
+class FakeTtsEngine:
+    """A speech engine that says scripted chunks, and can fail or be closed (MV-22).
+
+    Each run yields `chunks`. `fail_after` makes a run raise `error` after
+    that many chunks. `closed` counts the runs whose iterator was closed
+    before its end, as when the NUC hangs up. Nothing is ever written.
+    """
+
+    def __init__(
+        self,
+        chunks: Sequence[bytes] = (pcm(0, 1200, 2400), pcm(1200, 0, -1200)),
+        *,
+        model: str = "kokoro-82m",
+        sample_rate: int = 24000,
+        voices: Sequence[str] = ("af_heart", "af_bella", "bf_emma"),
+        path: Path = Path("models/kokoro/v1.0"),
+    ):
+        self._model = model
+        self._sample_rate = sample_rate
+        self._voices = tuple(voices)
+        self._path = path
+        self.chunks = list(chunks)
+        self.loads = 0
+        self.warm_ups = 0
+        self.runs: list[Sentence] = []
+        self.load_error: Exception | None = None
+        self.fail_after: int | None = None
+        self.error: Exception = RuntimeError("the engine failed")
+        self.closed = 0
+        self.finished = 0
+        # Called before each chunk is given, as a clock's tick.
+        self.before_chunk: Callable[[int], None] = lambda number: None
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def sample_rate(self) -> int:
+        return self._sample_rate
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def voices(self) -> tuple[str, ...]:
+        return self._voices
+
+    def reconfigure(self, path: Path) -> None:
+        self._path = path
+
+    def load(self) -> None:
+        self.loads += 1
+        if self.load_error is not None:
+            raise self.load_error
+
+    def warm_up(self) -> None:
+        self.warm_ups += 1
+
+    def run(self, request: Sentence) -> Iterator[Chunk]:
+        self.runs.append(request)
+        return self._say()
+
+    def _say(self) -> Iterator[Chunk]:
+        try:
+            for number, samples in enumerate(self.chunks):
+                if self.fail_after is not None and number >= self.fail_after:
+                    raise self.error
+                self.before_chunk(number)
+                yield Chunk(samples, self._sample_rate)
+            if self.fail_after is not None and self.fail_after >= len(self.chunks):
+                raise self.error
+        except GeneratorExit:
+            self.closed += 1
+            raise
+        self.finished += 1
+
+
+def tts_job(
+    engine: FakeTtsEngine, voice: str = "af_heart", clock: FakeClock | None = None
+) -> TtsJob:
+    """The `tts` job on a fake engine, started, speaking in `voice`."""
+    job: Job[Sentence, Iterator[Chunk]] = Job("tts", engine, clock=clock or FakeClock())
+    job.start()
+    return TtsJob(job, lambda: voice)
+
+
 def ready_job(
     name: str, model: str, clock: FakeClock | None = None
 ) -> Job[object, object]:
@@ -128,6 +222,8 @@ def health_jobs() -> dict[str, Readiness]:
         "stt": ready_job("stt", "large-v3-turbo"),
         "route": ready_job("route", "qwen3:8b"),
         "chat": ready_job("chat", "qwen3:8b"),
+        # No voice is chosen in the example: not ready, and says so.
+        "tts": tts_job(FakeTtsEngine(), ""),
     }
 
 
@@ -166,7 +262,7 @@ def make_app(
         token=TOKEN,
         jobs=jobs if jobs is not None else health_jobs(),
         gpu=gpu or FakeGpu(),
-        contract_version="1.1",
+        contract_version="1.2",
         endpoints=endpoints,
         admin=admin,
         # The profile and context of `server/contract/health.json`.
@@ -394,6 +490,14 @@ class FakeServerLink:
         self.replies: list[FakeReply] = []
         # Raised by the next call, as a server that is away raises.
         self.error: Exception | None = None
+        # The engine's voices as `/admin/voices` answers, and each line spoken.
+        self.voice_answer: dict[str, Any] = {
+            "model": "kokoro-82m",
+            "directory": "models/kokoro/v1.0",
+            "voices": ["af_heart", "af_bella", "bf_emma"],
+            "voice": "",
+        }
+        self.spoken: list[tuple[str, str]] = []
 
     def _fail(self) -> None:
         if self.error is not None:
@@ -419,6 +523,16 @@ class FakeServerLink:
         self._fail()
         self.reloads += 1
         return {"held": self.held, "held_until_seconds": 0.0, "reloaded": self.reloaded}
+
+    def voices(self) -> dict[str, Any]:
+        self._fail()
+        return dict(self.voice_answer)
+
+    def speak(self, text: str, voice: str) -> bytes:
+        """A WAV that names the voice in its bytes, so a test can tell the sides apart."""
+        self._fail()
+        self.spoken.append((text, voice))
+        return b"RIFF-server-" + voice.encode("ascii")
 
     def route(self, body: Mapping[str, Any]) -> dict[str, Any]:
         self._fail()

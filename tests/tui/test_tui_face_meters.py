@@ -211,3 +211,56 @@ def test_stopping_the_mouth_makes_it_flat() -> None:
     mouth.stop()
     assert mouth.level() == 0.0
     assert not mouth.playing
+
+
+# --- the mouth follows audio that still arrives (MV-12) -----------------------------------
+
+
+def test_the_mouth_follows_a_buffer_fed_after_it_began_and_is_flat_once_it_ended() -> (
+    None
+):
+    from autobot.tui.audio import StreamBuffer
+
+    clock = FakeClock()
+    mouth = Mouth(clock)
+    buffer = StreamBuffer(RATE)
+    mouth.follow(buffer)
+    # Nothing has arrived yet: speaking, and flat.
+    assert mouth.playing and mouth.level() == 0.0
+    buffer.append(tone(3000, RATE // 2))
+    assert mouth.level() == 3000.0
+    clock.now += 0.25
+    assert mouth.level() == 3000.0
+    # The next chunk arrives while the first plays.
+    buffer.append(tone(8000, RATE // 2))
+    clock.now += 0.5
+    assert mouth.level() == 8000.0
+    assert mouth.bar(20).cells > 0
+    # Starved: past what has arrived, the mouth is flat but still speaking.
+    clock.now += 0.5
+    assert mouth.playing and mouth.level() == 0.0
+    # The stream ends: everything has had its time, and the mouth lets go.
+    buffer.finish()
+    assert not mouth.playing
+    assert mouth.level() == 0.0 and mouth._buffer is None
+
+
+def test_the_mouth_lets_a_buffer_go_once_the_output_drained_it() -> None:
+    from autobot.tui.audio import StreamBuffer
+
+    clock = FakeClock()
+    mouth = Mouth(clock)
+    buffer = StreamBuffer(RATE)
+    buffer.append(tone(3000, RATE))
+    buffer.finish()
+    mouth.follow(buffer)
+    assert mouth.playing
+    buffer.take(RATE)
+    assert not mouth.playing
+    # A clip after a stream, and a stop, as before.
+    mouth.follow(StreamBuffer(RATE))
+    mouth.play(Clip(tone(4000, RATE), RATE))
+    assert mouth.level() == 4000.0
+    mouth.follow(StreamBuffer(RATE))
+    mouth.stop()
+    assert not mouth.playing

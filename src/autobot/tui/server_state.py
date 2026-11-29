@@ -10,6 +10,9 @@ one line, shown beside the listener's state:
     server: looking
     server: off
 
+While the server's voice is ready the line ends in "Mother's server voice is
+ready", which is how the `server status` reflex says it (MV-17).
+
 `badge` is the short word of the badge on every screen's top line, and
 `BADGE_ROLES` the `Theme` role each state's badge is drawn in.
 
@@ -21,10 +24,12 @@ state for the first time is not a change.
 
 from __future__ import annotations
 
-from autobot.server.watch import DEGRADED, DOWN, OFF, UNKNOWN, UP, ServerWatch
+from autobot.server.watch import DEGRADED, DOWN, OFF, TTS, UNKNOWN, UP, ServerWatch
 
 # What the line says while nothing has been learned yet.
 LOOKING = "looking"
+# What the line ends in while the server's voice can be used (MV-17).
+VOICE_READY = "Mother's server voice is ready"
 # The ticker's lines when the server comes and goes (IS-23).
 NOTICE_UP = "server up"
 NOTICE_AWAY = "server away"
@@ -59,8 +64,9 @@ def summary(watch: ServerWatch) -> str:
 
 
 def describe(watch: ServerWatch) -> str:
-    """The main screen's line for the server."""
-    return f"server: {summary(watch)}"
+    """The line for the server, as the `server status` reflex says it."""
+    line = f"server: {summary(watch)}"
+    return f"{line}; {VOICE_READY}" if watch.ready(TTS) else line
 
 
 def badge(watch: ServerWatch) -> str:

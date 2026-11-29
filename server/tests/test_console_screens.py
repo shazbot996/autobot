@@ -341,8 +341,8 @@ def test_status_shows_the_jobs_the_card_the_names_and_the_hold(desk: Desk) -> No
         "reason": "held by the console",
     }
     shown = screens.status(desk.console)
-    assert shown["server"]["up"] is True and shown["server"]["contract"] == "1.1"
-    assert [job["name"] for job in shown["jobs"]] == ["stt", "route", "chat"]
+    assert shown["server"]["up"] is True and shown["server"]["contract"] == "1.2"
+    assert [job["name"] for job in shown["jobs"]] == ["stt", "route", "chat", "tts"]
     assert shown["jobs"][1] == {
         "name": "route",
         "ready": False,
@@ -352,7 +352,15 @@ def test_status_shows_the_jobs_the_card_the_names_and_the_hold(desk: Desk) -> No
     assert shown["hold"] == "held by the console"
     assert shown["loaded"] == [{"name": "qwen3:8b", "vram_mib": 6343}]
     assert shown["gpu"] == {"used_mib": 7650, "free_mib": 3360}
-    assert [part["mib"] for part in shown["budget"]] == [3072, 5120, 1536, 1024, 10752]
+    assert [part["mib"] for part in shown["budget"]] == [
+        2560,
+        512,
+        5120,
+        1536,
+        1024,
+        10752,
+    ]
+    assert shown["budget"][1]["part"] == "text-to-speech"
     assert shown["budget"][-1]["part"] == "total"
     assert (shown["installed"], shown["previous"], shown["candidate"]) == (
         "default",

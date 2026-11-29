@@ -45,7 +45,10 @@ from autobot_server.job import NotReady, one_line
 
 COOKIE = "console"
 TOKEN_HEADER = "x-console-token"
-CSP = ("Content-Security-Policy", "default-src 'self'")
+# Everything from the console itself, and nothing from outside (IC-3). The
+# page plays a WAV it was answered, from a blob in its memory, which is what
+# `media-src blob:` allows (MV-20, plan choice 11).
+CSP = ("Content-Security-Policy", "default-src 'self'; media-src 'self' blob:")
 # Where the page's files are, inside the package.
 STATIC_DIR = Path(__file__).parent / "static"
 INDEX = "index.html"

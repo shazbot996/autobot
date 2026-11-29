@@ -120,11 +120,14 @@ class FakeLines:
         error: Exception | None = None,
         error_after: int = 0,
         connection: FakeConnection | None = None,
+        on_line: Callable[[int], object] | None = None,
     ) -> None:
         self.lines = lines
         self.error = error
         self.error_after = error_after
         self.connection = connection
+        # Runs before each line is given, with its number: a test's clock.
+        self.on_line = on_line
         self.closed = False
 
     def __iter__(self) -> Iterator[str]:
@@ -133,6 +136,8 @@ class FakeLines:
                 raise ConnectionResetError(104, "Connection reset by peer")
             if self.error is not None and number == self.error_after:
                 raise self.error
+            if self.on_line is not None:
+                self.on_line(number)
             yield line
         if self.error is not None and self.error_after >= len(self.lines):
             raise self.error
@@ -148,6 +153,8 @@ EXAMPLES = {
     "/v1/route": "route-response.json",
     "/v1/chat": "chat-response.json",
 }
+# The contract's example stream of each streamed path.
+STREAMS = {"/v1/chat": "chat-stream.txt", "/v1/tts": "tts-stream.txt"}
 
 
 @dataclass
@@ -169,6 +176,8 @@ class FakeTransport:
     stream_error_after: int = 0
     streams: list[FakeLines] = field(default_factory=list)
     on_send: Callable[[Sent], object] | None = None
+    # Runs before each line of a stream is given, with its number.
+    on_line: Callable[[int], object] | None = None
     # Each request's connection, in order.
     connections: list[FakeConnection] = field(default_factory=list)
 
@@ -232,7 +241,7 @@ class FakeTransport:
         else:
             status = 200
             text = (
-                example_text("chat-stream.txt")
+                example_text(STREAMS[path])
                 if self.stream_lines is None
                 else "\n".join(self.stream_lines)
             )
@@ -241,6 +250,7 @@ class FakeTransport:
                 self.stream_error,
                 self.stream_error_after,
                 connection,
+                self.on_line,
             )
         self.streams.append(lines)
         return status, lines
@@ -255,9 +265,20 @@ def inline(function: Callable[[], object]) -> FunctionTask:
 
 
 def health(**not_ready: str) -> Health:
-    """The contract's `/health`, with the jobs named in `not_ready` not ready, each for its reason."""
+    """The contract's `/health`, with the jobs named in `not_ready` not ready, each for its reason.
+
+    The example's `tts` has no voice chosen; `tts=""` makes it ready, in `af_heart`.
+    """
     data = example("health.json")
     for job, reason in not_ready.items():
+        if job == "tts" and not reason:
+            data["jobs"]["tts"] = {
+                "ready": True,
+                "model": "kokoro-82m",
+                "reason": "",
+                "voice": "af_heart",
+            }
+            continue
         data["jobs"][job] = {
             "ready": False,
             "model": data["jobs"][job]["model"],
@@ -270,7 +291,9 @@ class FakeWatch(ServerWatch):
     """A watcher that reads what the test says, and asks nothing.
 
     `FakeWatch()` is a server that is up with every job ready;
-    `FakeWatch(DOWN)` is one that is away. `set` changes it.
+    `FakeWatch(DOWN)` is one that is away. `set` changes it. The server's
+    voice has no voice chosen, as in the contract's example, unless the test
+    says `tts=""`, which makes it ready.
     """
 
     def __init__(self, state: str = UP, reason: str = "", **not_ready: str) -> None:
@@ -287,7 +310,7 @@ class FakeWatch(ServerWatch):
             self.reason = "; ".join(
                 f"{job} not ready ({not_ready[job]})"
                 for job in JOBS
-                if job in not_ready
+                if not_ready.get(job)
             )
 
     def tick(self) -> None:

@@ -9,7 +9,6 @@ Every request is checked for the bearer token first, whatever its path: one
 without it gets `401` (IS-13). Then:
 
 - `GET /health` answers what the server can do (IS-11);
-- `/v1/tts` answers `501`: text-to-speech is reserved (IS-10);
 - the job endpoints under `/v1` (IS-22) are those the server was built with,
   each a function of the request's body. A job that is busy answers `503`
   with `Retry-After` (IS-24), one that is not ready `503`, and a body that
@@ -35,16 +34,11 @@ from autobot_server.health import Status, health
 from autobot_server.job import Busy, NotReady, Readiness, one_line
 
 HEALTH_PATH = "/health"
-TTS_PATH = "/v1/tts"
 # How long a client told `503` busy waits before it may ask again, in seconds.
 RETRY_AFTER = "1"
 
 JSON_TYPE = "application/json"
 EVENT_STREAM_TYPE = "text/event-stream"
-
-TTS_RESERVED = (
-    "text-to-speech is reserved and not in this version: piper on the NUC is the voice"
-)
 
 
 @dataclass(frozen=True)
@@ -52,7 +46,8 @@ class Response:
     """What the server answers: a status, its headers and its body.
 
     A body of bytes is sent whole; any other iterable of bytes is streamed,
-    a chunk at a time, as the chat's server-sent events are (IS-9).
+    a chunk at a time, as the chat's server-sent events and a spoken
+    sentence's audio are (IS-9, MV-2).
     """
 
     status: int
@@ -187,8 +182,6 @@ class App:
                 status=self._status() if self._status else None,
             )
             return json_response(200, answer.to_json())
-        if endpoint == TTS_PATH:
-            return error_response(501, TTS_RESERVED)
         if endpoint.startswith(ADMIN_PREFIX):
             # The token was checked first (IS-13); the peer is checked here.
             if peer not in LOOPBACK_PEERS:

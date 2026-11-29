@@ -48,6 +48,15 @@ mode and parameters, then on JSON validity; the speech figures are beside
 it for the owner to weigh, and are not part of that choice. The candidate with the best route accuracy and JSON validity
 that stays within the budget is the one to write to `[server] llm_model`,
 which the owner does himself.
+
+For a profile that names a voice, Mother's voice is measured too (MV-8): each
+committed sentence of `server/eval/sentences.jsonl`, text only, is spoken
+with the card otherwise idle and again while a chat streams, and the report's
+`tts` part holds the time to the first audio and the real-time factor of
+both, with MV-7's budgets, 0.3 s and 0.25, held against the 95th percentile
+under load. Each other voice the engine offers is spoken once, the preview
+line, for its time to first audio. The audio is counted and dropped. These
+figures are beside the criterion, as the speech-to-text ones are.
 """
 
 from __future__ import annotations
@@ -58,6 +67,7 @@ import re
 import socket
 import statistics
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -98,11 +108,17 @@ from autobot_server.stt import (
     decode_wav,
 )
 from autobot_server.stt import Utterance as Speech
+from autobot_server.tts import PREVIEW_LINE, KokoroEngine, TtsEngine
+from autobot_server.tts import Utterance as Sentence
 
 UTTERANCES = Path("server/eval/utterances.jsonl")
 # The committed speech fixtures and the text each was synthesised from.
 FIXTURES = Path("server/eval/fixtures.jsonl")
 FIXTURE_AUDIO = Path("tests/fixtures/audio")
+# The committed sentences Mother's voice is measured on: text only, never a
+# recording (MV-24).
+SENTENCES = Path("server/eval/sentences.jsonl")
+SENTENCE_CHARS = 120
 REPORT_DIR = Path("run")
 REPORT_NAME = "server-eval-{model}.json"
 
@@ -111,6 +127,15 @@ ROUTE_BUDGET_SECONDS = 1.5
 CHAT_FIRST_TOKEN_BUDGET_SECONDS = 2.0
 # How many times the chat example is asked.
 CHAT_RUNS = 5
+# MV-7's two latency conditions for a voice, measured while a chat streams:
+# the time to the first audio, and how long the audio takes to make as a
+# share of how long it plays (the real-time factor).
+TTS_FIRST_AUDIO_BUDGET_SECONDS = 0.3
+TTS_REAL_TIME_FACTOR_BUDGET = 0.25
+# 16-bit PCM: two bytes a sample.
+TTS_SAMPLE_WIDTH = 2
+# How long the evaluation waits for the chat that loaded the card to end.
+CHAT_LOAD_JOIN_SECONDS = 60.0
 
 
 class EvalError(Exception):
@@ -182,6 +207,81 @@ class SttResult:
     seconds: float
     # Why there is no transcript; empty when there is one.
     error: str = ""
+
+
+@dataclass(frozen=True)
+class TtsResult:
+    """One sentence spoken by the engine, and what it took."""
+
+    text: str
+    voice: str
+    # From the request to the first chunk of audio.
+    first_audio_seconds: float
+    # How long the sentence took to make, and how long its audio plays.
+    seconds: float
+    audio_seconds: float
+    # Why the engine failed, in one line; empty when it did not.
+    error: str = ""
+
+    @property
+    def real_time_factor(self) -> float:
+        """The time to make the audio as a share of the time it plays; 0 with none."""
+        return self.seconds / self.audio_seconds if self.audio_seconds else 0.0
+
+
+def load_sentences(path: Path) -> list[str]:
+    """The committed sentences, a JSON object with `text` to a line (MV-24)."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        raise EvalError(f"cannot read the sentences {path}") from None
+    sentences: list[str] = []
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        where = f"{path.name} line {number}"
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            raise EvalError(f"{where} is not valid JSON") from None
+        text = data.get("text") if isinstance(data, dict) else None
+        if not isinstance(text, str) or not text.strip() or set(data) != {"text"}:
+            raise EvalError(f"{where} must be an object with only text, a sentence")
+        if len(text) > SENTENCE_CHARS:
+            raise EvalError(
+                f"{where} is {len(text)} characters, over the {SENTENCE_CHARS} of a sentence"
+            )
+        sentences.append(text)
+    if not sentences:
+        raise EvalError(f"{path.name} holds no sentence")
+    return sentences
+
+
+def score_tts(
+    engine: TtsEngine,
+    sentence: str,
+    voice: str,
+    clock: Callable[[], float] = time.monotonic,
+) -> TtsResult:
+    """Speak one sentence and time it: to the first chunk, and in all (MV-8).
+
+    The audio is counted and dropped: nothing of it is kept or written.
+    """
+    started = clock()
+    first: float | None = None
+    frames, rate = 0, engine.sample_rate
+    try:
+        for chunk in engine.run(Sentence(sentence, voice)):
+            if first is None:
+                first = clock() - started
+                rate = chunk.sample_rate or rate
+            frames += len(chunk.samples) // TTS_SAMPLE_WIDTH
+    except Exception as error:  # noqa: BLE001
+        return TtsResult(sentence, voice, 0.0, 0.0, 0.0, one_line(error))
+    seconds = clock() - started
+    if first is None:
+        return TtsResult(sentence, voice, 0.0, seconds, 0.0, "the engine made no audio")
+    return TtsResult(sentence, voice, first, seconds, frames / rate if rate else 0.0)
 
 
 def load_fixtures(path: Path) -> list[Fixture]:
@@ -467,12 +567,13 @@ def report(
     at: str,
     profile: Profile | None = None,
     stts: Sequence[SttResult] | None = None,
+    tts: TtsMeasured | None = None,
 ) -> dict[str, Any]:
     """The report file's contents: the figures first, then every answer.
 
     With a `profile`, its every setting is in the report, so that a
     report says what it measured (IC-18); with `stts`, the
-    speech-to-text figures are.
+    speech-to-text figures are; with `tts`, Mother's voice's are (MV-8).
     """
     count = len(routes)
     route_seconds = _spread([result.seconds for result in routes])
@@ -543,7 +644,71 @@ def report(
                 for result in stts
             ],
         }
+    if tts is not None:
+        data["tts"] = tts_report(tts)
     return data
+
+
+@dataclass(frozen=True)
+class TtsMeasured:
+    """What the evaluation measured of a voice (MV-8)."""
+
+    model: str
+    voice: str
+    # Each committed sentence with the card otherwise idle, and again while
+    # a chat streams.
+    idle: Sequence[TtsResult]
+    under_load: Sequence[TtsResult]
+    # Each other voice the engine offers, with the preview line only: its
+    # time to the first audio, so the Voices screen can show one beside each.
+    voices: Mapping[str, float]
+
+
+def _tts_figures(results: Sequence[TtsResult]) -> dict[str, Any]:
+    good = [result for result in results if not result.error]
+    return {
+        "sentences": len(results),
+        "failed": len(results) - len(good),
+        "first_audio_seconds": _spread([result.first_audio_seconds for result in good]),
+        "real_time_factor": _spread([result.real_time_factor for result in good]),
+    }
+
+
+def tts_report(measured: TtsMeasured) -> dict[str, Any]:
+    """The report's `tts` part: the figures idle and under load, and MV-7's two budgets."""
+    idle, loaded = _tts_figures(measured.idle), _tts_figures(measured.under_load)
+    within = (
+        bool(measured.under_load)
+        and loaded["failed"] == 0
+        and loaded["first_audio_seconds"]["p95"] <= TTS_FIRST_AUDIO_BUDGET_SECONDS
+        and loaded["real_time_factor"]["p95"] <= TTS_REAL_TIME_FACTOR_BUDGET
+    )
+    errors = [
+        f"{result.text!r}: {result.error}"
+        for result in (*measured.idle, *measured.under_load)
+        if result.error
+    ]
+    return {
+        "model": measured.model,
+        "voice": measured.voice,
+        "sentences": idle["sentences"],
+        "first_audio_seconds": idle["first_audio_seconds"],
+        "real_time_factor": idle["real_time_factor"],
+        "under_load": {
+            "first_audio_seconds": loaded["first_audio_seconds"],
+            "real_time_factor": loaded["real_time_factor"],
+        },
+        "budget": {
+            "first_audio_seconds": TTS_FIRST_AUDIO_BUDGET_SECONDS,
+            "real_time_factor": TTS_REAL_TIME_FACTOR_BUDGET,
+        },
+        # The p95 under load is within both: MV-7's measured conditions.
+        "within_budget": within,
+        "voices": {
+            name: round(seconds, 3) for name, seconds in measured.voices.items()
+        },
+        "errors": errors,
+    }
 
 
 def report_path(model: str) -> Path:
@@ -595,6 +760,17 @@ def summary_lines(data: dict[str, Any]) -> list[str]:
             f"{stt['fixtures']} fixtures ({stt['word_errors']} of {stt['words']} words), "
             f"median {stt['seconds']['median']:g} s each"
         )
+    tts = data.get("tts")
+    if tts is not None:
+        loaded = tts["under_load"]
+        word = "within" if tts["within_budget"] else "OVER"
+        lines.append(
+            f"text-to-speech: {tts['voice']} by {tts['model']}, first audio p95 "
+            f"{loaded['first_audio_seconds']['p95']:g} s and real-time factor p95 "
+            f"{loaded['real_time_factor']['p95']:g} while a chat streams: {word} "
+            f"the {tts['budget']['first_audio_seconds']:g} s and "
+            f"{tts['budget']['real_time_factor']:g} budgets"
+        )
     return lines
 
 
@@ -604,7 +780,7 @@ def favoured(reports: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     Of the reports within both latency budgets, the best on agent, mode
     and parameters (`route.exact`), then on JSON validity, routing's
     plus chat's. The first of equals wins. The speech-to-text figures
-    are not part of it (IC-18).
+    are not part of it (IC-18), and neither are the voice's (MV-8).
     """
     best: Mapping[str, Any] | None = None
     best_score: tuple[float, float] | None = None
@@ -632,12 +808,16 @@ def evaluate(
     fixtures: Sequence[Fixture] = (),
     audio_dir: Path | None = None,
     hints: Sequence[str] = (),
+    voice: TtsEngine | None = None,
+    sentences: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Run the whole evaluation of the runtime's model and build its report.
 
     With a `profile`, routing and chat are asked with its prompt and its
     samplings; with a `speech` model too, each of `fixtures` is
-    transcribed with the profile's speech-to-text settings.
+    transcribed with the profile's speech-to-text settings; with a `voice`
+    engine and a profile that names a voice, each of `sentences` is spoken
+    with the card otherwise idle and again while a chat streams (MV-8).
     """
     # One answer that is not timed, so the model is on the card for the rest.
     whole(runtime.generate("", (Message(role=ROLE_USER, content=WARM_UP_PROMPT),)))
@@ -654,7 +834,54 @@ def evaluate(
             )
             for fixture in fixtures
         ]
-    return report(runtime.model, routes, chats, at, profile, stts)
+    tts: TtsMeasured | None = None
+    if voice is not None and profile is not None and profile.tts.voice:
+        tts = measure_tts(
+            voice, profile.tts.voice, sentences, runtime, chat, clock, profile
+        )
+    return report(runtime.model, routes, chats, at, profile, stts, tts)
+
+
+def measure_tts(
+    engine: TtsEngine,
+    voice: str,
+    sentences: Sequence[str],
+    runtime: Runtime,
+    chat: ChatRequest,
+    clock: Callable[[], float] = time.monotonic,
+    profile: Profile | None = None,
+) -> TtsMeasured:
+    """The voice measured idle, then while a chat streams, then each other voice once (MV-8)."""
+    idle = [score_tts(engine, sentence, voice, clock) for sentence in sentences]
+    # A chat streams on another thread for as long as the sentences are spoken:
+    # the language model and the voice share the card.
+    stop = threading.Event()
+
+    def chatting() -> None:
+        while not stop.is_set():
+            try:
+                score_chat(runtime, chat, clock, profile)
+            except Exception:  # noqa: BLE001
+                # A chat that fails loads the card no more: the voice's figures stand.
+                return
+
+    load = threading.Thread(target=chatting, name="eval-chat", daemon=True)
+    load.start()
+    try:
+        under_load = [
+            score_tts(engine, sentence, voice, clock) for sentence in sentences
+        ]
+    finally:
+        stop.set()
+        load.join(timeout=CHAT_LOAD_JOIN_SECONDS)
+    others: dict[str, float] = {}
+    for name in engine.voices():
+        if name == voice:
+            continue
+        heard = score_tts(engine, PREVIEW_LINE, name, clock)
+        if not heard.error:
+            others[name] = heard.first_audio_seconds
+    return TtsMeasured(engine.model, voice, idle, under_load, others)
 
 
 def chat_example() -> ChatRequest:
@@ -695,6 +922,16 @@ def load_speech(profile: Profile, loader: SpeechLoader = Whisper) -> SpeechModel
     return job.loaded()
 
 
+def load_voice(
+    profile: Profile, make: Callable[[Path], TtsEngine] = KokoroEngine
+) -> TtsEngine:
+    """The profile's speech engine, loaded and warmed as the server's `tts` job does."""
+    engine = make(resolve_checkout_path(profile.tts.model))
+    engine.load()
+    engine.warm_up()
+    return engine
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -720,6 +957,11 @@ def main(
     parser.add_argument(
         "--no-stt", action="store_true", help="do not measure speech-to-text"
     )
+    parser.add_argument(
+        "--no-tts",
+        action="store_true",
+        help="do not measure text-to-speech (measured for a profile that names a voice)",
+    )
     args = parser.parse_args(argv)
     name, model = args.profile.strip(), args.model.strip()
     try:
@@ -737,6 +979,10 @@ def main(
         runtime = Ollama(settings.runtime_url, profile.model, profile.context)
         runtime.check()
         speech = load_speech(profile) if with_stt else None
+        # Mother's voice is measured for a profile that names one (MV-8).
+        with_tts = bool(profile.tts.voice) and not args.no_tts
+        sentences = load_sentences(resolve_checkout_path(SENTENCES)) if with_tts else []
+        voice = load_voice(profile) if with_tts else None
         measured = f"profile {name} ({profile.model})" if name else profile.model
         print(f"measuring {measured} on {len(utterances)} utterances...", flush=True)
         data = evaluate(
@@ -749,6 +995,8 @@ def main(
             speech=speech,
             fixtures=fixtures,
             hints=hints,
+            voice=voice,
+            sentences=sentences,
         )
         path = report_path(name or profile.model)
         path.parent.mkdir(parents=True, exist_ok=True)

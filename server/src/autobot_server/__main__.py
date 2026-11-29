@@ -17,6 +17,10 @@ and chat share the one language model `[server] llm_model`, served by the
 runtime at `[server] runtime_url` (IS-9, IS-10); while no model is chosen, or
 the runtime does not have it, they report not ready, with that reason, in
 `/health`.
+
+Text-to-speech, Mother's voice, runs the engine of the profile's `tts_model`
+(MV-6, MV-7). It loads last and gives way first: when the card has no room
+for it, only `tts` is not ready, and the NUC speaks with piper.
 """
 
 from __future__ import annotations
@@ -33,7 +37,12 @@ from autobot_server.admin import Lease, Reloader, Running, admin_endpoints
 from autobot_server.app import App
 from autobot_server.auth import TokenError, read_token, token_path
 from autobot_server.chat import CHAT_PATH, chat_endpoint
-from autobot_server.config import ServerConfigError, ServerSettings, load_settings
+from autobot_server.config import (
+    ServerConfigError,
+    ServerSettings,
+    load_settings,
+    resolve_checkout_path,
+)
 from autobot_server.contract import ContractError, contract_version
 from autobot_server.gpu import GpuError, NvidiaSmi, check_budget
 from autobot_server.health import Status
@@ -51,6 +60,8 @@ from autobot_server.stt import (
     WhisperJob,
     stt_endpoint,
 )
+from autobot_server.tts import TTS_PATH, Chunk, KokoroEngine, TtsJob, tts_endpoint
+from autobot_server.tts import Utterance as Sentence
 
 EXIT_OK = 0
 EXIT_TRANSIENT = 1
@@ -113,6 +124,10 @@ def main() -> int:
     chat: Gated[Request, Answer | Iterator[Token]] = Gated(
         Job("chat", llm), lease.reason
     )
+    # Mother's voice: the profile's engine, and the voice it names (MV-18).
+    kokoro = KokoroEngine(resolve_checkout_path(running.profile.tts.model))
+    speech: Job[Sentence, Iterator[Chunk]] = Job("tts", kokoro)
+    tts = TtsJob(speech, lambda: running.profile.tts.voice)
     reloader = Reloader(
         running=running,
         runtime=runtime,
@@ -120,8 +135,16 @@ def main() -> int:
         route=route,
         chat=chat,
         stt=stt,
+        voice=kokoro,
+        tts=tts,
     )
-    jobs: dict[str, Readiness] = {"stt": stt, "route": route, "chat": chat}
+    # `tts` is last: it loads after the others, with what the card has left.
+    jobs: dict[str, Readiness] = {
+        "stt": stt,
+        "route": route,
+        "chat": chat,
+        "tts": tts,
+    }
     app = App(
         token=token,
         jobs=jobs,
@@ -137,8 +160,11 @@ def main() -> int:
             CHAT_PATH: chat_endpoint(
                 chat, lambda: llm.model, lambda: running.profile.chat
             ),
+            TTS_PATH: tts_endpoint(
+                tts, lambda: running.profile.tts.voice, lambda: kokoro.model
+            ),
         },
-        admin=admin_endpoints(lease, reloader),
+        admin=admin_endpoints(lease, reloader, kokoro, tts),
         status=lambda: Status(
             profile=running.profile.name,
             context=running.profile.context,

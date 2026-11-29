@@ -15,6 +15,7 @@ from `[server]` (IS-4):
 | `route` | `route_timeout` |
 | `chat` | `chat_timeout` |
 | `stream_chat` | `chat_first_token_timeout` to the first token, `chat_timeout` in all |
+| `stream_tts` | `tts_timeout_base` to the first chunk, the base plus `tts_timeout_per_char` a character in all, `tts_chunk_timeout` between two chunks |
 
 A timeout, a refused connection, a status other than `200`, an answer that
 is not the contract's shape, a missing token: each is one `ServerUnavailable`
@@ -22,8 +23,8 @@ whose message is one line. The request is not tried again; the caller falls
 back at once.
 
 **Closing what is in flight (EC-10, EC-11).** The client takes an
-`InFlight` registry, and each `stt`, `route`, `chat` and `stream_chat` call
-registers its connection there as soon as the socket is open. From any
+`InFlight` registry, and each `stt`, `route`, `chat`, `stream_chat` and
+`stream_tts` call registers its connection there as soon as the socket is open. From any
 thread, `InFlight.close_all()` shuts every one of them down, and the call
 it interrupts ends in `ServerUnavailable("cancelled")`, which nothing tries
 again. Closing the connection is the cancel: the server sees the hang-up
@@ -62,7 +63,12 @@ from autobot.server.contract import (
     StreamToken,
     SttRequest,
     SttResponse,
+    TtsAudio,
+    TtsDone,
+    TtsError,
+    TtsRequest,
     iter_stream,
+    iter_tts_stream,
 )
 from autobot.server.token import TokenError, read_token
 
@@ -70,6 +76,7 @@ HEALTH_PATH = "/health"
 STT_PATH = "/v1/stt"
 ROUTE_PATH = "/v1/route"
 CHAT_PATH = "/v1/chat"
+TTS_PATH = "/v1/tts"
 
 JSON_TYPE = "application/json"
 EVENT_STREAM_TYPE = "text/event-stream"
@@ -495,6 +502,93 @@ class ServerClient:
             if call.cancelled:
                 raise ServerUnavailable(CANCELLED) from None
             raise ServerUnavailable(f"the chat stopped: {_why(error)}") from None
+        except ContractError as error:
+            if call.cancelled:
+                raise ServerUnavailable(CANCELLED) from None
+            raise ServerUnavailable(str(error)) from None
+
+    def stream_tts(self, text: str, persona: str) -> Iterator[TtsAudio | TtsDone]:
+        """`POST /v1/tts`: the sentence's audio, a chunk as it comes, then `done` (MV-1).
+
+        `text` is one sentence, already scrubbed, and `persona` who speaks
+        it. `ServerUnavailable` when the first chunk is later than
+        `tts_timeout_base`, when two chunks are further apart than
+        `tts_chunk_timeout`, when the whole sentence takes longer than the
+        base plus `tts_timeout_per_char` a character, when the server
+        answers anything but `200` or sends an `error` event, when the
+        stream ends without its `done`, or `cancelled` when
+        `InFlight.close_all` closed it (MV-16). Nothing is tried again: the
+        caller speaks the sentence with piper.
+        """
+        config = self._config
+        started = self._clock()
+        limit = config.tts_timeout_base + config.tts_timeout_per_char * len(text)
+        request = TtsRequest(text=text, voice=persona)
+        body = json.dumps(request.to_json(), ensure_ascii=False).encode("utf-8")
+        headers = {**self._headers(), "Accept": EVENT_STREAM_TYPE}
+        call = self._in_flight.begin()
+        try:
+            try:
+                status, lines = self._transport.stream(
+                    "POST",
+                    f"{self._base}{TTS_PATH}",
+                    headers,
+                    body,
+                    # Each wait for a line: the longest gap between two chunks.
+                    config.tts_chunk_timeout,
+                    opened=call.opened,
+                )
+            except OSError as error:
+                if call.cancelled:
+                    raise ServerUnavailable(CANCELLED) from None
+                raise ServerUnavailable(f"the server is away: {_why(error)}") from None
+            try:
+                yield from self._speech(call, status, lines, started, limit)
+            finally:
+                lines.close()
+        finally:
+            self._in_flight.end(call)
+
+    def _speech(
+        self, call: Call, status: int, lines: Lines, started: float, limit: float
+    ) -> Iterator[TtsAudio | TtsDone]:
+        """The events of an open `/v1/tts` stream, until its `done`."""
+        base = self._config.tts_timeout_base
+        try:
+            if call.cancelled:
+                raise ServerUnavailable(CANCELLED)
+            if status != 200:
+                raise ServerUnavailable(
+                    _refusal(status, "\n".join(lines).encode("utf-8"))
+                )
+            heard = False
+            for event in iter_tts_stream(lines):
+                if call.cancelled:
+                    raise ServerUnavailable(CANCELLED)
+                taken = self._clock() - started
+                if not heard and taken > base:
+                    raise ServerUnavailable(
+                        f"the server's voice took over {base:g} s to start"
+                    )
+                if taken > limit:
+                    raise ServerUnavailable(
+                        f"the server's voice took over {limit:g} s for the sentence"
+                    )
+                if isinstance(event, TtsError):
+                    raise ServerUnavailable(f"the server's voice failed: {event.error}")
+                heard = True
+                yield event
+                if isinstance(event, TtsDone):
+                    return
+            if call.cancelled:
+                raise ServerUnavailable(CANCELLED)
+            raise ServerUnavailable("the server's voice ended before it was done")
+        except OSError as error:
+            if call.cancelled:
+                raise ServerUnavailable(CANCELLED) from None
+            raise ServerUnavailable(
+                f"the server's voice stopped: {_why(error)}"
+            ) from None
         except ContractError as error:
             if call.cancelled:
                 raise ServerUnavailable(CANCELLED) from None

@@ -38,7 +38,7 @@ def test_health_on_fakes_is_the_contract_example() -> None:
     assert header(response, "Content-Type") == "application/json"
     expected = json.loads((contract_dir() / "health.json").read_text(encoding="utf-8"))
     assert body_of(response) == expected
-    assert body_of(response)["tts"] is False
+    assert "tts" not in body_of(response)
 
 
 @pytest.mark.parametrize(
@@ -60,10 +60,11 @@ def test_header_names_are_matched_without_regard_to_case() -> None:
     assert make_app().handle("GET", "/health", headers, b"").status == 200
 
 
-def test_tts_is_reserved() -> None:
+def test_tts_is_an_endpoint_like_the_others_and_absent_when_not_built() -> None:
+    """Nothing is reserved any more: a server built without it has no such path (MV-1)."""
     response = make_app().handle("POST", "/v1/tts", BEARER, b"{}")
-    assert response.status == 501
-    assert "reserved" in str(body_of(response)["error"])
+    assert response.status == 404
+    assert body_of(response)["error"] == "no endpoint /v1/tts"
 
 
 def test_an_unknown_endpoint_is_404_and_a_wrong_method_405() -> None:

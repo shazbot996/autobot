@@ -22,7 +22,13 @@ from autobot.gcp.keyfile import IGNORED, NOT_IGNORED
 from autobot.server.watch import DOWN as SERVER_DOWN
 from autobot.server.watch import ServerWatch
 from autobot.tui.app import App, Services
-from autobot.tui.audio import BlockHandler, Clip, InputStream, Samples
+from autobot.tui.audio import (
+    BlockHandler,
+    Clip,
+    InputStream,
+    Samples,
+    StreamBuffer,
+)
 from autobot.tui.config_edit import ConfigStore
 from autobot.tui.pipewire import PipeWire
 from autobot.tui.runner import (
@@ -253,6 +259,8 @@ class FakeAudio:
         self.on_block: BlockHandler | None = None
         self.played: list[tuple[Clip, int]] = []
         self.stops = 0
+        # The buffers handed to `play_stream`, each with its device.
+        self.streamed: list[tuple[StreamBuffer, int]] = []
 
     def query_devices(self) -> list[Mapping[str, Any]]:
         return list(self.devices)
@@ -271,6 +279,9 @@ class FakeAudio:
 
     def play(self, clip: Clip, index: int) -> None:
         self.played.append((clip, index))
+
+    def play_stream(self, buffer: StreamBuffer, index: int) -> None:
+        self.streamed.append((buffer, index))
 
     def stop_playback(self) -> None:
         self.stops += 1

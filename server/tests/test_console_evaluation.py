@@ -283,7 +283,12 @@ def test_two_reports_are_tabulated_with_the_favoured_one_marked(tmp_path: Path) 
         and second["file"] == "server-eval-tuned.json"
     )
     assert "IS-26" in shown["criterion"]
-    assert shown["budgets"] == {"route_seconds": 1.5, "chat_first_token_seconds": 2.0}
+    assert shown["budgets"] == {
+        "route_seconds": 1.5,
+        "chat_first_token_seconds": 2.0,
+        "tts_first_audio_seconds": 0.3,
+        "tts_real_time_factor": 0.25,
+    }
     assert [profile["name"] for profile in shown["profiles"]] == ["default", "tuned"]
 
 
@@ -332,3 +337,54 @@ def test_the_evaluation_is_reached_through_the_dispatch(tmp_path: Path) -> None:
     list(first.body)
     assert app.handle("POST", "/api/evaluation/run", HOST, body).status == 403
     assert app.handle("GET", "/api/evaluation/run", HOST, b"").status == 405
+
+
+# --- Mother's voice beside the criterion (MV-8) -------------------------------------------
+
+TTS = {
+    "model": "kokoro-82m",
+    "voice": "af_heart",
+    "first_audio_seconds": {"median": 0.08, "p95": 0.1, "max": 0.1},
+    "real_time_factor": {"median": 0.05, "p95": 0.06, "max": 0.06},
+    "under_load": {
+        "first_audio_seconds": {"median": 0.15, "p95": 0.22, "max": 0.25},
+        "real_time_factor": {"median": 0.1, "p95": 0.14, "max": 0.15},
+    },
+    "budget": {"first_audio_seconds": 0.3, "real_time_factor": 0.25},
+    "within_budget": True,
+    "voices": {"bf_emma": 0.09},
+}
+
+
+def test_the_voices_figures_are_columns_of_the_table_and_not_the_mark(
+    tmp_path: Path,
+) -> None:
+    bench = Bench(tmp_path)
+    bench.desk.report("default")
+    bench.desk.report("tuned", tts={**TTS, "listening": {"passed": True}})
+    shown = bench.evaluation.screen()
+    plain, voiced = shown["reports"]
+    assert voiced["tts_voice"] == "af_heart"
+    # The figures while a chat streams: what MV-7 is held against.
+    assert voiced["tts_first_audio_seconds"] == {
+        "median": 0.15,
+        "p95": 0.22,
+        "max": 0.25,
+    }
+    assert voiced["tts_real_time_factor"]["p95"] == 0.14
+    assert (
+        voiced["tts_within_budget"] is True and voiced["tts_listening_passed"] is True
+    )
+    # A report with no voice measured has none to show.
+    assert (plain["tts_voice"], plain["tts_first_audio_seconds"]) == ("", {})
+    assert plain["tts_within_budget"] is None and plain["tts_listening_passed"] is None
+    # The budgets are shown, and the note says the figures are beside the criterion.
+    assert shown["budgets"]["tts_first_audio_seconds"] == 0.3
+    assert shown["budgets"]["tts_real_time_factor"] == 0.25
+    assert "beside the criterion" in shown["note"]
+    # A voice over its budget does not unmark the favoured report.
+    slow = {**TTS, "within_budget": False}
+    bench.desk.report("tuned", tts=slow)
+    rows = side_by_side(reports(tmp_path / "run"))
+    assert [row["favoured"] for row in rows].count(True) == 1
+    assert rows[1]["tts_within_budget"] is False

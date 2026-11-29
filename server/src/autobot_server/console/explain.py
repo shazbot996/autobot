@@ -404,6 +404,49 @@ SPEECH: tuple[Explanation, ...] = (
 # The longest initial prompt that is still "a sentence or two", in characters.
 INITIAL_PROMPT_CHARS = 300
 
+# What a change of the engine takes effect at.
+VOICE_RELOAD = "voice reload"
+NEXT_SENTENCE = "next sentence"
+
+# Mother's voice (MV-18): the two settings of the Voices screen.
+VOICE: tuple[Explanation, ...] = (
+    Explanation(
+        setting="Engine ([server] tts_model)",
+        words=(
+            "Which speech engine speaks Mother's sentences on the card. It is a "
+            "directory of the engine's files; another engine is loaded when a "
+            "profile that names it is installed."
+        ),
+        safe_range=(
+            "a directory under models/ that holds config.json, kokoro-v1_0.pth "
+            "and voices/, put there by make server-fetch-models"
+        ),
+        recommended_route="models/kokoro/v1.0",
+        recommended_chat="",
+        takes_effect=VOICE_RELOAD,
+        key="model",
+        kind=TEXT,
+    ),
+    Explanation(
+        setting="Voice (tts_voice)",
+        words=(
+            "Which of the engine's voices Mother speaks in. The NUC asks for "
+            "Mother and never names a voice: this setting is what she sounds "
+            "like. Left empty, the server's voice is off and the NUC speaks with "
+            "piper."
+        ),
+        safe_range=(
+            "a voice the engine's voices/ holds a file for, that has passed the "
+            "evaluation's two budgets and the listening check"
+        ),
+        recommended_route="the voice you prefer in the listening check",
+        recommended_chat="",
+        takes_effect=NEXT_SENTENCE,
+        key="voice",
+        kind=TEXT,
+    ),
+)
+
 
 def _outside(value: object, bounds: tuple[float, float] | None) -> bool:
     if bounds is None or isinstance(value, bool) or not isinstance(value, int | float):

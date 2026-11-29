@@ -16,6 +16,8 @@ from autobot_server.admin import (
     HOLD_SECONDS,
     RELEASE_PATH,
     RELOAD_PATH,
+    SPEAK_PATH,
+    VOICES_PATH,
     Lease,
     Reloader,
     Running,
@@ -37,12 +39,15 @@ from autobot_server.stt import (
     WhisperJob,
     stt_endpoint,
 )
+from autobot_server.tts import Chunk, TtsJob
+from autobot_server.tts import Utterance as Sentence
 from tests.server_fakes import (
     BEARER,
     FakeClock,
     FakeEngine,
     FakeLoader,
     FakeRuntime,
+    FakeTtsEngine,
     make_app,
     model_dir,
 )
@@ -101,7 +106,13 @@ class Server:
         self.chat: Gated[Request, Answer | Iterator[Token]] = Gated(
             Job("chat", llm, clock=self.clock), self.lease.reason
         )
-        for job in (self.stt, self.route, self.chat):
+        # Mother's voice: a fake engine at the profile's directory.
+        self.voice_engine = FakeTtsEngine(path=self.resolve(profile.tts.model))
+        self.speech: Job[Sentence, Iterator[Chunk]] = Job(
+            "tts", self.voice_engine, clock=self.clock
+        )
+        self.tts = TtsJob(self.speech, lambda: self.running.profile.tts.voice)
+        for job in (self.stt, self.route, self.chat, self.tts):
             job.start()
         self.runtime.calls.clear()
         self.reloader = Reloader(
@@ -111,11 +122,18 @@ class Server:
             route=self.route,
             chat=self.chat,
             stt=self.stt,
+            voice=self.voice_engine,
+            tts=self.tts,
             load=self.settings,
             resolve=self.resolve,
         )
         self.app: App = make_app(
-            {"stt": self.stt, "route": self.route, "chat": self.chat},
+            {
+                "stt": self.stt,
+                "route": self.route,
+                "chat": self.chat,
+                "tts": self.tts,
+            },
             endpoints={
                 STT_PATH: stt_endpoint(self.stt, lambda: self.whisper.model),
                 ROUTE_PATH: route_endpoint(
@@ -127,7 +145,9 @@ class Server:
                     self.chat, lambda: llm.model, lambda: self.running.profile.chat
                 ),
             },
-            admin=admin_endpoints(self.lease, self.reloader),
+            admin=admin_endpoints(
+                self.lease, self.reloader, self.voice_engine, self.tts
+            ),
             status=lambda: Status(
                 profile=self.running.profile.name,
                 context=self.running.profile.context,
@@ -456,3 +476,110 @@ def test_a_gate_that_is_open_changes_nothing() -> None:
     assert engine.runs == ["hello"]
     # The job behind the gate is as ready as it was.
     assert job.state == READY
+
+
+# --- Mother's voice: speak, voices and the reload rule (MV-19, MV-20) --------------------
+
+
+def speak(text: str = "Good evening.", voice: str = "bf_emma") -> bytes:
+    return json.dumps({"text": text, "voice": voice}).encode("utf-8")
+
+
+def test_speak_answers_a_wav_of_the_engines_chunks_in_any_engine_voice(
+    server: Server,
+) -> None:
+    import io
+    import wave
+
+    response = server.post(SPEAK_PATH, body=speak())
+    assert response.status == 200
+    assert dict(response.headers)["Content-Type"] == "audio/wav"
+    assert isinstance(response.body, bytes)
+    with wave.open(io.BytesIO(response.body), "rb") as reader:
+        frames = reader.getnframes()
+        assert (
+            reader.getframerate(),
+            reader.getnchannels(),
+            reader.getsampwidth(),
+        ) == (
+            24000,
+            1,
+            2,
+        )
+    assert frames == sum(len(chunk) // 2 for chunk in server.voice_engine.chunks) == 6
+    # No voice is chosen in the profile: the preview runs all the same.
+    assert server.running.profile.tts.voice == ""
+    assert server.voice_engine.runs == [Sentence("Good evening.", "bf_emma")]
+    assert server.tts.admitted == 0
+
+
+def test_speak_is_refused_off_loopback_and_for_what_it_cannot_say(
+    server: Server,
+) -> None:
+    assert server.post(SPEAK_PATH, peer=LAN, body=speak()).status == 403
+    for body, message in (
+        (
+            speak(voice="zz_nobody"),
+            "the voice 'zz_nobody' is not one the engine offers",
+        ),
+        (speak(""), "the text is empty"),
+        (speak("a" * 501), "the text is 501 characters, over the 500 of one request"),
+        (b"[]", "the speak request is not a JSON object"),
+        (b'{"text": "Hello."}', "the speak request needs text and voice, both strings"),
+    ):
+        response = server.post(SPEAK_PATH, body=body)
+        assert (response.status, body_of(response)["error"]) == (400, message)
+    assert server.voice_engine.runs == []
+
+
+def test_speak_writes_nothing_and_logs_no_text(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.chdir(scratch)
+    server.log.clear()
+    body = speak("The combination of the safe is nine four two.")
+    assert server.post(SPEAK_PATH, body=body).status == 200
+    assert list(scratch.iterdir()) == []
+    assert server.log == [f"POST /admin/speak {len(body)} B 0.000 s 200"]
+
+
+def test_voices_lists_what_the_engine_offers_and_what_runs(server: Server) -> None:
+    answer = body_of(server.post(VOICES_PATH))
+    assert answer == {
+        "model": "kokoro-82m",
+        "directory": str(server.root / "models/kokoro/v1.0"),
+        "voices": ["af_heart", "af_bella", "bf_emma"],
+        "voice": "",
+    }
+    assert server.post(VOICES_PATH, peer=LAN).status == 403
+    assert server.voice_engine.runs == []
+
+
+def test_a_reload_with_only_the_voice_changed_loads_no_engine(server: Server) -> None:
+    loads = server.voice_engine.loads
+    server.install(tts_voice="af_heart")
+    answer = body_of(server.post(RELOAD_PATH))
+    assert answer["reloaded"] == ["route", "chat"]
+    assert server.voice_engine.loads == loads
+    # The voice applies at once: the job is ready, and names it.
+    assert server.health()["jobs"]["tts"] == {
+        "ready": True,
+        "model": "kokoro-82m",
+        "reason": "",
+        "voice": "af_heart",
+    }
+    assert body_of(server.post(VOICES_PATH))["voice"] == "af_heart"
+
+
+def test_a_reload_that_names_another_engine_loads_it(server: Server) -> None:
+    loads = server.voice_engine.loads
+    server.install(tts_model="models/kokoro/other", tts_voice="af_heart")
+    answer = body_of(server.post(RELOAD_PATH))
+    assert answer["reloaded"] == ["tts", "route", "chat"]
+    assert server.voice_engine.loads == loads + 1
+    assert server.voice_engine.path == server.root / "models/kokoro/other"
+    # The same file again loads nothing.
+    assert body_of(server.post(RELOAD_PATH))["reloaded"] == ["route", "chat"]
+    assert server.voice_engine.loads == loads + 1

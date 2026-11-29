@@ -274,3 +274,44 @@ def test_the_servers_copy_of_the_format_text_is_the_nucs() -> None:
 
     assert DEFAULT_FORMAT_TEXT == FORMAT + HANDOFF_FORMAT
     assert MAX_CHAT_TOKENS == REPLY_MARGIN_TOKENS
+
+
+# --- Mother's voice on the server (MV-9, MV-16, MV-18) -------------------------------
+
+
+def test_the_server_voice_ships_off_with_its_three_timeouts() -> None:
+    server = load_config().server
+    assert server.tts_enabled is False
+    assert (
+        server.tts_timeout_base,
+        server.tts_timeout_per_char,
+        server.tts_chunk_timeout,
+    ) == (0.5, 0.01, 0.5)
+    assert server.tts_model == "models/kokoro/v1.0"
+    assert ServerConfig().tts_enabled is False
+
+
+def test_the_server_voices_keys_are_read_and_checked() -> None:
+    table = {
+        "tts_enabled": True,
+        "tts_timeout_base": 0.75,
+        "tts_timeout_per_char": 0.02,
+        "tts_chunk_timeout": 1,
+        "tts_model": "models/kokoro/other",
+    }
+    server = parse_config({**data(), "server": table}).server
+    assert server.tts_enabled is True
+    assert (server.tts_timeout_base, server.tts_timeout_per_char) == (0.75, 0.02)
+    assert server.tts_chunk_timeout == 1.0 and server.tts_model == "models/kokoro/other"
+    for bad, message in (
+        ({"tts_enabled": "yes"}, r"\[server\] tts_enabled"),
+        (
+            {"tts_timeout_base": 0},
+            r"\[server\] tts_timeout_base must be a number above zero",
+        ),
+        ({"tts_timeout_per_char": -1}, r"\[server\] tts_timeout_per_char"),
+        ({"tts_chunk_timeout": "0.5"}, r"\[server\] tts_chunk_timeout"),
+        ({"tts_model": ""}, r"\[server\] tts_model"),
+    ):
+        with pytest.raises(ConfigError, match=message):
+            parse_config({**data(), "server": bad})

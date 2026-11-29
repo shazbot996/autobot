@@ -94,6 +94,19 @@ NO_REPORT = "the candidate has no report"
 FAILS_CRITERION = "the candidate's report fails IS-26's criterion"
 NO_SPEECH_MEASURE = "the report has no speech-to-text measurement"
 STALE_REPORT = "the candidate's report measured other settings than it has now"
+# Mother's voice (MV-7): a profile that names a voice is installed only once
+# its report shows the voice within both budgets and preferred in the blind
+# listening check.
+NO_TTS_MEASURE = "the report has no text-to-speech measurement of the voice"
+NO_LISTENING_CHECK = "the voice has not had its listening check"
+VOICE_FAILS_MV7 = (
+    "the voice fails MV-7: it must be within both latency budgets while a chat "
+    "streams, and preferred in at least four of the five listening pairs"
+)
+RELOADS_VOICE = (
+    "the install loads another speech engine: Mother speaks with piper on the "
+    "NUC until it has loaded and warmed up"
+)
 RELOADS_SPEECH = (
     "this install reloads the speech model: the NUC transcribes with tiny.en "
     "until stt is ready"
@@ -287,6 +300,7 @@ def report_summary(data: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if data is None:
         return None
     route, chat, stt = data["route"], data["chat"], data.get("stt")
+    tts = data.get("tts")
     return {
         "at": data.get("at", ""),
         "model": data.get("model", ""),
@@ -308,6 +322,20 @@ def report_summary(data: Mapping[str, Any] | None) -> dict[str, Any] | None:
             "word_error_rate": stt.get("word_error_rate"),
             "seconds": stt.get("seconds"),
         },
+        # Mother's voice: the figures under load, MV-7's budgets, and the
+        # listening check when it has been done (MV-8).
+        "tts": None
+        if not isinstance(tts, dict)
+        else {
+            "model": tts.get("model", ""),
+            "voice": tts.get("voice", ""),
+            "first_audio_seconds": tts.get("first_audio_seconds"),
+            "real_time_factor": tts.get("real_time_factor"),
+            "under_load": tts.get("under_load"),
+            "budget": tts.get("budget"),
+            "within_budget": bool(tts.get("within_budget")),
+            "listening": tts.get("listening"),
+        },
     }
 
 
@@ -316,6 +344,33 @@ def within_budgets(data: Mapping[str, Any]) -> bool:
     return bool(data["route"].get("within_budget")) and bool(
         data["chat"].get("within_budget")
     )
+
+
+def voice_refusals(target: Profile, report: Mapping[str, Any] | None) -> list[str]:
+    """Why a profile that names a voice cannot be installed yet; empty when it can (MV-7).
+
+    The voice must be the one the report measured, within both budgets
+    under load, and preferred in the listening check. A profile with no
+    voice asks nothing: the server's voice is then off.
+    """
+    if not target.tts.voice:
+        return []
+    tts = report.get("tts") if isinstance(report, Mapping) else None
+    if not isinstance(tts, Mapping) or tts.get("voice") != target.tts.voice:
+        return [NO_TTS_MEASURE]
+    listening = tts.get("listening")
+    if not isinstance(listening, Mapping):
+        return (
+            [NO_LISTENING_CHECK]
+            if tts.get("within_budget")
+            else [
+                NO_LISTENING_CHECK,
+                VOICE_FAILS_MV7,
+            ]
+        )
+    if not (tts.get("within_budget") and listening.get("passed")):
+        return [VOICE_FAILS_MV7]
+    return []
 
 
 def profiles(console: Console) -> dict[str, Any]:
@@ -458,7 +513,14 @@ def confirmation(console: Console, action: str) -> dict[str, Any]:
     )
     if reloads_speech:
         lines.append(RELOADS_SPEECH)
+    reloads_voice = target.tts.model != running.tts.model
+    if reloads_voice:
+        lines.append(RELOADS_VOICE)
     refused = console.store.complaints(target, settings) if change.target else []
+    # An install of a voice that has not passed MV-7 is refused, not only
+    # marked; a revert is never refused on this (plan choice 9).
+    voice = voice_refusals(target, report) if action == INSTALL else []
+    lines += voice
     return {
         "action": action,
         "target": target.name,
@@ -477,7 +539,9 @@ def confirmation(console: Console, action: str) -> dict[str, Any]:
         "marks": explain.marks(target),
         "complaints": refused,
         "reloads_speech": reloads_speech,
-        "can_confirm": not refused,
+        "reloads_voice": reloads_voice,
+        "voice": target.tts.voice,
+        "can_confirm": not refused and not voice,
     }
 
 
@@ -491,6 +555,14 @@ def confirm(console: Console, action: str) -> dict[str, Any]:
             raise StoreError(
                 f"the profile {change.target.name} is refused: " + "; ".join(refused)
             )
+        if action == INSTALL:
+            voice = voice_refusals(
+                change.target, _read_report(console, change.target.name)
+            )
+            if voice:
+                raise StoreError(
+                    f"the profile {change.target.name} is refused: " + "; ".join(voice)
+                )
     console.store.set_names(change.installed, change.previous, change.candidate)
     answer: dict[str, Any] = {
         "action": action,
@@ -543,18 +615,19 @@ def status(console: Console) -> dict[str, Any]:
         }
         shown["jobs"] = [
             {"name": name, **getattr(health.jobs, name).to_json()}
-            for name in ("stt", "route", "chat")
+            for name in ("stt", "route", "chat", "tts")
         ]
-        # The `chat` job is Mother's: titled so, and drawn as her panel (MO-18).
-        # The `route` job is the same model, and is not her (MO-2).
-        shown["jobs"][-1].update(
-            title=nuc_config.MOTHER_TITLE, panel=nuc_config.MOTHER_PANEL
-        )
+        # The `chat` and `tts` jobs are Mother's, her mind and her voice:
+        # titled so, and drawn as her panel (MO-18, MV-21). The `route` job
+        # is the same model as `chat`, and is not her (MO-2).
+        for job in shown["jobs"][2:]:
+            job.update(title=nuc_config.MOTHER_TITLE, panel=nuc_config.MOTHER_PANEL)
         shown["hold"] = health.hold
         shown["gpu"] = health.gpu.to_json()
         budget = health.budget
         shown["budget"] = [
             {"part": "speech-to-text", "mib": budget.stt_mib},
+            {"part": "text-to-speech", "mib": budget.tts_mib},
             {"part": "language model weights", "mib": budget.llm_weights_mib},
             {"part": "language model KV cache", "mib": budget.llm_kv_cache_mib},
             {"part": "CUDA contexts", "mib": budget.cuda_contexts_mib},

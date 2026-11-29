@@ -38,6 +38,7 @@ from autobot.tui.audio import (
     Capture,
     Clip,
     InputStream,
+    StreamBuffer,
     meter_cells,
     meter_zones,
 )
@@ -165,25 +166,48 @@ class Mouth:
     `play` is called as the clip is handed to `AudioBackend.play`, so the
     meter and the speaker start together. The clock is in seconds,
     `time.monotonic` in the interface and a fake in the tests.
+
+    `follow` does the same for audio that still arrives while it plays, a
+    sentence of Mother's voice from the server (MV-12): the level is read
+    from the samples the buffer holds at the moment they play, and the
+    mouth is flat again once the buffer has ended.
     """
 
     def __init__(self, clock: Callable[[], float]) -> None:
         self._clock = clock
         self._clip: Clip | None = None
+        self._buffer: StreamBuffer | None = None
         self._started = 0.0
 
     def play(self, clip: Clip) -> None:
         """Follow `clip` from its start, now."""
         self._clip = clip
+        self._buffer = None
+        self._started = self._clock()
+
+    def follow(self, buffer: StreamBuffer) -> None:
+        """Follow `buffer` from its start, now, as it fills (MV-12)."""
+        self._buffer = buffer
+        self._clip = None
         self._started = self._clock()
 
     def stop(self) -> None:
         """Playback was stopped: the mouth is flat, and the clip is let go."""
         self._clip = None
+        self._buffer = None
 
     @property
     def playing(self) -> bool:
         """Whether a clip is still playing; one that has ended is let go here."""
+        buffer = self._buffer
+        if buffer is not None:
+            # Ended: the output drained it, or everything that arrived has
+            # had its time on the clock.
+            over = buffer.finished and (self._clock() - self._started >= buffer.seconds)
+            if buffer.ended or over:
+                self._buffer = None
+                return False
+            return True
         if self._clip is None:
             return False
         if self._clock() - self._started >= self._clip.seconds:
@@ -195,6 +219,10 @@ class Mouth:
         """The level of the playing clip now, in sample units; 0 when none plays."""
         if not self.playing:
             return 0.0
+        if self._buffer is not None:
+            return self._buffer.level_at(
+                self._clock() - self._started, MOUTH_BLOCK_SECONDS
+            )
         assert self._clip is not None
         return mouth_level(self._clip, self._clock() - self._started)
 

@@ -19,6 +19,12 @@ importing this module loads no speech library.
 Only the offline guard is taken from `autobot.listener.models`: it is the one
 list of offline variables, not the listener process, which the interface
 never imports.
+
+Piper is Tier 1's voice and the fallback of Mother's: her sentences go to the
+inference server's voice when it is enabled and ready
+(`autobot.agents.server_voice`), and come back here whenever it cannot say
+one (MV-15, MV-25). Both of her piper voices stay loaded either way, so the
+fallback never waits on a load (MV-17).
 """
 
 from __future__ import annotations

@@ -6,7 +6,16 @@ import itertools
 from pathlib import Path
 
 from autobot.server.client import ServerClient
-from autobot.server.watch import DEGRADED, DOWN, OFF, UNKNOWN, UP, ServerWatch, major
+from autobot.server.watch import (
+    DEGRADED,
+    DOWN,
+    JOBS,
+    OFF,
+    UNKNOWN,
+    UP,
+    ServerWatch,
+    major,
+)
 from server.server_fakes import (
     FakeClock,
     FakeTransport,
@@ -154,7 +163,7 @@ def test_another_major_contract_version_is_down_at_once(tmp_path: Path) -> None:
     transport = FakeTransport(answers={"/health": (200, health)})
     watch, clock = watch_on(tmp_path, transport)
     watch.tick()
-    assert (watch.state, watch.reason) == (DOWN, "contract 2.0 is not 1.1")
+    assert (watch.state, watch.reason) == (DOWN, "contract 2.0 is not 1.2")
     assert not watch.ready("stt")
     # A minor version is the same contract.
     health["contract_version"] = "1.4"
@@ -208,3 +217,57 @@ def test_the_fake_watch_reads_what_it_is_told() -> None:
     watch.set(DEGRADED, chat="loading")
     assert watch.ready("stt") and not watch.ready("chat")
     assert watch.reason == "chat not ready (loading)"
+
+
+# --- Mother's voice is a fourth job, and never the server's state (MV-5, MV-17) --------
+
+
+def voice_watch(
+    tmp_path: Path, transport: FakeTransport
+) -> tuple[ServerWatch, FakeClock]:
+    clock = FakeClock()
+    config = server_config(tmp_path)
+    watch = ServerWatch(
+        config, ServerClient(config, transport, clock=clock), clock=clock, spawn=inline
+    )
+    return watch, clock
+
+
+def test_tts_not_ready_is_said_and_the_server_is_still_up(tmp_path: Path) -> None:
+    watch, _clock = voice_watch(tmp_path, FakeTransport())
+    watch.tick()
+    # The contract's example: every job the NUC needs, and no voice chosen.
+    assert (watch.state, watch.reason) == (UP, "")
+    assert watch.voice_reason == "no voice chosen"
+    assert watch.ready("tts") is False
+    assert (watch.model("tts"), watch.voice("tts")) == ("kokoro-82m", "")
+    assert watch.ready_jobs() == ("stt", "route", "chat")
+    assert JOBS == ("stt", "route", "chat", "tts")
+
+
+def test_tts_ready_names_its_voice_and_a_job_the_nuc_needs_still_degrades(
+    tmp_path: Path,
+) -> None:
+    ready = example("health.json")
+    ready["jobs"]["tts"] = {
+        "ready": True,
+        "model": "kokoro-82m",
+        "reason": "",
+        "voice": "af_heart",
+    }
+    watch, clock = voice_watch(
+        tmp_path, FakeTransport(answers={"/health": (200, ready)})
+    )
+    watch.tick()
+    assert (watch.state, watch.reason) == (UP, "")
+    assert watch.ready("tts") and watch.voice() == "af_heart"
+    assert watch.voice_reason == ""
+    assert watch.ready_jobs() == ("stt", "route", "chat", "tts")
+    # `chat` loading degrades the server; the voice is beside the point.
+    ready["jobs"]["chat"] = {"ready": False, "model": "qwen3:8b", "reason": "loading"}
+    clock.advance(5.0)
+    watch.tick()
+    assert (watch.state, watch.reason) == (DEGRADED, "chat not ready (loading)")
+    # Down: nothing is ready, the voice among it.
+    assert FakeWatch(DOWN).ready("tts") is False and FakeWatch(DOWN).voice() == ""
+    assert FakeWatch(DOWN).voice_reason == "the server is away: timed out"

@@ -4,8 +4,12 @@
 
 It fetches the speech-to-text model, the CTranslate2 files of faster-whisper
 `large-v3-turbo`, into the directory `[server] stt_model` names under the
-checkout's `models/`. Nothing else on this host downloads: the server loads
-its models from local files only and never fetches at run time.
+checkout's `models/`; the text-to-speech engine, Kokoro-82M's `config.json`,
+`kokoro-v1_0.pth` and its voices, into `[server] tts_model` (MV-7); and the
+piper voice the NUC speaks Mother in, `en_US-lessac-medium`, into
+`models/piper/`, which the console's listening check plays beside a
+candidate voice (MV-8). Nothing else on this host downloads: the server
+loads its models from local files only and never fetches at run time.
 
 The language model is Ollama's to hold. This command does not pull it: it
 prints the `ollama pull` for `[server] llm_model`, or for the candidates of
@@ -18,6 +22,7 @@ only the requests for the public model files.
 
 from __future__ import annotations
 
+import json
 import socket
 import sys
 import time
@@ -26,7 +31,12 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-from autobot_server.config import ServerConfigError, ServerSettings, load_settings
+from autobot_server.config import (
+    ServerConfigError,
+    ServerSettings,
+    load_settings,
+    resolve_checkout_path,
+)
 from autobot_server.hostcheck import WrongHostError, require_server_host
 
 # The CTranslate2 conversion faster-whisper itself names for `large-v3-turbo`.
@@ -42,6 +52,19 @@ WHISPER_FILES = (
 )
 # The model the URL above is: another `stt_model` is not something to fetch from it.
 WHISPER_NAME = "large-v3-turbo"
+# Kokoro-82M: the model's two files, and its voices, listed by the hub's API.
+KOKORO_URL = "https://huggingface.co/hexgrad/Kokoro-82M/resolve/main"
+KOKORO_TREE = "https://huggingface.co/api/models/hexgrad/Kokoro-82M/tree/main/voices"
+KOKORO_FILES = ("config.json", "kokoro-v1_0.pth")
+KOKORO_NAME = "v1.0"
+VOICES_DIR = "voices"
+VOICE_SUFFIX = ".pt"
+# The piper voice the NUC speaks Mother in, for the listening check (MV-8).
+PIPER_URL = (
+    "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium"
+)
+PIPER_DIR = "models/piper"
+PIPER_FILES = ("en_US-lessac-medium.onnx", "en_US-lessac-medium.onnx.json")
 # The candidates to measure first (IS-10, IS-26): the two whose Ollama names
 # are settled, and the third, whose tag the owner picks from Ollama's library.
 LLM_CANDIDATES = ("qwen3:8b", "llama3.1:8b")
@@ -113,6 +136,65 @@ def fetch_whisper(settings: ServerSettings, log: Callable[[str], None] = print) 
         log(f"{'fetched' if fresh else 'present'}: {directory / name}")
 
 
+def kokoro_voices(listing: object) -> list[str]:
+    """The voice files of the hub's listing of `voices/`: their names, sorted."""
+    if not isinstance(listing, list):
+        raise FetchError("the list of Kokoro's voices is not a list")
+    names = []
+    for entry in listing:
+        path = entry.get("path") if isinstance(entry, dict) else None
+        if isinstance(path, str) and path.endswith(VOICE_SUFFIX):
+            names.append(path.rsplit("/", 1)[-1])
+    if not names:
+        raise FetchError("the list of Kokoro's voices names no voice")
+    return sorted(names)
+
+
+def list_kokoro_voices() -> list[str]:
+    """The voice files Kokoro-82M has, asked of the hub."""
+    try:
+        with urllib.request.urlopen(KOKORO_TREE, timeout=TIMEOUT_SECONDS) as reply:
+            return kokoro_voices(json.loads(reply.read().decode("utf-8")))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise FetchError(f"cannot list Kokoro's voices: {error}") from None
+
+
+def fetch_kokoro(
+    settings: ServerSettings,
+    log: Callable[[str], None] = print,
+    voices: Callable[[], list[str]] = list_kokoro_voices,
+    fetch_file: Callable[[str, Path, Callable[[str], None]], bool] = fetch,
+) -> None:
+    """The text-to-speech engine's files and voices into `[server] tts_model` (MV-7)."""
+    directory = resolve_checkout_path(settings.tts_model)
+    if directory.name != KOKORO_NAME:
+        raise FetchError(
+            f"[server] tts_model names {directory.name}, and only Kokoro-82M "
+            f"{KOKORO_NAME} is fetched here: put the engine's files in "
+            f"{directory} by hand"
+        )
+    for name in KOKORO_FILES:
+        fresh = fetch_file(f"{KOKORO_URL}/{name}", directory / name, log)
+        log(f"{'fetched' if fresh else 'present'}: {directory / name}")
+    fetched = 0
+    names = voices()
+    for name in names:
+        target = directory / VOICES_DIR / name
+        fetched += fetch_file(f"{KOKORO_URL}/{VOICES_DIR}/{name}", target, log)
+    log(f"voices: {len(names)} in {directory / VOICES_DIR} ({fetched} fetched)")
+
+
+def fetch_piper(
+    log: Callable[[str], None] = print,
+    fetch_file: Callable[[str, Path, Callable[[str], None]], bool] = fetch,
+) -> None:
+    """The NUC's piper voice of Mother, for the listening check (MV-8)."""
+    directory = resolve_checkout_path(PIPER_DIR)
+    for name in PIPER_FILES:
+        fresh = fetch_file(f"{PIPER_URL}/{name}", directory / name, log)
+        log(f"{'fetched' if fresh else 'present'}: {directory / name}")
+
+
 def pull_lines(settings: ServerSettings) -> list[str]:
     """What to tell the owner about the language model: the pull is his to run."""
     if settings.llm_model:
@@ -133,6 +215,8 @@ def main(hostname: Callable[[], str] = socket.gethostname) -> int:
         settings = load_settings()
         require_server_host(hostname(), settings.hostname)
         fetch_whisper(settings)
+        fetch_kokoro(settings)
+        fetch_piper()
     except (FetchError, ServerConfigError, WrongHostError) as error:
         print(error, file=sys.stderr)
         return 1

@@ -41,22 +41,33 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from autobot import __version__
-from autobot.config import Config, ConfigError, config_path, repo_root
+from autobot.config import (
+    MODEL_GEMINI,
+    MODEL_LOCAL,
+    Config,
+    ConfigError,
+    config_path,
+    repo_root,
+)
 from autobot.gcp.client import GoogleCloud
 from autobot.gcp.client import connect as gcp_connect
 from autobot.gcp.keyfile import GitCheckIgnore, git_check_ignore
 from autobot.gcp.secrets import clear
 from autobot.tui.audio import FIXTURE_DIR, AudioBackend, Clip, SoundDeviceBackend
 from autobot.tui.config_edit import Change, ConfigEditError, ConfigStore
-from autobot.tui.face_voice import synthesise
+from autobot.tui.face import Seams
+from autobot.tui.face_voice import VOICES
 from autobot.tui.menu import Menu, MenuItem
 from autobot.tui.monitor import SOCKET_PATH, EventSource, EventStream
 from autobot.tui.pipewire import PipeWire
 from autobot.tui.runner import (
+    AGENTS_LOG,
+    DAEMON_CONTROL_MODULE,
     LISTENER_CONTROL_MODULE,
     LISTENER_STATUS_TIMEOUT,
     TRAIN_TARGET,
@@ -66,16 +77,21 @@ from autobot.tui.runner import (
     Runner,
     SubprocessRunner,
     Task,
+    daemon_status_argv,
+    launch_detached,
     listener_status_argv,
     module_available,
     spawn_function,
     train_argv,
 )
+from autobot.tui.server_state import BADGE_ROLES as SERVER_BADGE_ROLES
+from autobot.tui.server_state import badge as server_badge
 from autobot.tui.state import (
     BADGE_ROLES,
     State,
     candidate_exists,
     listener_state,
+    parse_daemon_status,
     parse_listener_status,
 )
 from autobot.tui.themes import PAIRS_NEEDED, PALETTES, next_theme
@@ -85,6 +101,12 @@ from autobot.wakeword.dataset import VOICE_DIR, VoiceDataset
 from autobot.wakeword.script import Prompt, build_script
 
 if TYPE_CHECKING:
+    from autobot.agents.gemini import Model
+    from autobot.agents.hearing import Hearing
+    from autobot.agents.weather_api import Lookup
+    from autobot.embedding import Embedder
+    from autobot.server.client import ServerClient
+    from autobot.server.watch import ServerWatch
     from autobot.wakeword.evaluate import KindScores, RealScores
 
 # Set these to try the interface against other directories (module docstring).
@@ -98,6 +120,8 @@ MIN_WIDTH = 72
 FRAME_MS = 100
 
 KEY_ESC = 27
+# Tab switches between the main menu and the face (AG-8).
+KEY_TAB = 9
 KEYS_ENTER = (curses.KEY_ENTER, 10, 13)
 KEYS_BACKSPACE = (curses.KEY_BACKSPACE, 127, 8)
 KEY_QUIT = curses.KEY_F10
@@ -106,6 +130,8 @@ KEYS_THEME = (ord("t"), ord("T"))
 
 # How often the main menu asks whether the listener runs, in seconds.
 LISTENER_POLL_SECONDS = 10.0
+# The daemon's socket, which the face reads (DK-6).
+DAEMON_SOCKET_PATH = Path("run/daemon.sock")
 
 SPINNER = "|/-\\"
 # What a masked field draws for each character of a secret.
@@ -122,6 +148,7 @@ HELP_LINES = (
     "Esc            go back one screen, or cancel a dialog",
     "F10            quit (also q on the main menu)",
     "T              the next colour theme: light, dark, sun",
+    "Tab            switch between the face and the main menu",
     "F1             this help",
     "",
     "Every change is written to the config file at once.",
@@ -174,6 +201,9 @@ class Services:
     # The listener's event stream, read by the live monitor:
     # `repo / run/listener.sock` unless given. Tests give a fake fed from a list.
     events: EventSource = field(default=None)  # type: ignore[assignment]
+    # The daemon's event stream, read by the face (DK-34):
+    # `repo / run/daemon.sock` unless given. Tests give a fake.
+    daemon: EventSource = field(default=None)  # type: ignore[assignment]
     # Scores a model file on the dataset's held-out recordings for a phrase
     # (the Candidate screen); tests give one that needs no model.
     score_real: Callable[[Path, VoiceDataset, str], RealScores] = score_real
@@ -184,22 +214,128 @@ class Services:
     spawn: Callable[[Callable[[], object]], FunctionTask] = spawn_function
     # The directory the model files are looked for under: `repo` unless given.
     models_root: Path = field(default=None)  # type: ignore[assignment]
-    # autobot's voice: renders (text, piper voice, models root) into a clip,
-    # locally; tests give a fake that loads no model.
-    voice: Callable[[str, str, Path], Clip] = synthesise
+    # The voices: renders (text, piper voice, models root) into a clip,
+    # locally, with each persona's voice of `[voices]` loaded once and kept
+    # (MO-5, MO-12); tests give a fake that loads no model.
+    voice: Callable[[str, str, Path], Clip] = VOICES
     # Connects to Google Cloud as the service account, or raises `GcpError`
     # (the Google Cloud screen); tests give a fake Google Cloud.
     gcp_connect: Callable[[Config, Path], GoogleCloud] = gcp_connect
     # Asks git whether it ignores the key file's path; tests give a fake.
     git_check_ignore: GitCheckIgnore = git_check_ignore
 
+    # Starts a local command detached, in a folder, and answers its one-line
+    # error, empty when it started (the camera agent); tests give a fake.
+    launch: Callable[[Sequence[str], Path], str] = field(default=None)  # type: ignore[assignment]
+    # The date and time on this machine (the time agent); tests give a fixed one.
+    wall_clock: Callable[[], datetime] = datetime.now
+    # The weather lookup (the weather agent): Google's Weather API unless
+    # given; tests give a fake that looks nothing up.
+    weather_lookup: Lookup = field(default=None)  # type: ignore[assignment]
+    # Makes the language model behind the question agent for a configuration:
+    # Gemini through the ADK unless given; tests give a fake model.
+    model: Callable[[Config, Path], Model] = field(default=None)  # type: ignore[assignment]
+    # Makes the local language model, the inference server's, for an agent
+    # whose model is `local` (IS-18): over `server_client` unless given.
+    local_model: Callable[[Config, Path], Model] = field(default=None)  # type: ignore[assignment]
+    # Transcribes what the owner says after an agent's own cue (the question
+    # agent), locally with faster-whisper; tests give a fake that loads no model.
+    hearing: Hearing = field(default=None)  # type: ignore[assignment]
+    # The inference server on the LAN (IS-23): the client that calls it and
+    # the watcher that keeps what was last learned of it. Both are built from
+    # the configuration by `connect_server` unless given; tests give fakes
+    # that open no socket and read no token.
+    server_client: ServerClient = field(default=None)  # type: ignore[assignment]
+    server_watch: ServerWatch = field(default=None)  # type: ignore[assignment]
+    # The sentence embeddings of the routing cascade's tier 2 (IS-17):
+    # `[server] embedding_model` under the models root, loaded from that
+    # path only, unless given; tests give a fake that loads no model.
+    embedder: Embedder = field(default=None)  # type: ignore[assignment]
+
+    def connect_server(self, config: Config) -> ServerWatch:
+        """The watcher of the inference server `[server]` names, built once.
+
+        With `[server] stt_enabled` the hearing asks the server first and
+        keeps the local model as its fallback (IS-4, IS-8).
+        """
+        if self.server_client is None:
+            from autobot.server.client import ServerClient
+
+            self.server_client = ServerClient(config.server, clock=self.clock)
+        if self.server_watch is None:
+            from autobot.server.watch import ServerWatch
+
+            self.server_watch = ServerWatch(
+                config.server, self.server_client, clock=self.clock, spawn=self.spawn
+            )
+        if self.local_model is None:
+            from autobot.agents.local_model import ServerModel
+
+            client = self.server_client
+            self.local_model = lambda config, repo: ServerModel(client)
+        if self.embedder is None:
+            from autobot.embedding import LocalEmbedder
+
+            self.embedder = LocalEmbedder(
+                self.models_root / config.server.embedding_model
+            )
+        if config.server.enabled and config.server.stt_enabled:
+            from autobot.agents.hearing import ServerHearing
+            from autobot.server.hints import build_hints
+
+            if not isinstance(self.hearing, ServerHearing):
+                self.hearing = ServerHearing(
+                    self.server_client,
+                    self.server_watch,
+                    self.hearing,
+                    build_hints(config),
+                )
+        return self.server_watch
+
+    def seams(self) -> Seams:
+        """What the agents reach the world through, for the face (`face.Seams`)."""
+        seams = Seams(
+            wall_clock=self.wall_clock,
+            launch=self.launch,
+            connect=self.gcp_connect,
+            weather=self.weather_lookup,
+            models={MODEL_GEMINI: self.model, MODEL_LOCAL: self.local_model},
+            hearing=self.hearing,
+            watch=self.server_watch,
+            server=self.server_client,
+            embedder=self.embedder,
+        )
+        if self.server_client is not None:
+            # The client's own registry, so that the face closes its requests.
+            seams.in_flight = self.server_client.in_flight
+        return seams
+
     def __post_init__(self) -> None:
+        if self.launch is None:
+            log = self.repo / AGENTS_LOG
+            self.launch = lambda argv, cwd: launch_detached(argv, cwd, log)
+        if self.weather_lookup is None:
+            from autobot.agents.weather_api import GoogleWeather
+
+            self.weather_lookup = GoogleWeather(
+                self.models_root if self.models_root is not None else self.repo
+            )
+        if self.model is None:
+            from autobot.agents.gemini import AdkModel
+
+            self.model = AdkModel
         if self.dataset is None:
             self.dataset = VoiceDataset(self.repo / VOICE_DIR)
         if self.events is None:
             self.events = EventStream(self.repo / SOCKET_PATH)
+        if self.daemon is None:
+            self.daemon = EventStream(self.repo / DAEMON_SOCKET_PATH)
         if self.models_root is None:
             self.models_root = self.repo
+        if self.hearing is None:
+            from autobot.agents.hearing import LocalHearing
+
+            self.hearing = LocalHearing(self.models_root)
 
 
 def default_services() -> Services:
@@ -444,6 +580,8 @@ class App:
         self.services = services
         self.config: Config = services.store.load()
         self.themes = themes
+        # What the NUC last learned of the inference server (IS-23).
+        self.server = services.connect_server(self.config)
         self.views: list[View] = []
         self.status = ""
         self.status_role = "normal"
@@ -451,6 +589,9 @@ class App:
         self.session_open = False
         # What `control status` last said; None before the first answer.
         self.listener_running: bool | None = None
+        # What the daemon's `control status` last said; None when not known.
+        self.daemon_running: bool | None = None
+        self._daemon_task: Task | None = None
         # Counts every view opened or closed, so a view can tell it was covered.
         self.changes = 0
         self._status_task: Task | None = None
@@ -526,6 +667,7 @@ class App:
             self.session_open,
             # Not known yet is not "down".
             self.listener_running is not False,
+            self.daemon_running is not False,
         )
 
     def poll_listener(self, *, now: bool = False) -> None:
@@ -535,6 +677,13 @@ class App:
         asks again when `now` is set or `LISTENER_POLL_SECONDS` have passed.
         """
         services = self.services
+        if self._daemon_task is not None:
+            answer = self._daemon_task.poll()
+            if answer is not None:
+                self._daemon_task = None
+                self.daemon_running = (
+                    parse_daemon_status(answer.output) if answer.ok else None
+                )
         if self._status_task is not None:
             result = self._status_task.poll()
             if result is None:
@@ -556,6 +705,22 @@ class App:
         self._status_task = services.runner.start(
             listener_status_argv(), cwd=services.repo, timeout=LISTENER_STATUS_TIMEOUT
         )
+        # The daemon is asked the same way, at the same pace (DK-34).
+        if (
+            services.module_available(DAEMON_CONTROL_MODULE)
+            and self._daemon_task is None
+        ):
+            self._daemon_task = services.runner.start(
+                daemon_status_argv(), cwd=services.repo, timeout=LISTENER_STATUS_TIMEOUT
+            )
+
+    def poll_server(self) -> None:
+        """One tick of the inference server's watcher; never blocks (IS-23).
+
+        Every frame, on every screen: the watcher asks only when its own
+        schedule says so, on a worker thread, and takes the answer later.
+        """
+        self.server.tick()
 
     # --- themes ---------------------------------------------------------------
 
@@ -603,6 +768,8 @@ class App:
             self.quit()
         elif key == KEY_HELP:
             self.message("Help", self.help_lines())
+        elif key == KEY_TAB and not self.typing():
+            self.switch_mode()
         elif view.key(key):
             pass
         elif key == KEY_ESC or key == ord("q"):
@@ -610,6 +777,21 @@ class App:
                 self.pop()
             else:
                 self.quit()
+
+    def switch_mode(self) -> None:
+        """Tab: from the main menu to the face, and from the face back (AG-8).
+
+        The main menu is configuration mode and the face is run mode. On any
+        other screen Tab does nothing: Esc leads back to the menu first.
+        """
+        from autobot.tui.screens.face import FaceScreen
+        from autobot.tui.screens.main import MainMenu
+
+        view = self.views[-1]
+        if isinstance(view, FaceScreen):
+            self.pop()
+        elif isinstance(view, MainMenu):
+            self.push(FaceScreen(self))
 
     def help_lines(self) -> list[str]:
         """What F1 shows: the top screen's own keys, then the general ones."""
@@ -645,6 +827,7 @@ class App:
     def frame(self, overlay: Callable[[Canvas], None] | None = None) -> int:
         """Draw one frame and wait up to `FRAME_MS` for a key; -1 when none came."""
         self._frames += 1
+        self.poll_server()
         if self.views:
             self.views[-1].tick()
         self.draw(overlay)
@@ -686,12 +869,21 @@ class App:
         canvas.put(0, width - len(right), right, theme.title)
         # The listener's state is on every screen, not only the main menu.
         state = self.state()
+        listener = f" {state.value.upper()} "
         canvas.put(
             0,
             len(title) + 2,
-            f" {state.value.upper()} ",
+            listener,
             getattr(theme, BADGE_ROLES[state]),
         )
+        # The inference server's state stands beside it (IS-23), where the
+        # line is wide enough for both and the host's name.
+        server = f" {server_badge(self.server)} "
+        at = len(title) + 2 + len(listener) + 1
+        if at + len(server) + 1 <= width - len(right):
+            canvas.put(
+                0, at, server, getattr(theme, SERVER_BADGE_ROLES[self.server.state])
+            )
 
         view = self.views[-1] if self.views else None
         frame = Rect(1, 0, height - 3, width)
@@ -751,24 +943,63 @@ class App:
         return rect.inset(1, 2)
 
     def message(self, title: str, lines: Sequence[str]) -> None:
-        """Show `lines` until Enter or Esc."""
+        """Show `lines` until Enter or Esc.
+
+        When they do not all fit the terminal, Up, Down, PgUp, PgDn, Home
+        and End scroll them, and the footer says so: nothing is cut off.
+        """
         footer = "Enter: OK"
-        width = max([len(title) + 4, len(footer), *(len(line) for line in lines)])
+        more = "Enter: OK   Up, Down: more ({first}-{last} of {count})"
+        width = max(
+            [len(title) + 4, len(more) + 2, *(len(line) for line in lines)]
+            if lines
+            else [len(title) + 4, len(footer)]
+        )
+        top = 0
+        visible = len(lines)
 
         def overlay(canvas: Canvas) -> None:
+            nonlocal top, visible
             inside = self._dialog(canvas, title, len(lines) + 2, width)
-            for row, line in enumerate(lines):
+            visible = max(1, inside.height - 2)
+            top = max(0, min(top, len(lines) - visible))
+            for row, line in enumerate(lines[top : top + visible]):
                 canvas.put_in(
                     inside, row, 0, fit(line, inside.width), canvas.theme.dialog
                 )
+            shown = footer
+            if len(lines) > visible:
+                shown = more.format(
+                    first=top + 1, last=min(len(lines), top + visible), count=len(lines)
+                )
             canvas.put_in(
-                inside, inside.height - 1, 0, footer, canvas.theme.dialog_selected
+                inside,
+                inside.height - 1,
+                0,
+                fit(shown, inside.width),
+                canvas.theme.dialog_selected,
             )
 
         while True:
             key = self.frame(overlay)
-            if key in (*KEYS_ENTER, KEY_ESC, KEY_QUIT, ord(" ")):
+            if key in (*KEYS_ENTER, KEY_ESC, KEY_QUIT):
                 return
+            page = max(1, visible - 1)
+            if key in (curses.KEY_DOWN, ord("j")):
+                top += 1
+            elif key in (curses.KEY_UP, ord("k")):
+                top = max(0, top - 1)
+            elif key in (curses.KEY_NPAGE, ord(" ")):
+                # Space leaves a message that fits, as it always has.
+                if len(lines) <= visible:
+                    return
+                top += page
+            elif key == curses.KEY_PPAGE:
+                top = max(0, top - page)
+            elif key == curses.KEY_HOME:
+                top = 0
+            elif key == curses.KEY_END:
+                top = len(lines)
 
     def confirm(
         self, title: str, lines: Sequence[str], *, default: bool = False

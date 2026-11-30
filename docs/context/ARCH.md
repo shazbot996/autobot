@@ -10,6 +10,12 @@ provenance:
   - run: schiele/0103
     at: 2026-11-27T17:25:51.252Z
     mode: revise
+  - written: schiele/edge-control-plane-step-3-and-leftovers
+    at: 2026-11-28T18:33:53Z
+    mode: revise
+  - written: schiele/build-the-configuration-board-plan
+    at: 2026-11-30T01:50:06Z
+    mode: revise
 ---
 
 # autobot — Architecture
@@ -65,18 +71,29 @@ The studio is built and its tests pass, and it has been run on the NUC with scra
   Speaking an agent's response is not built. Never a cloud service (`CN-2`).
 - **Terminal user interface (the application). Built.** A full-screen `curses` interface, `src/autobot/tui/`, opened by `make launch`. It is autobot's application, not a control panel beside one (TS-1, ADR 0006).
   - **A front.** It holds no configuration of its own, writes every setting to `config/autobot.toml`, and reaches the listener only through its control commands and its event stream.
-  - **The main screen** always shows where the listener stands, as one of *untrained*, *recording*, *candidate ready*, *installed* or *listener down* (`state.py`), with what the voice dataset holds.
-  - **The studio screens** come first in its menu:
+  - **The main screen** is the configuration board (CM-1 to CM-10). Its model is `board.py`, which does no drawing, and `screens/main.py` draws it.
+    - **The grid.** Five framed, numbered panels sit in a grid of two rows of three cells. Each panel has a title, a purpose line and its entries.
+    - **Keys.** All four arrow keys, and `h`, `j`, `k` and `l`, move the selection in two dimensions and never wrap. Home and End move within a panel, the digits 1 to 5 select a panel's first entry without opening it, Enter opens the selected entry, and F10, `q` or Escape quits. There is no Quit entry.
+    - **The state cell** is the sixth cell, titled State, and cannot be selected. It always shows where the listener stands, as one of *untrained*, *recording*, *candidate ready*, *installed*, *listener down* or *daemon down* (`state.py`), with what the voice dataset holds, the training line and the inference server's line.
+    - **The next step marker** is a bullet beside one entry: Host while the NUC has no name, Service while the listener is down, then Recording session, Train the model or Candidate as the studio's road goes, and nothing once a model is installed. The board opens on the marked entry, or on Recording session when nothing is marked, and returns to the entry it left from. Candidate shows the word *ready* and Service the word *down* when that is their state.
+  - **1 This NUC**: Host (naming this machine as the NUC) and Service (the systemd unit).
+  - **2 Sound**: Audio (devices, PipeWire's default microphone and speaker, a level meter, recording a test clip into the dataset) and Wake phrase (threshold, kind, model path, playing the acknowledgement).
+  - **3 Wake word** is the studio:
     - **Recording session**: one prompt at a time, resumable.
     - **Train the model**: the log of `make train-wakeword` as it runs.
     - **Candidate**: the candidate's figures on the held-out recordings beside the installed model's, with install and revert.
     - **Live monitor**: the listener's scores and wakes as they happen, and marks that save an utterance into the dataset.
     - **Dataset**: every clip, to play, delete, or export one as a test fixture.
-  - **The settings screens** follow: Audio (devices, PipeWire's default microphone and speaker, a level meter, recording a test clip into the dataset), Wake phrase (threshold, kind, model path, playing the acknowledgement), Service (the systemd unit) and Host (naming this machine as the NUC).
-  - **The last three entries** are reached from the same menu:
-    - **Face** is autobot in use: the ticker of the listener's transcripts, the eyes and their reactions, a microphone meter, the mouth meter, a summary panel and a detail panel. It runs one session at a time, from a wake, through the router, to an agent's experience. Its logic is in `face.py`, `face_ticker.py`, `face_reactions.py`, `face_meters.py`, `face_voice.py`, `router.py` and `echo.py`, and the drawing is in `screens/face.py`.
+  - **4 Agents**:
+    - **Agent editor** walks the agent tree and edits an agent's definition, never its code.
     - **Agent routing** lists, edits and tries the routing rules.
+    - **Word lists** edits the yes words, the no words and the global action keywords.
+    - **Reflexes, timing** opens the Reflexes and timing screen (`screens/reflexes.py`): the confirmation window and the session's idle listening time, which it edits, and the reflexes, which it lists.
+  - **5 Connections**:
+    - **Deck** runs the daemon and keeps the list of the household's devices the deck admits.
     - **Google Cloud** walks the owner through connecting autobot to the Google Cloud project as its own service account, in eight steps (Project, APIs, Service account, Key, Secret Manager, Gemini, Rate limits, Cloud Storage). It shows the `gcloud` commands that fix what is missing and writes them as scripts under `run/gcp/`, which only the owner runs.
+    - **Inference server** (`screens/server.py`) is read-only: the server watcher's one line and the address `[server] url` names. It is a placeholder until the inference server spec says what the screen shows.
+  - **The face** is not an entry of the board: Tab on the board opens it, and Tab or Escape leaves it. It is autobot in use: the ticker of the listener's transcripts, the eyes and their reactions, a microphone meter, the mouth meter, a summary panel and a detail panel. It runs one session at a time, from a wake, through the router, to an agent's experience. Its logic is in `face.py`, `face_ticker.py`, `face_reactions.py`, `face_meters.py`, `face_voice.py`, `router.py` and `echo.py`, and the drawing is in `screens/face.py`.
   - **Drawing.** It is drawn like a mid-90s bulletin board in one of three themes, *light*, *dark* and *sun*; `T` switches.
   - **NUC only.** The recording session, the live monitor, the install, and the face's microphone meter, speech and echo refuse to run on any machine but the NUC.
 - **Google Cloud connection. Built for configuration only.** `src/autobot/gcp/` is autobot's side of Google Cloud. It does no drawing, and the Google Cloud screen draws it. It has six modules:
@@ -184,7 +201,7 @@ Either way the listener's output goes to `run/listener.log`. The unit is rendere
 8. **Candidate and install**: a training run's output, `models/wakeword/candidate.onnx` with `candidate.json`, in; the installed model at the phrase's model path and three lines of `config/autobot.toml` out, through `src/autobot/wakeword/install.py` and only on the owner's confirmation. Governed by the same spec (TS-8).
 9. **Runtime control**: the subcommands of `python -m autobot.listener.control` (`up`, `down`, `status`, `logs`, `snapshot`, `hold`, `install`, `uninstall`, `enable`, `disable`). The `Makefile` and the terminal user interface both go through them, so there is one implementation of starting and stopping the listener. The socket stays one-way, and two commands are how the interface asks the running listener for something:
    - **`snapshot`.** `snapshot --stretch ID` and `snapshot --buffer` are how the live monitor gets audio out of the listener. The command writes `run/snapshot.request`, signals the listener with `SIGUSR1`, and waits up to five seconds for `run/snapshot.wav`, or for the listener's one-line reason in `run/snapshot.error`.
-   - **`hold`.** `hold --seconds S` is how the face keeps the listener from hearing what it plays. The command writes `run/hold.request`, signals the listener with `SIGUSR2`, and waits up to five seconds for the listener to take it.
+   - **`hold`.** `hold --seconds S` is how the face keeps the listener from hearing what it plays. The command writes the request as a file of its own in `run/listener.requests/`, signals the listener with `SIGUSR2`, and waits up to five seconds for the listener to take it, which it does by removing the file. `session keep` and `session close` go the same way (`SCHEMA.md`, "Request hand-off").
 10. **Google Cloud**: autobot and Google Cloud meet only through the `GoogleCloud` protocol in `src/autobot/gcp/client.py`. `connect` is the only way to get one, and it gives one only as the service account `[gcp] service_account`, through its key at `[gcp] credentials_file`. Every check, the model list and the store of a secret go through it, which is why they are tested against the fake in `tests/gcp/gcp_fakes.py`. What changes the project crosses this seam only as text: the `gcloud` commands of `src/autobot/gcp/commands.py`, which the owner runs. Governed by [autobot-google-cloud-configuration-screen-SPEC.md](../specs/active/autobot-google-cloud-configuration-screen-SPEC.md).
 
 The wall UI seam of earlier versions of this document is withdrawn with the part (ADR 0006).
@@ -194,10 +211,11 @@ The wall UI seam of earlier versions of this document is withdrawn with the part
 - **Resolved.** The question of whether the rules layer reads `run/listener.sock` as a separate process or is loaded into the listener is gone, because the code answers it. The rules run inside the interface's process, and the face's router reads the socket. The rules-layer part and seam 3 now say so.
 - **Resolved.** The question of where the rules layer and the agents appear in the interface is gone, because the code answers it. They appear in the Face and Agent routing entries of the main menu. The agents spec's Agent editor, agent tree and Tab modes are recorded as specified and not built, because the menu still has Face as an item and no `src/autobot/agents/` exists.
 - **Resolved.** The Google Cloud connection is recorded as a part of its own and as seam 10, as the Google Cloud screen spec asks of this document. Gemini is still recorded as not built, because no agent calls it yet.
+- **Resolved.** The entry that `AGENTS.md`'s list of screens left out Face and Agent routing is gone. `AGENTS.md` now lists the configuration board's five panels with their entries, Agent routing among them, and says the face is reached by Tab and is not an entry.
 
 ## Changes needed elsewhere
 
-- **AGENTS.md.** Its list of the interface's screens names the studio and settings screens and Google Cloud, but not Face or Agent routing, which the main menu has. It also omits the `hold` control command.
+- **AGENTS.md.** It omits the `hold` control command.
 - **docs/specs/active/autobot-agents-and-the-agent-tree-SPEC.md.** Its `describes` names `src/autobot/agents/**`, which does not exist yet. The Face is still a menu item reached without Tab, and the echo is the only agent in the router's table.
 
 ## Open Questions

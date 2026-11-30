@@ -11,13 +11,23 @@ the repository (`run/`, `models/`, the config file itself).
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from autobot.tones import (
+    DEFAULT_NOTES,
+    DEFAULT_SOUND,
+    DEFAULT_VOLUME,
+    SOUNDS,
+    note_complaint,
+)
 
 CONFIG_ENV_VAR = "AUTOBOT_CONFIG"
 DEFAULT_CONFIG_PATH = Path("config/autobot.toml")
@@ -33,9 +43,48 @@ WAKE_PHRASE_KINDS = (KIND_TEXT_MATCH, KIND_OPENWAKEWORD, KIND_SHERPA_KWS)
 # The colour themes of the terminal user interface, in the order `T` cycles them.
 TUI_THEMES = ("light", "dark", "sun")
 
-# The agents a routing rule can hand a command to. The echo is the first.
+# The agents a routing rule can hand a command to, each defined by one
+# `[[agents]]` table (AG-1). The echo is the first.
 AGENT_ECHO = "echo"
-ROUTE_AGENTS = (AGENT_ECHO,)
+AGENT_QUESTION = "question"
+AGENT_WEATHER = "weather"
+AGENT_TIME = "time"
+AGENT_CAMERA = "camera"
+AGENT_INTRODUCE = "introduce"
+# Mother, the core agent: the conversation the owner falls through to when
+# no route is admitted, or asks for by name (IS-19, MO-1). She is Tier 2;
+# autobot's own voice, the reflexes and the commands are Tier 1 (MO-2).
+AGENT_MOTHER = "mother"
+# What the core agent was named before it was Mother: refused, with a hint.
+_OLD_CORE_NAME = "core"
+ROUTE_AGENTS = (
+    AGENT_ECHO,
+    AGENT_QUESTION,
+    AGENT_WEATHER,
+    AGENT_TIME,
+    AGENT_CAMERA,
+    AGENT_INTRODUCE,
+    AGENT_MOTHER,
+)
+# The mode the `forecast` rule hands the weather agent (AG-7).
+MODE_FORECAST = "forecast"
+
+# The model behind an agent (IS-18): none (code only), the inference server's
+# language model, or Gemini as the service account.
+MODEL_NONE = "none"
+MODEL_LOCAL = "local"
+MODEL_GEMINI = "gemini"
+AGENT_MODELS = (MODEL_NONE, MODEL_LOCAL, MODEL_GEMINI)
+
+# The type of an agent's parameter, or of a tool's (IS-18, IS-21).
+PARAMETER_TYPES = ("string", "integer", "number", "boolean")
+# A parameter's or a tool's name: lower-case letters, digits and underscores.
+_SLOT_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+
+# The server's speech-to-text compute types that Turing has (IS-10).
+STT_COMPUTE_TYPES = ("int8_float16", "float16")
+# The language model runtimes the server can reach (IS-10).
+SERVER_RUNTIMES = ("ollama",)
 
 # The Gemini API the `question` agent calls (GC-11): Vertex AI, as the service
 # account, or the Gemini Developer API, with an API key kept as a secret.
@@ -51,6 +100,8 @@ SERVICE_ACCOUNT_DOMAIN = ".iam.gserviceaccount.com"
 _PROJECT_ID = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]")
 # A region, as `us-east5` or `northamerica-northeast1`.
 _REGION = re.compile(r"[a-z]+(-[a-z]+)+[0-9]+")
+# The location that serves a model from Google's whole network, not one region.
+GLOBAL_LOCATION = "global"
 # A model's id, as it stands in a request: `gemini-2.5-flash`.
 _MODEL_ID = re.compile(r"[a-z0-9][a-z0-9._-]{1,62}")
 _SERVICE_ACCOUNT = re.compile(
@@ -77,6 +128,9 @@ class AudioConfig:
     output_device: DeviceSpec
     sample_rate: int = 16000
     frame_ms: int = 80
+    # The microphone before echo cancellation, read only by `make echo-check`
+    # to measure the canceller against (EC-4); empty when unset.
+    raw_input_device: DeviceSpec = ""
 
     @property
     def frame_samples(self) -> int:
@@ -101,9 +155,78 @@ class WakePhraseConfig:
 
 
 @dataclass(frozen=True)
-class AckConfig:
-    text: str = "Yes?"
-    voice: str = "en_US-joe-medium"
+class TonesConfig:
+    """The `[tones]` table: the tones autobot plays for his own steps (`autobot.tones`).
+
+    `sound` is the timbre every tone is played in; `notes` the pair (A, B)
+    that each verb plays in its own order: `open` A B, `close` B A, `heard`
+    A. `volume` is the loudest sample, as a share of full scale.
+    """
+
+    sound: str = DEFAULT_SOUND
+    notes: tuple[str, str] = DEFAULT_NOTES
+    volume: float = DEFAULT_VOLUME
+
+
+# The personas: who speaks (MO-5). autobot himself, Tier 1, is `reflex`;
+# Mother, Tier 2, is `mother`. Both must be named in `[voices]`.
+PERSONA_REFLEX = "reflex"
+PERSONA_MOTHER = "mother"
+REQUIRED_PERSONAS = (PERSONA_REFLEX, PERSONA_MOTHER)
+# A persona's name, as a key of `[voices]`.
+_PERSONA_NAME = re.compile(r"[a-z][a-z0-9_]*")
+# A piper voice: `<ll>_<CC>-<name>-<quality>`, as `en_US-joe-medium`.
+_PIPER_VOICE = re.compile(r"[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z_]+")
+DEFAULT_VOICES = (
+    (PERSONA_REFLEX, "en_US-joe-medium"),
+    (PERSONA_MOTHER, "en_US-lessac-medium"),
+)
+
+
+@dataclass(frozen=True)
+class VoicesConfig:
+    """The `[voices]` table: each persona and the piper voice it speaks in (MO-5).
+
+    An agent names a persona, not a file, so changing a persona's voice
+    is one edit. No two personas share a voice: the change of voice is
+    what makes the boundary between the tiers audible.
+    """
+
+    # (persona, piper voice), in the file's order.
+    personas: tuple[tuple[str, str], ...] = DEFAULT_VOICES
+
+    def voice(self, persona: str) -> str:
+        """The piper voice of `persona`; KeyError when `[voices]` does not name it."""
+        for name, voice in self.personas:
+            if name == persona:
+                return voice
+        raise KeyError(persona)
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The personas, in the file's order."""
+        return tuple(name for name, _ in self.personas)
+
+    @property
+    def reflex(self) -> str:
+        """autobot's own voice: the side tasks' answers and his own lines."""
+        return self.voice(PERSONA_REFLEX)
+
+    @property
+    def mother(self) -> str:
+        """Mother's voice."""
+        return self.voice(PERSONA_MOTHER)
+
+
+@dataclass(frozen=True)
+class TimingConfig:
+    """The `[timing]` table: timings tuned once the face is running (MO-12)."""
+
+    # The silence Mother waits for before she takes a later turn, in seconds.
+    turn_quiet_seconds: float = 1.2
+    # The budget for her first spoken word after the owner stops speaking,
+    # in seconds (IS-4). A turn over it is a detail line, not an error.
+    first_word_budget_seconds: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -120,10 +243,311 @@ class RouteConfig:
     command: str
     # One of `ROUTE_AGENTS`.
     agent: str
+    # A word the agent receives with the command, as a parameter (AG-7):
+    # `forecast` on a weather rule. Empty when the rule carries none.
+    mode: str = ""
+    # Phrases that mean the same as the command, for the semantic match of
+    # the cascade's tier 2 (IS-17). Empty when the rule has none.
+    examples: tuple[str, ...] = ()
 
 
-# The rules when the file has no `[[routes]]`: "echo" runs the echo.
-DEFAULT_ROUTES = (RouteConfig(command="echo", agent=AGENT_ECHO),)
+# The rules when the file has no `[[routes]]`, in the order of the tree:
+# one per agent, and the aliases `forecast` and `cameras` (AG-7).
+DEFAULT_ROUTES = (
+    # Asking for Mother by name comes first (MO-14).
+    RouteConfig(command="mother", agent=AGENT_MOTHER),
+    RouteConfig(command="question", agent=AGENT_QUESTION),
+    RouteConfig(command="weather", agent=AGENT_WEATHER),
+    RouteConfig(command="forecast", agent=AGENT_WEATHER, mode=MODE_FORECAST),
+    RouteConfig(command="time", agent=AGENT_TIME),
+    RouteConfig(command="camera", agent=AGENT_CAMERA),
+    RouteConfig(command="cameras", agent=AGENT_CAMERA),
+    RouteConfig(command="introduce", agent=AGENT_INTRODUCE),
+    RouteConfig(command="echo", agent=AGENT_ECHO),
+)
+
+# The built-in actions a reflex can name (EC-8). The action's code is
+# autobot's own; a `[[reflexes]]` entry only names it.
+REFLEX_CANCEL = "cancel"
+REFLEX_PROGRESS = "progress"
+REFLEX_QUIET = "quiet"
+REFLEX_REPEAT = "repeat"
+REFLEX_SERVER = "server"
+REFLEX_ACTIONS = (
+    REFLEX_CANCEL,
+    REFLEX_PROGRESS,
+    REFLEX_QUIET,
+    REFLEX_REPEAT,
+    REFLEX_SERVER,
+)
+
+
+@dataclass(frozen=True)
+class ReflexConfig:
+    """One reflex: the wake phrase and `phrase`, said alone, runs `action` (EC-6)."""
+
+    # The words said after the wake phrase.
+    phrase: str
+    # One of `REFLEX_ACTIONS`.
+    action: str
+
+
+# The reflexes when the file has no `[[reflexes]]`: the five of EC-8. Each
+# acts at once: a reflex never asks first.
+DEFAULT_REFLEXES = (
+    ReflexConfig(phrase="cancel", action=REFLEX_CANCEL),
+    ReflexConfig(phrase="check progress", action=REFLEX_PROGRESS),
+    ReflexConfig(phrase="stop talking", action=REFLEX_QUIET),
+    ReflexConfig(phrase="repeat that", action=REFLEX_REPEAT),
+    ReflexConfig(phrase="server status", action=REFLEX_SERVER),
+)
+
+# The most seconds a session timing may be set to (EC-9).
+SESSION_SECONDS_MAX = 60.0
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    """The shared timings of a session: the `[session]` table (EC-9)."""
+
+    # How long the session listens for a command before it ends.
+    idle_seconds: float = 5.0
+
+
+# The weather agent's API key, as a secret in Secret Manager (GC-9).
+DEFAULT_WEATHER_SECRET = "autobot-weather-api-key"
+
+# The settings an agent owns, beyond the keys every definition has. A key
+# of one agent is refused on another, by name.
+AGENT_SETTINGS: Mapping[str, tuple[str, ...]] = {
+    AGENT_WEATHER: ("zip_code", "daily_limit", "minute_limit", "secret"),
+    AGENT_CAMERA: ("folder", "commands"),
+    AGENT_MOTHER: ("stays",),
+}
+# How long an agent's answer stays on the screen after it has finished, in
+# seconds, when its definition does not say; and the most it may be set to.
+DEFAULT_LINGER_SECONDS = 3.0
+LINGER_SECONDS_MAX = 60.0
+# The keys of every `[[agents]]` table.
+_AGENT_KEYS = (
+    "name",
+    "description",
+    "prompt",
+    "listening",
+    "voice",
+    "model",
+    "fallback",
+    "parameters",
+    "tools",
+    "pages",
+    "linger_seconds",
+)
+# A zip code: five digits.
+_ZIP_CODE = re.compile(r"[0-9]{5}")
+# A Secret Manager secret's id.
+_SECRET_ID = re.compile(r"[A-Za-z0-9_-]{1,255}")
+
+# An allowed value of a parameter, of the parameter's type.
+type ParameterValue = str | int | float | bool
+
+
+@dataclass(frozen=True)
+class ParameterConfig:
+    """One named slot of an agent or a tool: `[[agents.parameters]]` (IS-18)."""
+
+    name: str
+    # One of `PARAMETER_TYPES`.
+    type: str = "string"
+    # The values it may take; empty when any value of its type will do.
+    values: tuple[ParameterValue, ...] = ()
+    required: bool = False
+
+
+@dataclass(frozen=True)
+class ToolConfig:
+    """One tool an agent's model may call, run on the NUC: `[[agents.tools]]` (IS-21)."""
+
+    name: str
+    description: str = ""
+    parameters: tuple[ParameterConfig, ...] = ()
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    """One agent's definition: one `[[agents]]` table (AG-1).
+
+    The definition is data the owner edits; the agent's code is not in it.
+    The settings an agent owns (`AGENT_SETTINGS`) keep their defaults on
+    every other agent, where they mean nothing.
+    """
+
+    # One of `ROUTE_AGENTS`.
+    name: str
+    # What the agent is for, in a sentence or two.
+    description: str = ""
+    # The prompt wrapped around the owner's words, for an agent that calls a
+    # language model; the written script of the `introduce` agent.
+    prompt: str = ""
+    # Whether the face listens while the agent's running view is shown (AG-15).
+    listening: bool = True
+    # The persona the agent speaks as: a key of `[voices]` (MO-6).
+    voice: str = PERSONA_REFLEX
+    # The model behind the agent, one of `AGENT_MODELS` (IS-18).
+    model: str = MODEL_NONE
+    # What the agent falls back to, in order, when its model cannot answer:
+    # entries of `AGENT_MODELS` and, last only, a line the agent says.
+    fallback: tuple[str, ...] = ()
+    # The named slots a route fills for the agent (IS-18).
+    parameters: tuple[ParameterConfig, ...] = ()
+    # The tools its model may call; the NUC runs them (IS-21).
+    tools: tuple[ToolConfig, ...] = ()
+    # The pages the agent may show in the deck's projection: `https` URLs on
+    # the house's own network, and no others (DK-32).
+    pages: tuple[str, ...] = ()
+    # How long the agent's answer stays on the screen once it has finished,
+    # in seconds, before the session goes home to the map; 0 goes at once.
+    linger_seconds: float = DEFAULT_LINGER_SECONDS
+    # mother: whether her session stays with her until the owner says a home
+    # word or cancels; off, it ends after `[server] core_listen_seconds`
+    # without a turn.
+    stays: bool = False
+    # weather: the location, five digits; empty until the owner sets it.
+    zip_code: str = ""
+    # weather: the agent's own cap on its lookups (GC-10 is the backstop).
+    daily_limit: int = 100
+    minute_limit: int = 10
+    # weather: the Secret Manager secret holding the API key. Only the name is
+    # configuration; the key is never in this file.
+    secret: str = DEFAULT_WEATHER_SECRET
+    # camera: the folder, relative to the repository root, the commands run in.
+    folder: str = "assistant"
+    # camera: the local commands, one a line, started in order.
+    commands: str = ""
+
+
+# The question agent's prompt: it asks for the two parts of AG-4 in the shape
+# the agent's code takes apart.
+QUESTION_PROMPT = """\
+You are autobot, a voice assistant on the owner's computer at home. The owner
+asks you a question out loud, and you answer it in two parts.
+The summary is read aloud: one to three short sentences in plain words, easy
+to hear, with no lists, symbols or markup.
+The detail is shown on a small text screen: a few short lines of plain text,
+at most forty characters each, with the facts the summary leaves out.
+Reply with one JSON object and nothing else, in this shape:
+{"summary": "...", "detail": ["...", "..."]}
+"""
+
+# The introduce agent's script, read aloud as it stands.
+INTRODUCE_SCRIPT = """\
+Hi, I'm autobot, a voice assistant that lives on this computer.
+Say my name, then a command, and I hand it to one of my agents.
+I listen and speak right here, so your voice never leaves the house.
+When you ask me a question, only the words I heard go out to a language model.
+Say cancel at any time to go back a step.
+"""
+
+# Mother's personality: the core agent's system prompt (IS-19, MO-3). It
+# names her as Mother, sets her register (MO-19), and asks for every answer
+# in two parts, which AG-4's summary and detail carry (MO-27).
+MOTHER_PROMPT = """\
+You are Mother, the part of autobot that the owner talks with when no
+command fits. You talk with the owner out loud, one turn at a time, and
+remember what was said earlier in the conversation.
+Answer every time in two parts. The first is a narrative to be spoken
+aloud: one to three short, calm sentences in plain words, with no lists,
+symbols or markup. The second is the content to show on your screen beside
+it: a few short lines, or nothing when the narrative says it all. The
+narrative is the summary and the content is the detail.
+Stay level and plain. Use no catchphrases and make no references to films.
+When a question needs more knowledge or reasoning than you have, hand it to
+one of the agents you are given, with the question that agent should get.
+"""
+# What the core agent says when neither the server nor Gemini can answer.
+CORE_AWAY_LINE = "the server is away"
+
+# The camera agent's commands: the proxy server, then the browser.
+CAMERA_COMMANDS = """\
+make fourway-server
+make fourway
+"""
+
+# The definitions used for any agent the file does not define.
+DEFAULT_AGENTS = (
+    AgentConfig(
+        name=AGENT_ECHO,
+        description="Records five seconds of your voice and plays it back.",
+        linger_seconds=2.0,
+    ),
+    AgentConfig(
+        name=AGENT_QUESTION,
+        description=(
+            "Asks a language model your question and answers with a spoken "
+            "summary and the details on the screen."
+        ),
+        prompt=QUESTION_PROMPT,
+        model=MODEL_GEMINI,
+        # An answer with lines to read: it stays a while.
+        linger_seconds=10.0,
+    ),
+    AgentConfig(
+        name=AGENT_WEATHER,
+        description=(
+            "Says today's weather for your zip code; the forecast command "
+            "gives the days ahead."
+        ),
+        # The day's table is read, not only heard.
+        linger_seconds=8.0,
+    ),
+    AgentConfig(
+        name=AGENT_TIME,
+        description="Says the time from this computer's clock.",
+        linger_seconds=2.0,
+    ),
+    AgentConfig(
+        name=AGENT_CAMERA,
+        description=(
+            "Opens the camera application, with the four outside cameras, "
+            "in Firefox on the NUC."
+        ),
+        commands=CAMERA_COMMANDS,
+        linger_seconds=2.0,
+    ),
+    AgentConfig(
+        name=AGENT_INTRODUCE,
+        description="autobot introduces himself and says how he works.",
+        prompt=INTRODUCE_SCRIPT,
+        linger_seconds=2.0,
+    ),
+    AgentConfig(
+        name=AGENT_MOTHER,
+        description=(
+            "Mother: the part of autobot you talk with when no command matches, "
+            "or when you ask for her by name."
+        ),
+        prompt=MOTHER_PROMPT,
+        listening=True,
+        voice=PERSONA_MOTHER,
+        model=MODEL_LOCAL,
+        fallback=(MODEL_GEMINI, CORE_AWAY_LINE),
+        # She stays until the owner goes home or cancels.
+        stays=True,
+    ),
+)
+
+
+@dataclass(frozen=True)
+class WordsConfig:
+    """The shared word lists of the `[words]` table (AG-14).
+
+    A word stands in one list only.
+    """
+
+    # The global action keywords, checked before the rules.
+    actions: tuple[str, ...] = ("cancel",)
+    # The home words: said alone in a session, at any step, they end it and
+    # take the screen home to the map, whatever runs (Mother included).
+    home: tuple[str, ...] = ("go back", "go home")
 
 
 @dataclass(frozen=True)
@@ -158,6 +582,11 @@ class GcpConfig:
     # until one is chosen on the Gemini step. A cap on a quota that is counted
     # per model is for this model unless its entry names another.
     gemini_model: str = ""
+    # Where Vertex AI serves `gemini_model`: `global`, or a region such as
+    # `us-east5`. The newer Gemini models are served only at `global`, and a
+    # model asked for in a region that does not serve it answers 404. Quotas
+    # are still compared in `region`.
+    gemini_location: str = GLOBAL_LOCATION
     # The Cloud Storage buckets autobot is meant to use; none yet (GC-12).
     buckets: tuple[str, ...] = ()
     quotas: tuple[QuotaConfig, ...] = ()
@@ -169,17 +598,180 @@ class GcpConfig:
 
 
 @dataclass(frozen=True)
+class ServerConfig:
+    """The GPU inference server on `GAMEON1`, and how the NUC reaches it (IS-3).
+
+    The NUC reads the address, the token file, the timeouts, the poll
+    intervals and the thresholds; the server reads its hostname and its
+    models from the same table.
+    """
+
+    # Whether the NUC looks for the server at all.
+    enabled: bool = True
+    # Whether what is said inside a session is sent to the server to be
+    # transcribed (IS-8). Off until `CONSTRAINTS.md` `CN-1` is amended to
+    # allow speech-to-text on the owner's other machine in the house: until
+    # then every transcript is the NUC's own.
+    stt_enabled: bool = False
+    # Whether Mother's sentences are sent to the server to be spoken in its
+    # voice (MV-9). Off: every line is piper's, on this machine.
+    tts_enabled: bool = False
+    # The server's base URL, `http://host:port`; the port is what it binds.
+    url: str = "http://gameon1.lan:8300"
+    # The shared bearer token's file on the NUC, relative to the repository
+    # root. Only the path is configuration: the file is a secret (IS-13).
+    token_file: str = "secrets/server-token"
+    # The hostname the server refuses to run anywhere but (IS-25).
+    hostname: str = "GAMEON1"
+    # The timeouts of each call, in seconds (IS-4).
+    health_timeout: float = 1.0
+    stt_timeout_base: float = 0.5
+    stt_timeout_per_second: float = 0.25
+    # Mother's voice (MV-16): the first chunk of a sentence must come within
+    # the base, the whole sentence within the base plus so much a character,
+    # and no gap between two chunks may be longer than the chunk timeout.
+    tts_timeout_base: float = 0.5
+    tts_timeout_per_char: float = 0.01
+    tts_chunk_timeout: float = 0.5
+    route_timeout: float = 1.5
+    chat_first_token_timeout: float = 3.0
+    chat_timeout: float = 30.0
+    # How often `/health` is polled, in seconds: while up, and the back-off
+    # from the least to the most while down (IS-23).
+    poll_up_seconds: float = 5.0
+    poll_down_min_seconds: float = 5.0
+    poll_down_max_seconds: float = 60.0
+    # The confidence each routing tier must reach to be admitted (IS-17).
+    tier2_threshold: float = 0.6
+    tier3_threshold: float = 0.7
+    # The most characters of hints sent with a transcription (IS-16).
+    hint_chars: int = 500
+    # The most rounds of tool calls in one turn (IS-21).
+    tool_rounds: int = 3
+    # How long, in seconds, the core agent waits for the next turn (IS-19).
+    core_listen_seconds: float = 10.0
+    # The server's speech-to-text model, relative to its checkout (IS-10).
+    stt_model: str = "models/faster-whisper/large-v3-turbo"
+    # The text-to-speech engine's directory on the server, relative to its
+    # checkout; a profile may name another (MV-18).
+    tts_model: str = "models/kokoro/v1.0"
+    # One of `STT_COMPUTE_TYPES`.
+    stt_compute_type: str = "int8_float16"
+    # The language model, as the runtime names it; empty until
+    # `make server-eval` has chosen one (IS-26).
+    llm_model: str = ""
+    # The language model's context, in tokens.
+    llm_context: int = 8192
+    # One of `SERVER_RUNTIMES`, reached at `runtime_url` on the server only.
+    runtime: str = "ollama"
+    runtime_url: str = "http://127.0.0.1:11434"
+    # The NUC's tier 2 embedding model: the int8 ONNX file of
+    # all-MiniLM-L6-v2, relative to the repository root, with its
+    # `tokenizer.json` beside it (IS-17).
+    embedding_model: str = "models/embedding/all-MiniLM-L6-v2/model_int8.onnx"
+
+    @property
+    def token_path(self) -> Path:
+        """The absolute path of the token file."""
+        return resolve_repo_path(self.token_file)
+
+    @property
+    def embedding_path(self) -> Path:
+        """The absolute path of the embedding model."""
+        return resolve_repo_path(self.embedding_model)
+
+    @property
+    def host(self) -> str:
+        """The host part of `url`."""
+        return urlsplit(self.url).hostname or ""
+
+    @property
+    def port(self) -> int:
+        """The port of `url`: the one the server binds."""
+        return urlsplit(self.url).port or 0
+
+
+# The deck's port when the file names none: above the privileged ones, so
+# that a plain user unit binds it (DK-4).
+DEFAULT_DECK_PORT = 8443
+# The names the deck is served under, and its certificate is made for (DK-38).
+DEFAULT_DECK_HOSTNAMES = ("branch.local", "branch.lan")
+# The session of the NUC's own microphone and speaker; a device's is its MAC.
+ROOM = "room"
+
+
+@dataclass(frozen=True)
+class DeckConfig:
+    """The deck: the browser console the daemon serves on the LAN (DK-4)."""
+
+    port: int = DEFAULT_DECK_PORT
+    hostnames: tuple[str, ...] = DEFAULT_DECK_HOSTNAMES
+
+
+@dataclass(frozen=True)
+class DeviceConfig:
+    """One of the household's devices the deck admits, by its MAC (DK-8)."""
+
+    # As the file has it; `normalise_mac` gives what it is compared by.
+    mac: str
+    # What the device is called on the Deck screen.
+    label: str = ""
+    # Who uses it: travels in the `Launch` (DK-10). Empty for the owner.
+    person: str = ""
+
+    @property
+    def key(self) -> str:
+        """The MAC, normalised: the device's session key and its listener source."""
+        return normalise_mac(self.mac)
+
+
+def normalise_mac(text: str) -> str:
+    """A MAC address without its separators, in lower case: `aabbccddeeff`."""
+    return re.sub(r"[:.\-\s]", "", text).lower()
+
+
+@dataclass(frozen=True)
 class Config:
     host: HostConfig
     audio: AudioConfig
     wake_phrases: tuple[WakePhraseConfig, ...]
-    ack: AckConfig
+    # The tones autobot plays for his own steps (`autobot.tones`).
+    tones: TonesConfig = TonesConfig()
+    # The personas and their voices (MO-5).
+    voices: VoicesConfig = VoicesConfig()
+    timing: TimingConfig = TimingConfig()
     tui: TuiConfig = TuiConfig()
     # The routing rules, in the order they are tried.
     routes: tuple[RouteConfig, ...] = DEFAULT_ROUTES
     gcp: GcpConfig = GcpConfig()
+    # The agents' definitions: the file's, in its order, then the default of
+    # every agent it does not define.
+    agents: tuple[AgentConfig, ...] = DEFAULT_AGENTS
+    words: WordsConfig = WordsConfig()
+    server: ServerConfig = ServerConfig()
+    # The reflexes, in the file's order (EC-6).
+    reflexes: tuple[ReflexConfig, ...] = DEFAULT_REFLEXES
+    session: SessionConfig = SessionConfig()
+    deck: DeckConfig = DeckConfig()
+    # The devices the deck admits, in the file's order (DK-8).
+    devices: tuple[DeviceConfig, ...] = ()
     # The file the configuration was loaded from; None when built from a mapping.
     path: Path | None = None
+
+    def agent(self, name: str) -> AgentConfig:
+        """The definition of the agent `name`; KeyError when there is none."""
+        for definition in self.agents:
+            if definition.name == name:
+                return definition
+        raise KeyError(name)
+
+    def device(self, mac: str) -> DeviceConfig | None:
+        """The device whose MAC is `mac`, in any case and with any separators; None when unlisted."""
+        key = normalise_mac(mac)
+        for device in self.devices:
+            if device.key == key:
+                return device
+        return None
 
 
 @cache
@@ -230,7 +822,27 @@ def load_config(path: str | Path | None = None) -> Config:
 def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config:
     """Validate parsed TOML and build the `Config`. Messages name the offending key."""
     _reject_unknown(
-        data, "", ("host", "audio", "wake_phrases", "ack", "tui", "routes", "gcp")
+        data,
+        "",
+        (
+            "host",
+            "audio",
+            "wake_phrases",
+            "ack",
+            "tones",
+            "tui",
+            "routes",
+            "gcp",
+            "agents",
+            "words",
+            "server",
+            "reflexes",
+            "session",
+            "voices",
+            "timing",
+            "deck",
+            "devices",
+        ),
     )
 
     host_table = _table(data, "host", required=False)
@@ -241,13 +853,24 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
     _reject_unknown(
         audio_table,
         "audio",
-        ("input_device", "output_device", "sample_rate", "frame_ms"),
+        (
+            "input_device",
+            "output_device",
+            "sample_rate",
+            "frame_ms",
+            "raw_input_device",
+        ),
     )
     audio = AudioConfig(
         input_device=_device(audio_table, "input_device"),
         output_device=_device(audio_table, "output_device"),
         sample_rate=_positive_int(audio_table, "audio", "sample_rate", default=16000),
         frame_ms=_positive_int(audio_table, "audio", "frame_ms", default=80),
+        raw_input_device=(
+            _device(audio_table, "raw_input_device")
+            if "raw_input_device" in audio_table
+            else ""
+        ),
     )
     if audio.sample_rate * audio.frame_ms % 1000:
         raise ConfigError(
@@ -257,12 +880,14 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
 
     wake_phrases = _wake_phrases(data)
 
-    ack_table = _table(data, "ack", required=False)
-    _reject_unknown(ack_table, "ack", ("text", "voice"))
-    ack = AckConfig(
-        text=_str(ack_table, "ack", "text", default=AckConfig.text, non_empty=True),
-        voice=_str(ack_table, "ack", "voice", default=AckConfig.voice, non_empty=True),
-    )
+    if "ack" in data:
+        # The acknowledgement is no longer spoken: it is the `open` tone.
+        raise ConfigError(
+            "[ack] has gone: the acknowledgement is now the open tone of [tones]; "
+            "remove the [ack] table"
+        )
+    tones = _tones(data)
+    voices = _voices(data)
 
     tui_table = _table(data, "tui", required=False)
     _reject_unknown(tui_table, "tui", ("theme",))
@@ -272,16 +897,131 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
             f"[tui] theme = {theme!r} is not one of: {', '.join(TUI_THEMES)}"
         )
 
+    routes = _routes(data)
+    deck = _deck(data)
     return Config(
         host=host,
         audio=audio,
         wake_phrases=wake_phrases,
-        ack=ack,
+        tones=tones,
+        voices=voices,
+        timing=_timing(data),
         tui=TuiConfig(theme=theme),
-        routes=_routes(data),
+        routes=routes,
         gcp=_gcp(data),
+        agents=_agents(data, voices, deck.hostnames),
+        words=_words(data),
+        server=_server(data),
+        reflexes=_reflexes(data, routes),
+        session=_session(data),
+        deck=deck,
+        devices=_devices(data),
         path=path,
     )
+
+
+_MAC = re.compile(r"[0-9a-f]{12}")
+_HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
+
+
+def _deck(data: Mapping[str, object]) -> DeckConfig:
+    """The `[deck]` table (DK-4); its defaults when absent."""
+    table = _table(data, "deck", required=False)
+    _reject_unknown(table, "deck", ("port", "hostnames"))
+    port = _positive_int(table, "deck", "port", default=DEFAULT_DECK_PORT)
+    if not 1023 < port <= 65535:
+        raise ConfigError(
+            f"[deck] port = {port} is not valid: a port is above 1023 and at most "
+            "65535, since the daemon is a user unit and binds no privileged port"
+        )
+    names = table.get("hostnames", list(DEFAULT_DECK_HOSTNAMES))
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(
+            isinstance(name, str) and _HOSTNAME.fullmatch(name) for name in names
+        )
+    ):
+        raise ConfigError(
+            '[deck] hostnames must be a list of host names, such as ["branch.local"]'
+        )
+    return DeckConfig(port=port, hostnames=tuple(str(name).lower() for name in names))
+
+
+def _devices(data: Mapping[str, object]) -> tuple[DeviceConfig, ...]:
+    """The `[[devices]]` tables (DK-8); none when absent."""
+    tables = data.get("devices", [])
+    if not isinstance(tables, list):
+        raise ConfigError("[[devices]] must be an array of tables")
+    devices: list[DeviceConfig] = []
+    for number, item in enumerate(tables, start=1):
+        where = f"devices #{number}"
+        if not isinstance(item, Mapping):
+            raise ConfigError(f"[[{where}]] must be a table")
+        _reject_unknown(item, where, ("mac", "label", "person"))
+        mac = _str(item, where, "mac", default="", non_empty=True).strip()
+        key = normalise_mac(mac)
+        if not _MAC.fullmatch(key):
+            raise ConfigError(
+                f"[{where}] mac = {mac!r} is not valid: a MAC address is twelve "
+                "hexadecimal digits, as aa:bb:cc:dd:ee:ff"
+            )
+        if any(device.key == key for device in devices):
+            raise ConfigError(f"[{where}] mac = {mac!r} is listed more than once")
+        devices.append(
+            DeviceConfig(
+                mac=mac,
+                label=_str(item, where, "label", default="").strip(),
+                person=_str(item, where, "person", default="").strip(),
+            )
+        )
+    return tuple(devices)
+
+
+def page_complaint(url: str, hostnames: Sequence[str]) -> str | None:
+    """Why `url` is not a page the deck may show; None when it is one (DK-32).
+
+    A page is `https`, and on the house's own network: a private address, a
+    `.local` or `.lan` name, or one of the deck's own names.
+    """
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return "it is not a URL"
+    if parts.scheme != "https":
+        return "a page's address starts with https://"
+    if not host:
+        return "it names no host"
+    if host in hostnames or host.endswith((".local", ".lan")):
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "its host is not on the house's network: a private address, or a .local or .lan name"
+    if not address.is_private:
+        return "its address is not a private one"
+    return None
+
+
+def _pages(
+    item: Mapping[str, object],
+    where: str,
+    default: tuple[str, ...],
+    hostnames: Sequence[str],
+) -> tuple[str, ...]:
+    if "pages" not in item:
+        return default
+    pages = item["pages"]
+    if not isinstance(pages, list) or not all(isinstance(page, str) for page in pages):
+        raise ConfigError(f"[{where}] pages must be a list of addresses")
+    for page in pages:
+        complaint = page_complaint(str(page), hostnames)
+        if complaint:
+            raise ConfigError(
+                f"[{where}] pages has {page!r}, which is not valid: {complaint}"
+            )
+    return tuple(str(page) for page in pages)
 
 
 def project_complaint(text: str) -> str | None:
@@ -296,6 +1036,13 @@ def region_complaint(text: str) -> str | None:
     if _REGION.fullmatch(text):
         return None
     return "a region looks like us-east5"
+
+
+def location_complaint(text: str) -> str | None:
+    """Why `text` is not a Vertex AI location (`global` or a region); None when it is one."""
+    if text == GLOBAL_LOCATION or _REGION.fullmatch(text):
+        return None
+    return "a location is global, or a region such as us-east5"
 
 
 def model_complaint(text: str) -> str | None:
@@ -318,6 +1065,7 @@ def _gcp(data: Mapping[str, object]) -> GcpConfig:
             "credentials_file",
             "gemini_api",
             "gemini_model",
+            "gemini_location",
             "buckets",
             "quotas",
         ),
@@ -347,6 +1095,14 @@ def _gcp(data: Mapping[str, object]) -> GcpConfig:
         raise ConfigError(
             f"[gcp] gemini_model = {gemini_model!r} is not valid: {complaint}"
         )
+    gemini_location = _str(
+        table, "gcp", "gemini_location", default=GcpConfig.gemini_location
+    ).strip()
+    complaint = location_complaint(gemini_location)
+    if complaint:
+        raise ConfigError(
+            f"[gcp] gemini_location = {gemini_location!r} is not valid: {complaint}"
+        )
     return GcpConfig(
         project=project,
         region=region,
@@ -360,6 +1116,7 @@ def _gcp(data: Mapping[str, object]) -> GcpConfig:
         ),
         gemini_api=gemini_api,
         gemini_model=gemini_model,
+        gemini_location=gemini_location,
         buckets=_buckets(table),
         quotas=_quotas(table),
     )
@@ -420,7 +1177,7 @@ def _routes(data: Mapping[str, object]) -> tuple[RouteConfig, ...]:
         where = f"routes #{number}"
         if not isinstance(item, dict):
             raise ConfigError(f"[[routes]] entry #{number} must be a table")
-        _reject_unknown(item, where, ("command", "agent"))
+        _reject_unknown(item, where, ("command", "agent", "mode", "examples"))
         agent = _str(item, where, "agent", non_empty=True)
         if agent not in ROUTE_AGENTS:
             raise ConfigError(
@@ -430,6 +1187,8 @@ def _routes(data: Mapping[str, object]) -> tuple[RouteConfig, ...]:
             RouteConfig(
                 command=_str(item, where, "command", non_empty=True).strip(),
                 agent=agent,
+                mode=_str(item, where, "mode", default="").strip(),
+                examples=_examples(item, where),
             )
         )
     commands = [" ".join(entry.command.lower().split()) for entry in entries]
@@ -439,6 +1198,602 @@ def _routes(data: Mapping[str, object]) -> tuple[RouteConfig, ...]:
                 f"[[routes]] command {command!r} is configured more than once"
             )
     return tuple(entries)
+
+
+def _examples(item: Mapping[str, object], where: str) -> tuple[str, ...]:
+    """A rule's `examples`: phrases, tidied to single spaces; none when absent."""
+    raw = item.get("examples", [])
+    if not isinstance(raw, list) or not all(
+        isinstance(phrase, str) and phrase.strip() for phrase in raw
+    ):
+        raise ConfigError(f"[{where}] examples must be a list of phrases")
+    phrases = tuple(" ".join(str(phrase).split()) for phrase in raw)
+    seen: set[str] = set()
+    for phrase in phrases:
+        if phrase.lower() in seen:
+            raise ConfigError(f"[{where}] examples lists {phrase!r} more than once")
+        seen.add(phrase.lower())
+    return phrases
+
+
+def _voices(data: Mapping[str, object]) -> VoicesConfig:
+    """The `[voices]` table (MO-5); the two built-in personas when absent."""
+    if "voices" not in data:
+        return VoicesConfig()
+    table = _table(data, "voices", required=False)
+    personas: list[tuple[str, str]] = []
+    for name, value in table.items():
+        if not _PERSONA_NAME.fullmatch(name):
+            raise ConfigError(
+                f"[voices] {name!r} is not a persona's name: lower-case letters, "
+                "digits and underscores"
+            )
+        if not isinstance(value, str) or not _PIPER_VOICE.fullmatch(value.strip()):
+            raise ConfigError(
+                f"[voices] {name} = {value!r} is not a piper voice: a voice is named "
+                "<ll>_<CC>-<name>-<quality>, as en_US-joe-medium"
+            )
+        personas.append((name, value.strip()))
+    for required in REQUIRED_PERSONAS:
+        if required not in table:
+            raise ConfigError(f"[voices] must name the {required} persona's voice")
+    seen: dict[str, str] = {}
+    for name, voice in personas:
+        if voice in seen:
+            raise ConfigError(
+                f"[voices] {seen[voice]} and {name} are both {voice}: each persona "
+                "needs a voice of its own"
+            )
+        seen[voice] = name
+    return VoicesConfig(personas=tuple(personas))
+
+
+def _timing(data: Mapping[str, object]) -> TimingConfig:
+    """The `[timing]` table (MO-12); each timing its default when absent."""
+    table = _table(data, "timing", required=False)
+    keys = ("turn_quiet_seconds", "first_word_budget_seconds")
+    _reject_unknown(table, "timing", keys)
+    defaults = TimingConfig()
+    return TimingConfig(
+        **{
+            key: _positive_number(table, "timing", key, default=getattr(defaults, key))
+            for key in keys
+        }
+    )
+
+
+def _agents(
+    data: Mapping[str, object],
+    voices: VoicesConfig | None = None,
+    hostnames: Sequence[str] = DEFAULT_DECK_HOSTNAMES,
+) -> tuple[AgentConfig, ...]:
+    """The `[[agents]]` entries, then the default of every agent not among them."""
+    raw = data.get("agents", [])
+    if not isinstance(raw, list):
+        raise ConfigError("[[agents]] must be one or more tables")
+    defaults = {definition.name: definition for definition in DEFAULT_AGENTS}
+    personas = (voices or VoicesConfig()).names
+    owned = {key for keys in AGENT_SETTINGS.values() for key in keys}
+    entries: list[AgentConfig] = []
+    for number, item in enumerate(raw, start=1):
+        where = f"agents #{number}"
+        if not isinstance(item, dict):
+            raise ConfigError(f"[[agents]] entry #{number} must be a table")
+        name = _str(item, where, "name", non_empty=True).strip()
+        if name == _OLD_CORE_NAME:
+            raise ConfigError(
+                f"[{where}] name = 'core': the core agent is now named mother"
+            )
+        if name not in ROUTE_AGENTS:
+            raise ConfigError(
+                f"[{where}] name = {name!r} is not one of: {', '.join(ROUTE_AGENTS)}"
+            )
+        if any(entry.name == name for entry in entries):
+            raise ConfigError(f"[[agents]] agent {name!r} is defined more than once")
+        foreign = sorted(set(item) & owned - set(AGENT_SETTINGS.get(name, ())))
+        if foreign:
+            raise ConfigError(
+                f"[{where}] {foreign[0]} is not a setting of the {name} agent"
+            )
+        _reject_removed(item, where, _CONFIRMATION_AGENT_KEYS)
+        _reject_unknown(item, where, (*_AGENT_KEYS, *owned))
+        default = defaults[name]
+        zip_code = _str(item, where, "zip_code", default=default.zip_code).strip()
+        if zip_code and not _ZIP_CODE.fullmatch(zip_code):
+            raise ConfigError(
+                f"[{where}] zip_code = {zip_code!r} is not valid: a zip code is five digits"
+            )
+        secret = _str(item, where, "secret", default=default.secret).strip()
+        if not _SECRET_ID.fullmatch(secret):
+            raise ConfigError(
+                f"[{where}] secret = {secret!r} is not valid: a secret's name is "
+                "letters, digits, hyphens and underscores"
+            )
+        model = _str(item, where, "model", default=default.model).strip()
+        if model not in AGENT_MODELS:
+            raise ConfigError(
+                f"[{where}] model = {model!r} is not one of: {', '.join(AGENT_MODELS)}"
+            )
+        voice = _str(item, where, "voice", default=default.voice).strip()
+        if voice not in personas:
+            raise ConfigError(
+                f"[{where}] voice = {voice!r} is not a persona of [voices]: "
+                f"{', '.join(personas)}"
+            )
+        entries.append(
+            AgentConfig(
+                name=name,
+                description=_str(
+                    item, where, "description", default=default.description
+                ).strip(),
+                prompt=_str(item, where, "prompt", default=default.prompt),
+                listening=_bool(item, where, "listening", default=default.listening),
+                voice=voice,
+                model=model,
+                fallback=_fallback(item, where, default.fallback),
+                parameters=(
+                    _parameters(item["parameters"], where, "agents.parameters")
+                    if "parameters" in item
+                    else default.parameters
+                ),
+                tools=_tools(item, where, default.tools),
+                pages=_pages(item, where, default.pages, hostnames),
+                linger_seconds=_linger(item, where, default.linger_seconds),
+                stays=_bool(item, where, "stays", default=default.stays),
+                zip_code=zip_code,
+                daily_limit=_positive_int(
+                    item, where, "daily_limit", default=default.daily_limit
+                ),
+                minute_limit=_positive_int(
+                    item, where, "minute_limit", default=default.minute_limit
+                ),
+                secret=secret,
+                folder=_str(
+                    item, where, "folder", default=default.folder, non_empty=True
+                ).strip(),
+                commands=_str(item, where, "commands", default=default.commands),
+            )
+        )
+    named = {entry.name for entry in entries}
+    return (
+        *entries,
+        *(definition for definition in DEFAULT_AGENTS if definition.name not in named),
+    )
+
+
+def _linger(item: Mapping[str, object], where: str, default: float) -> float:
+    """An agent's `linger_seconds`: 0 and up to `LINGER_SECONDS_MAX`."""
+    value = item.get("linger_seconds", default)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not 0 <= value <= LINGER_SECONDS_MAX
+    ):
+        raise ConfigError(
+            f"[{where}] linger_seconds must be a number of seconds from 0 to "
+            f"{LINGER_SECONDS_MAX:g}"
+        )
+    return float(value)
+
+
+def _fallback(
+    item: Mapping[str, object], where: str, default: tuple[str, ...]
+) -> tuple[str, ...]:
+    """An agent's `fallback`: models, and a spoken line last only (IS-18)."""
+    raw = item.get("fallback", list(default))
+    if not isinstance(raw, list) or not all(
+        isinstance(entry, str) and entry.strip() for entry in raw
+    ):
+        raise ConfigError(
+            f"[{where}] fallback must be a list of models and, last, a spoken line"
+        )
+    entries = tuple(" ".join(str(entry).split()) for entry in raw)
+    for position, entry in enumerate(entries[:-1], start=1):
+        if entry not in AGENT_MODELS:
+            raise ConfigError(
+                f"[{where}] fallback entry #{position} {entry!r} is not one of: "
+                f"{', '.join(AGENT_MODELS)}; a spoken line can only be last"
+            )
+    return entries
+
+
+def _parameters(raw: object, where: str, table: str) -> tuple[ParameterConfig, ...]:
+    """The `[[<table>]]` slots of an agent or a tool (IS-18)."""
+    if not isinstance(raw, list):
+        raise ConfigError(f"[{where}] [[{table}]] must be one or more tables")
+    entries: list[ParameterConfig] = []
+    for number, slot in enumerate(raw, start=1):
+        at = f"{where} {table} #{number}"
+        if not isinstance(slot, dict):
+            raise ConfigError(f"[{where}] [[{table}]] entry #{number} must be a table")
+        _reject_unknown(slot, at, ("name", "type", "values", "required"))
+        name = _str(slot, at, "name", non_empty=True).strip()
+        if not _SLOT_NAME.fullmatch(name):
+            raise ConfigError(
+                f"[{at}] name = {name!r} is not valid: a name is lower-case "
+                "letters, digits and underscores"
+            )
+        if any(entry.name == name for entry in entries):
+            raise ConfigError(
+                f"[{where}] [[{table}]] {name!r} is defined more than once"
+            )
+        kind = _str(slot, at, "type", default=ParameterConfig.type).strip()
+        if kind not in PARAMETER_TYPES:
+            raise ConfigError(
+                f"[{at}] type = {kind!r} is not one of: {', '.join(PARAMETER_TYPES)}"
+            )
+        values = slot.get("values", [])
+        if not isinstance(values, list) or not all(
+            _of_type(value, kind) for value in values
+        ):
+            raise ConfigError(f"[{at}] values must be a list of {kind} values")
+        entries.append(
+            ParameterConfig(
+                name=name,
+                type=kind,
+                values=tuple(values),
+                required=_bool(slot, at, "required", default=False),
+            )
+        )
+    return tuple(entries)
+
+
+def _of_type(value: object, kind: str) -> bool:
+    """Whether `value` is a value of the parameter type `kind`."""
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if isinstance(value, bool):
+        return False
+    if kind == "integer":
+        return isinstance(value, int)
+    if kind == "number":
+        return isinstance(value, int | float)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _tools(
+    item: Mapping[str, object], where: str, default: tuple[ToolConfig, ...]
+) -> tuple[ToolConfig, ...]:
+    """An agent's `[[agents.tools]]` (IS-21); its default when absent."""
+    if "tools" not in item:
+        return default
+    raw = item["tools"]
+    if not isinstance(raw, list):
+        raise ConfigError(f"[{where}] [[agents.tools]] must be one or more tables")
+    entries: list[ToolConfig] = []
+    for number, tool in enumerate(raw, start=1):
+        at = f"{where} tools #{number}"
+        if not isinstance(tool, dict):
+            raise ConfigError(
+                f"[{where}] [[agents.tools]] entry #{number} must be a table"
+            )
+        _reject_unknown(tool, at, ("name", "description", "parameters"))
+        name = _str(tool, at, "name", non_empty=True).strip()
+        if not _SLOT_NAME.fullmatch(name):
+            raise ConfigError(
+                f"[{at}] name = {name!r} is not valid: a name is lower-case "
+                "letters, digits and underscores"
+            )
+        if any(entry.name == name for entry in entries):
+            raise ConfigError(
+                f"[{where}] [[agents.tools]] {name!r} is defined more than once"
+            )
+        entries.append(
+            ToolConfig(
+                name=name,
+                description=_str(tool, at, "description", default="").strip(),
+                parameters=_parameters(
+                    tool.get("parameters", []), at, "agents.tools.parameters"
+                ),
+            )
+        )
+    return tuple(entries)
+
+
+# The `[server]` keys that are a number of seconds above zero.
+_SERVER_SECONDS = (
+    "health_timeout",
+    "stt_timeout_base",
+    "stt_timeout_per_second",
+    "tts_timeout_base",
+    "tts_timeout_per_char",
+    "tts_chunk_timeout",
+    "route_timeout",
+    "chat_first_token_timeout",
+    "chat_timeout",
+    "poll_up_seconds",
+    "poll_down_min_seconds",
+    "poll_down_max_seconds",
+    "core_listen_seconds",
+)
+# The `[server]` keys that are a confidence, above 0 and at most 1.
+_SERVER_THRESHOLDS = ("tier2_threshold", "tier3_threshold")
+# The `[server]` keys that are a positive whole number.
+_SERVER_COUNTS = ("hint_chars", "tool_rounds", "llm_context")
+# The `[server]` keys that are a string.
+_SERVER_STRINGS = (
+    "url",
+    "token_file",
+    "hostname",
+    "stt_model",
+    "stt_compute_type",
+    "tts_model",
+    "llm_model",
+    "runtime",
+    "runtime_url",
+    "embedding_model",
+)
+
+
+# Keys of `[server]` that only the inference server and its console read:
+# the console's port, the profiles and the three names among them (IC-10).
+# The NUC knows them, so that the one file loads on both hosts, and reads
+# none of them.
+_SERVER_ONLY_KEYS = (
+    "console_port",
+    "profile",
+    "previous_profile",
+    "candidate_profile",
+    "profiles",
+)
+
+
+def _server(data: Mapping[str, object]) -> ServerConfig:
+    """The `[server]` table (IS-3); every key its default when absent."""
+    table = _table(data, "server", required=False)
+    _reject_unknown(
+        table,
+        "server",
+        (
+            "enabled",
+            "stt_enabled",
+            "tts_enabled",
+            *_SERVER_ONLY_KEYS,
+            *_SERVER_STRINGS,
+            *_SERVER_SECONDS,
+            *_SERVER_THRESHOLDS,
+            *_SERVER_COUNTS,
+        ),
+    )
+    defaults = ServerConfig()
+    strings = {
+        key: _str(
+            table,
+            "server",
+            key,
+            default=getattr(defaults, key),
+            non_empty=key != "llm_model",
+        ).strip()
+        for key in _SERVER_STRINGS
+    }
+    for key in ("url", "runtime_url"):
+        complaint = url_complaint(strings[key])
+        if complaint:
+            raise ConfigError(
+                f"[server] {key} = {strings[key]!r} is not valid: {complaint}"
+            )
+    if strings["stt_compute_type"] not in STT_COMPUTE_TYPES:
+        raise ConfigError(
+            f"[server] stt_compute_type = {strings['stt_compute_type']!r} is not "
+            f"one of: {', '.join(STT_COMPUTE_TYPES)}"
+        )
+    if strings["runtime"] not in SERVER_RUNTIMES:
+        raise ConfigError(
+            f"[server] runtime = {strings['runtime']!r} is not one of: "
+            f"{', '.join(SERVER_RUNTIMES)}"
+        )
+    seconds = {
+        key: _positive_number(table, "server", key, default=getattr(defaults, key))
+        for key in _SERVER_SECONDS
+    }
+    if seconds["poll_down_max_seconds"] < seconds["poll_down_min_seconds"]:
+        raise ConfigError(
+            "[server] poll_down_max_seconds must not be below poll_down_min_seconds"
+        )
+    thresholds: dict[str, float] = {}
+    for key in _SERVER_THRESHOLDS:
+        value = _positive_number(table, "server", key, default=getattr(defaults, key))
+        if value > 1.0:
+            raise ConfigError(f"[server] {key} = {value} must be above 0 and at most 1")
+        thresholds[key] = value
+    counts = {
+        key: _positive_int(table, "server", key, default=getattr(defaults, key))
+        for key in _SERVER_COUNTS
+    }
+    return ServerConfig(
+        enabled=_bool(table, "server", "enabled", default=defaults.enabled),
+        stt_enabled=_bool(table, "server", "stt_enabled", default=defaults.stt_enabled),
+        tts_enabled=_bool(table, "server", "tts_enabled", default=defaults.tts_enabled),
+        url=strings["url"],
+        token_file=strings["token_file"],
+        hostname=strings["hostname"],
+        health_timeout=seconds["health_timeout"],
+        stt_timeout_base=seconds["stt_timeout_base"],
+        stt_timeout_per_second=seconds["stt_timeout_per_second"],
+        tts_timeout_base=seconds["tts_timeout_base"],
+        tts_timeout_per_char=seconds["tts_timeout_per_char"],
+        tts_chunk_timeout=seconds["tts_chunk_timeout"],
+        route_timeout=seconds["route_timeout"],
+        chat_first_token_timeout=seconds["chat_first_token_timeout"],
+        chat_timeout=seconds["chat_timeout"],
+        poll_up_seconds=seconds["poll_up_seconds"],
+        poll_down_min_seconds=seconds["poll_down_min_seconds"],
+        poll_down_max_seconds=seconds["poll_down_max_seconds"],
+        tier2_threshold=thresholds["tier2_threshold"],
+        tier3_threshold=thresholds["tier3_threshold"],
+        hint_chars=counts["hint_chars"],
+        tool_rounds=counts["tool_rounds"],
+        core_listen_seconds=seconds["core_listen_seconds"],
+        stt_model=strings["stt_model"],
+        tts_model=strings["tts_model"],
+        stt_compute_type=strings["stt_compute_type"],
+        llm_model=strings["llm_model"],
+        llm_context=counts["llm_context"],
+        runtime=strings["runtime"],
+        runtime_url=strings["runtime_url"],
+        embedding_model=strings["embedding_model"],
+    )
+
+
+def url_complaint(text: str) -> str | None:
+    """Why `text` is not an `http://host:port` address; None when it is one."""
+    parts = urlsplit(text)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if (
+        parts.scheme == "http"
+        and parts.hostname
+        and port
+        and parts.path in ("", "/")
+        and not (parts.query or parts.fragment or parts.username)
+    ):
+        return None
+    return "an address looks like http://192.168.86.53:8300"
+
+
+def _words(data: Mapping[str, object]) -> WordsConfig:
+    """The `[words]` table; each list its default when absent."""
+    table = _table(data, "words", required=False)
+    keys = ("actions", "home")
+    _reject_removed(table, "words", _CONFIRMATION_WORDS)
+    _reject_unknown(table, "words", keys)
+    defaults = WordsConfig()
+    lists: dict[str, tuple[str, ...]] = {}
+    seen: dict[str, str] = {}
+    for key in keys:
+        raw = table.get(key, list(getattr(defaults, key)))
+        if not isinstance(raw, list) or not all(
+            isinstance(word, str) and word.strip() for word in raw
+        ):
+            raise ConfigError(f"[words] {key} must be a list of words")
+        words = tuple(" ".join(str(word).split()) for word in raw)
+        for word in words:
+            folded = word.lower()
+            if seen.get(folded) == key:
+                raise ConfigError(f"[words] {key} lists {word!r} more than once")
+            if folded in seen:
+                raise ConfigError(
+                    f"[words] {word!r} is in both {seen[folded]} and {key}: "
+                    "a word stands in one list only"
+                )
+            seen[folded] = key
+        lists[key] = words
+    return WordsConfig(
+        actions=lists["actions"],
+        home=lists["home"],
+    )
+
+
+_APOSTROPHES = re.compile(r"['’]")
+_NOT_WORD = re.compile(r"[^a-z0-9]+")
+
+
+def _phrase_key(text: str) -> str:
+    """`text` normalised as the routing rules normalise it (`autobot.routing`)."""
+    lowered = _APOSTROPHES.sub("", text.lower())
+    return _NOT_WORD.sub(" ", lowered).strip()
+
+
+def _reflexes(
+    data: Mapping[str, object], routes: tuple[RouteConfig, ...]
+) -> tuple[ReflexConfig, ...]:
+    """The `[[reflexes]]` entries (EC-6); `DEFAULT_REFLEXES` when the file has none."""
+    raw = data.get("reflexes")
+    if raw is None:
+        return DEFAULT_REFLEXES
+    if not isinstance(raw, list) or not raw:
+        raise ConfigError("[[reflexes]] must be one or more tables")
+    commands = {_phrase_key(route.command): route for route in routes}
+    entries: list[ReflexConfig] = []
+    seen: set[str] = set()
+    for number, item in enumerate(raw, start=1):
+        where = f"reflexes #{number}"
+        if not isinstance(item, dict):
+            raise ConfigError(f"[[reflexes]] entry #{number} must be a table")
+        _reject_removed(item, where, _CONFIRMATION_REFLEX_KEYS)
+        _reject_unknown(item, where, ("phrase", "action"))
+        phrase = " ".join(_str(item, where, "phrase", non_empty=True).split())
+        key = _phrase_key(phrase)
+        if not key:
+            raise ConfigError(f"[{where}] phrase = {phrase!r} has no words")
+        if key in seen:
+            raise ConfigError(
+                f"[[reflexes]] phrase {phrase!r} is configured more than once"
+            )
+        seen.add(key)
+        route = commands.get(key)
+        if route is not None:
+            raise ConfigError(
+                f"[{where}] phrase = {phrase!r} is the command of the [[routes]] "
+                f"rule {route.command!r} (agent {route.agent}): a reflex and a "
+                "command cannot share words"
+            )
+        action = _str(item, where, "action", non_empty=True).strip()
+        if action not in REFLEX_ACTIONS:
+            raise ConfigError(
+                f"[{where}] action = {action!r} is not one of: {', '.join(REFLEX_ACTIONS)}"
+            )
+        entries.append(ReflexConfig(phrase=phrase, action=action))
+    return tuple(entries)
+
+
+def _session(data: Mapping[str, object]) -> SessionConfig:
+    """The `[session]` table (EC-9); each timing its default when absent."""
+    table = _table(data, "session", required=False)
+    keys = ("idle_seconds",)
+    _reject_removed(table, "session", ("confirm_seconds",))
+    _reject_unknown(table, "session", keys)
+    defaults = SessionConfig()
+    seconds: dict[str, float] = {}
+    for key in keys:
+        value = table.get(key, getattr(defaults, key))
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not 0 < value <= SESSION_SECONDS_MAX
+        ):
+            raise ConfigError(
+                f"[session] {key} must be a number of seconds above 0 and at most "
+                f"{SESSION_SECONDS_MAX:g}"
+            )
+        seconds[key] = float(value)
+    return SessionConfig(idle_seconds=seconds["idle_seconds"])
+
+
+def _tones(data: Mapping[str, object]) -> TonesConfig:
+    """The `[tones]` table; each key its default when absent."""
+    table = _table(data, "tones", required=False)
+    _reject_unknown(table, "tones", ("sound", "notes", "volume"))
+    sound = _str(table, "tones", "sound", default=DEFAULT_SOUND).strip()
+    if sound not in SOUNDS:
+        raise ConfigError(
+            f"[tones] sound = {sound!r} is not one of: {', '.join(SOUNDS)}"
+        )
+    raw = table.get("notes", list(DEFAULT_NOTES))
+    if (
+        not isinstance(raw, list)
+        or len(raw) != 2
+        or not all(isinstance(note, str) for note in raw)
+    ):
+        raise ConfigError(
+            '[tones] notes must be a pair of notes, as ["E5", "A5"]: the open '
+            "tone plays them in order and the close tone the other way round"
+        )
+    notes = (str(raw[0]).strip(), str(raw[1]).strip())
+    for note in notes:
+        complaint = note_complaint(note)
+        if complaint is not None:
+            raise ConfigError(f"[tones] notes: {complaint}")
+    volume = table.get("volume", DEFAULT_VOLUME)
+    if (
+        isinstance(volume, bool)
+        or not isinstance(volume, int | float)
+        or not 0 < volume <= 1
+    ):
+        raise ConfigError("[tones] volume must be a number above 0 and at most 1")
+    return TonesConfig(sound=sound, notes=notes, volume=float(volume))
 
 
 def _wake_phrases(data: Mapping[str, object]) -> tuple[WakePhraseConfig, ...]:
@@ -486,6 +1841,30 @@ def _wake_phrases(data: Mapping[str, object]) -> tuple[WakePhraseConfig, ...]:
     return tuple(entries)
 
 
+# The keys confirmations had, which are refused by name now that autobot
+# never asks first: a reflex acts at once and an agent starts at once.
+_CONFIRMATION_REFLEX_KEYS = ("confirm", "confirm_question")
+_CONFIRMATION_AGENT_KEYS = (
+    "confirm_entry",
+    "confirm_entry_question",
+    "confirm_request",
+    "confirm_request_question",
+)
+_CONFIRMATION_WORDS = ("yes", "no")
+
+
+def _reject_removed(
+    table: Mapping[str, object], where: str, removed: tuple[str, ...]
+) -> None:
+    """Refuse a key of a confirmation, by name: confirmations have been taken out."""
+    for key in removed:
+        if key in table:
+            raise ConfigError(
+                f"[{where}] {key} has gone: autobot no longer asks for a "
+                "confirmation; remove the key"
+            )
+
+
 def _reject_unknown(
     table: Mapping[str, object], where: str, known: tuple[str, ...]
 ) -> None:
@@ -526,6 +1905,13 @@ def _str(
     return value
 
 
+def _bool(table: Mapping[str, object], where: str, key: str, *, default: bool) -> bool:
+    value = table.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"[{where}] {key} must be true or false")
+    return value
+
+
 def _positive_int(
     table: Mapping[str, object], where: str, key: str, *, default: int
 ) -> int:
@@ -533,6 +1919,15 @@ def _positive_int(
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ConfigError(f"[{where}] {key} must be a positive whole number")
     return value
+
+
+def _positive_number(
+    table: Mapping[str, object], where: str, key: str, *, default: float
+) -> float:
+    value = table.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        raise ConfigError(f"[{where}] {key} must be a number above zero")
+    return float(value)
 
 
 def _device(table: Mapping[str, object], key: str) -> DeviceSpec:

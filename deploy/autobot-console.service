@@ -1,0 +1,42 @@
+# autobot inference server console: systemd user unit (template), for GAMEON1.
+#
+# This file is a template. `@REPO_ROOT@` stands for the absolute path of the
+# repository checkout; `make console-install`
+# (`python -m autobot_server.console.control install`) substitutes it, writes
+# the result to ~/.config/systemd/user/autobot-console.service, enables it
+# and turns lingering on. Do not copy it by hand.
+#
+# Once installed, `make console-up`, `make console-down` and
+# `make console-status` drive this unit.
+#
+# The console binds 127.0.0.1 only, on `[server] console_port`: it is opened
+# from a browser on the PC itself and is never reachable from the LAN. No
+# firewall rule, proxy or tunnel goes with it (IC-2).
+
+[Unit]
+Description=autobot inference server console
+Documentation=file://@REPO_ROOT@/docs/specs/active/autobot-inference-server-console-SPEC.md
+# After the server, and not requiring it: the console starts with the server
+# down and says so on its Status screen, and the server never depends on the
+# console (IC-5).
+After=autobot-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_ROOT@
+ExecStart=@REPO_ROOT@/.venv-server/bin/python -m autobot_server.console
+Environment=PYTHONUNBUFFERED=1
+# The same log `make console-up` writes without the unit, so
+# `make console-logs` is one command.
+StandardOutput=append:@REPO_ROOT@/run/console.log
+StandardError=inherit
+# Exit status 1 is a fault that may pass (the port was still held): try
+# again. Status 2 will not pass (configuration, the token, the wrong host):
+# stay down until someone fixes it.
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

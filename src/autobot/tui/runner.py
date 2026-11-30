@@ -33,6 +33,7 @@ from typing import Protocol
 DEFAULT_TIMEOUT = 60.0
 
 LISTENER_CONTROL_MODULE = "autobot.listener.control"
+DAEMON_CONTROL_MODULE = "autobot.daemon.control"
 LISTENER_ACK_MODULE = "autobot.listener.ack"
 TRAIN_TARGET = "train-wakeword"
 # The main menu's question whether the listener runs: a short CPU sample, and
@@ -40,6 +41,10 @@ TRAIN_TARGET = "train-wakeword"
 # Service screen's Status.
 LISTENER_STATUS_SAMPLE = 0.1
 LISTENER_STATUS_TIMEOUT = 10.0
+# `control session` waits five seconds for the listener itself. The timeout
+# is the face's own, which is also how the test fakes tell these commands
+# from the ones a screen runs because the owner asked.
+LISTENER_SESSION_TIMEOUT = 14.0
 # Where `control snapshot` has the listener write the audio asked for,
 # relative to the repository root: the line the command prints on success.
 SNAPSHOT_FILE = Path("run/snapshot.wav")
@@ -259,12 +264,51 @@ def _signal_group(pid: int, signum: int) -> None:
         pass
 
 
+# Where the output of the local commands the agents start goes, under the
+# repository root: runtime state of this machine, never committed.
+AGENTS_LOG = Path("run/agents.log")
+
+
+def launch_detached(argv: Sequence[str], cwd: Path, log: Path) -> str:
+    """Start a local command in `cwd` and do not wait for it; its one-line error, or "".
+
+    The process gets a session of its own, so it outlives the face and the
+    interface, and everything it prints is appended to `log`. This is the
+    one path an agent starts a local command through (the camera agent's
+    two, AG-6): nothing is waited on, stopped or closed here.
+    """
+    if not argv:
+        return "no command to start"
+    if not cwd.is_dir():
+        return f"the folder {cwd} does not exist"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("ab") as out:
+            out.write(f"--- {' '.join(argv)} (in {cwd})\n".encode())
+            out.flush()
+            subprocess.Popen(
+                list(argv),
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+    except OSError as error:
+        return f"cannot start {argv[0]}: {error.strerror or error}"
+    return ""
+
+
 def module_available(name: str) -> bool:
     """Whether `python -m name` can run: the module exists in this environment."""
     try:
         return importlib.util.find_spec(name) is not None
     except (ImportError, ValueError):
         return False
+
+
+# The room's source, as the listener names it: the NUC's own microphone.
+SOURCE_ROOM = "room"
 
 
 def listener_control_argv(action: str, *arguments: str) -> list[str]:
@@ -279,9 +323,30 @@ def listener_snapshot_argv(stretch: int | None) -> list[str]:
     return listener_control_argv("snapshot", "--stretch", str(stretch))
 
 
-def listener_hold_argv(seconds: float) -> list[str]:
-    """`control hold`: the listener drops what it hears for `seconds`."""
-    return listener_control_argv("hold", "--seconds", f"{seconds:.2f}")
+def _source(source: str) -> list[str]:
+    """`--source`, for a device's audio; nothing for the room's (DK-16)."""
+    return [] if source == SOURCE_ROOM else ["--source", source]
+
+
+def listener_hold_argv(seconds: float, *, source: str = SOURCE_ROOM) -> list[str]:
+    """`control hold`: the listener drops what it hears from `source` for `seconds`."""
+    return listener_control_argv(
+        "hold", "--seconds", f"{seconds:.2f}", *_source(source)
+    )
+
+
+def listener_session_keep_argv(
+    stt_ready: bool, *, source: str = SOURCE_ROOM
+) -> list[str]:
+    """`control session keep`: renew `source`'s session, saying whether `stt` is ready."""
+    return listener_control_argv(
+        "session", "keep", "--stt", "ready" if stt_ready else "off", *_source(source)
+    )
+
+
+def listener_session_close_argv(*, source: str = SOURCE_ROOM) -> list[str]:
+    """`control session close`: the listener closes `source`'s session."""
+    return listener_control_argv("session", "close", *_source(source))
 
 
 def listener_status_argv() -> list[str]:
@@ -289,9 +354,19 @@ def listener_status_argv() -> list[str]:
     return [*listener_control_argv("status"), "--sample", f"{LISTENER_STATUS_SAMPLE:g}"]
 
 
-def listener_ack_argv() -> list[str]:
-    """`python -m autobot.listener.ack`: render and play the acknowledgement once."""
-    return [sys.executable, "-m", LISTENER_ACK_MODULE]
+def daemon_control_argv(action: str, *arguments: str) -> list[str]:
+    """`python -m autobot.daemon.control <action> [arguments]` in this interpreter."""
+    return [sys.executable, "-m", DAEMON_CONTROL_MODULE, action, *arguments]
+
+
+def daemon_status_argv() -> list[str]:
+    """`control status --json`: the daemon's state as one JSON object (DK-35)."""
+    return daemon_control_argv("status", "--json")
+
+
+def listener_ack_argv(verb: str = "") -> list[str]:
+    """`python -m autobot.listener.ack [verb]`: play one tone once, `open` by default."""
+    return [sys.executable, "-m", LISTENER_ACK_MODULE, *([verb] if verb else [])]
 
 
 def train_argv() -> list[str]:

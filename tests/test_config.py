@@ -13,6 +13,7 @@ from autobot.config import (
     Config,
     ConfigError,
     RouteConfig,
+    TonesConfig,
     TuiConfig,
     config_path,
     load_config,
@@ -38,9 +39,12 @@ model = ""
 threshold = 0.5
 target = "ack"
 
-[ack]
-text = "Yes?"
-voice = "en_US-joe-medium"
+[tones]
+sound = "blip"
+
+[voices]
+reflex = "en_US-joe-medium"
+mother = "en_US-lessac-medium"
 
 [tui]
 theme = "dark"
@@ -52,7 +56,8 @@ def valid_data() -> dict[str, Any]:
         "host": {"nuc_hostname": "nuc"},
         "audio": {"input_device": "pipewire", "output_device": "pipewire"},
         "wake_phrases": [{"phrase": "autobot", "kind": "text_match", "target": "ack"}],
-        "ack": {"text": "Yes?", "voice": "en_US-joe-medium"},
+        "tones": {"sound": "blip", "notes": ["E5", "A5"]},
+        "voices": {"reflex": "en_US-joe-medium", "mother": "en_US-lessac-medium"},
         "tui": {"theme": "sun"},
     }
 
@@ -94,7 +99,7 @@ def test_the_committed_config_loads(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.audio.frame_ms == 80
     assert [phrase.phrase for phrase in config.wake_phrases] == ["autobot"]
     assert config.wake_phrases[0].target == "ack"
-    assert config.ack.text == "Yes?"
+    assert config.tones == TonesConfig(sound="blip")
 
 
 def test_the_committed_config_is_a_fresh_install(
@@ -107,7 +112,7 @@ def test_the_committed_config_is_a_fresh_install(
     phrase = config.wake_phrases[0]
     assert (phrase.kind, phrase.model, phrase.threshold) == (KIND_TEXT_MATCH, "", 0.5)
     assert phrase.model_path is None
-    assert config.ack.voice == "en_US-joe-medium"
+    assert config.voices.reflex == "en_US-joe-medium"
     assert config.tui == TuiConfig(theme="light")
 
 
@@ -132,7 +137,7 @@ def test_load_config_reads_every_field(tmp_path: Path) -> None:
         "ack",
     )
     assert phrase.model_path is None
-    assert config.ack.voice == "en_US-joe-medium"
+    assert config.voices.reflex == "en_US-joe-medium"
     assert config.tui.theme == "dark"
 
 
@@ -165,16 +170,16 @@ def test_validation_errors_name_the_file(tmp_path: Path) -> None:
 def test_defaults_apply_to_optional_keys() -> None:
     data = valid_data()
     del data["host"]
-    del data["ack"]
+    del data["tones"]
     del data["tui"]
     config = parse_config(data)
-    assert config.ack.voice == "en_US-joe-medium"
+    assert config.voices.reflex == "en_US-joe-medium"
     assert config.tui.theme == "light"
     assert config.host.nuc_hostname == ""
     assert config.audio.sample_rate == 16000
     assert config.audio.frame_ms == 80
     assert config.wake_phrases[0].threshold == 0.5
-    assert config.ack.text == "Yes?"
+    assert config.tones == TonesConfig()
     assert config.path is None
 
 
@@ -247,8 +252,7 @@ def set_key(table: str, key: str, value: object) -> dict[str, Any]:
         (set_key("wake_phrases", "threshold", 1.5), "threshold = 1.5 must be above 0"),
         (set_key("wake_phrases", "threshold", "high"), "threshold must be a number"),
         (set_key("wake_phrases", "target", ""), "target must not be empty"),
-        (set_key("ack", "text", ""), "text must not be empty"),
-        (set_key("ack", "voice", 3), "voice must be a string"),
+        (set_key("tones", "sound", ""), r"\[tones\] sound = .. is not one of"),
         (set_key("tui", "theme", "neon"), r"\[tui\] theme = 'neon' is not one of"),
         (set_key("tui", "theme", 3), r"\[tui\] theme must be a string"),
         (set_key("tui", "colour", "red"), r"\[tui\] unknown key: colour"),
@@ -284,9 +288,33 @@ def with_routes(*routes: object) -> dict[str, Any]:
     return {**valid_data(), "routes": list(routes)}
 
 
-def test_without_routes_echo_routes_to_the_echo_agent() -> None:
+def test_without_routes_each_agent_has_its_default_rules() -> None:
     config = parse_config(valid_data())
-    assert config.routes == DEFAULT_ROUTES == (RouteConfig("echo", "echo"),)
+    assert config.routes == DEFAULT_ROUTES
+    assert [(route.command, route.agent, route.mode) for route in config.routes] == [
+        ("mother", "mother", ""),
+        ("question", "question", ""),
+        ("weather", "weather", ""),
+        ("forecast", "weather", "forecast"),
+        ("time", "time", ""),
+        ("camera", "camera", ""),
+        ("cameras", "camera", ""),
+        ("introduce", "introduce", ""),
+        ("echo", "echo", ""),
+    ]
+
+
+def test_a_rule_may_carry_a_mode() -> None:
+    config = parse_config(
+        with_routes(
+            {"command": "weather", "agent": "weather"},
+            {"command": "forecast", "agent": "weather", "mode": " forecast "},
+        )
+    )
+    assert config.routes == (
+        RouteConfig("weather", "weather"),
+        RouteConfig("forecast", "weather", "forecast"),
+    )
 
 
 def test_routes_are_read_in_the_order_they_are_tried() -> None:
@@ -302,11 +330,18 @@ def test_routes_are_read_in_the_order_they_are_tried() -> None:
     )
 
 
-def test_the_committed_config_routes_echo_to_the_echo_agent(
+def test_the_committed_config_routes_the_default_rules(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(CONFIG_ENV_VAR, raising=False)
-    assert load_config().routes == (RouteConfig("echo", "echo"),)
+    routes = load_config().routes
+    # All but the question agent's: it is not on the map, and Mother hands
+    # off to it.
+    assert routes == tuple(
+        route for route in DEFAULT_ROUTES if route.agent != "question"
+    )
+    assert RouteConfig("forecast", "weather", "forecast") in routes
+    assert RouteConfig("echo", "echo") in routes
 
 
 @pytest.mark.parametrize(
@@ -322,7 +357,7 @@ def test_the_committed_config_routes_echo_to_the_echo_agent(
         ),
         (
             with_routes({"command": "list", "agent": "lists"}),
-            r"\[routes #1\] agent = 'lists' is not one of: echo",
+            r"\[routes #1\] agent = 'lists' is not one of: echo, question, weather",
         ),
         (
             with_routes({"command": "echo", "agent": "echo", "word": "x"}),
@@ -335,9 +370,215 @@ def test_the_committed_config_routes_echo_to_the_echo_agent(
             ),
             r"command 'echo' is configured more than once",
         ),
+        (
+            with_routes(
+                {"command": "weather", "agent": "weather"},
+                {"command": "Weather", "agent": "weather", "mode": "forecast"},
+            ),
+            r"command 'weather' is configured more than once",
+        ),
+        (
+            with_routes({"command": "forecast", "agent": "weather", "mode": 3}),
+            r"\[routes #1\] mode must be a string",
+        ),
     ],
 )
 def test_invalid_routes_are_rejected(data: dict[str, Any], message: str) -> None:
     with pytest.raises(ConfigError, match=message) as raised:
         parse_config(data)
     assert "\n" not in str(raised.value)
+
+
+# --- the personas, the agent's voice, Mother and the timings (MO-1, MO-5, MO-6, MO-12, MO-14)
+
+
+def with_voices(**voices: object) -> dict[str, Any]:
+    return {**valid_data(), "voices": dict(voices)}
+
+
+def test_without_a_voices_table_the_two_personas_have_their_voices() -> None:
+    data = {key: value for key, value in valid_data().items() if key != "voices"}
+    config = parse_config(data)
+    assert config.voices.personas == (
+        ("reflex", "en_US-joe-medium"),
+        ("mother", "en_US-lessac-medium"),
+    )
+    assert (config.voices.reflex, config.voices.mother) == (
+        "en_US-joe-medium",
+        "en_US-lessac-medium",
+    )
+    assert config.voices.names == ("reflex", "mother")
+    assert config.voices.voice("mother") == "en_US-lessac-medium"
+    with pytest.raises(KeyError):
+        config.voices.voice("fleet")
+
+
+def test_a_further_persona_may_be_named() -> None:
+    config = parse_config(
+        with_voices(
+            reflex="en_US-joe-medium",
+            mother="en_GB-alba-medium",
+            fleet="en_US-amy-low",
+        )
+    )
+    assert config.voices.names == ("reflex", "mother", "fleet")
+    assert config.voices.mother == "en_GB-alba-medium"
+
+
+@pytest.mark.parametrize(
+    ("voices", "message"),
+    [
+        (
+            {"reflex": "joe", "mother": "en_US-lessac-medium"},
+            r"\[voices\] reflex = 'joe' is not a piper voice: a voice is named <ll>_<CC>-",
+        ),
+        (
+            {"reflex": "en_US-joe-medium", "mother": 3},
+            r"\[voices\] mother = 3 is not a piper voice",
+        ),
+        (
+            {"reflex": "en_US-joe-medium"},
+            r"\[voices\] must name the mother persona's voice",
+        ),
+        (
+            {"mother": "en_US-lessac-medium"},
+            r"\[voices\] must name the reflex persona's voice",
+        ),
+        (
+            {"reflex": "en_US-joe-medium", "mother": "en_US-joe-medium"},
+            r"\[voices\] reflex and mother are both en_US-joe-medium: each persona needs",
+        ),
+        (
+            {
+                "reflex": "en_US-joe-medium",
+                "mother": "en_US-lessac-medium",
+                "The Fleet": "en_US-amy-low",
+            },
+            r"\[voices\] 'The Fleet' is not a persona's name",
+        ),
+    ],
+)
+def test_a_bad_voices_table_is_refused_in_one_line(
+    voices: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ConfigError, match=message) as refused:
+        parse_config(with_voices(**voices))
+    assert "\n" not in str(refused.value)
+
+
+def test_the_spoken_acknowledgement_is_refused_with_where_it_went() -> None:
+    data = valid_data()
+    data["ack"] = {"text": "Yes?"}
+    with pytest.raises(ConfigError) as refused:
+        parse_config(data)
+    assert str(refused.value) == (
+        "[ack] has gone: the acknowledgement is now the open tone of [tones]; "
+        "remove the [ack] table"
+    )
+
+
+def test_the_tones_are_read() -> None:
+    data = valid_data()
+    data["tones"] = {"sound": "chirp", "notes": [" C5 ", "F#5"], "volume": 1}
+    assert parse_config(data).tones == TonesConfig("chirp", ("C5", "F#5"), 1.0)
+
+
+@pytest.mark.parametrize(
+    ("tones", "message"),
+    [
+        ({"sound": "kazoo"}, r"\[tones\] sound = 'kazoo' is not one of: blip, chirp"),
+        ({"notes": ["E5"]}, r"\[tones\] notes must be a pair of notes"),
+        ({"notes": ["E5", "H5"]}, r"\[tones\] notes: 'H5' is not a note"),
+        ({"notes": ["E5", "A9"]}, r"\[tones\] notes: 'A9' is out of range"),
+        ({"volume": 0}, r"\[tones\] volume must be a number above 0 and at most 1"),
+        ({"volume": True}, r"\[tones\] volume must be a number"),
+        ({"ring": "bell"}, r"\[tones\] unknown key: ring"),
+    ],
+)
+def test_a_bad_tone_is_one_line(tones: dict[str, object], message: str) -> None:
+    data = valid_data()
+    data["tones"] = tones
+    with pytest.raises(ConfigError, match=message) as refused:
+        parse_config(data)
+    assert "\n" not in str(refused.value)
+
+
+def test_an_agents_voice_is_a_persona_and_defaults_to_reflex() -> None:
+    config = parse_config(valid_data())
+    assert config.agent("time").voice == "reflex"
+    assert config.agent("question").voice == "reflex"
+    assert config.agent("mother").voice == "mother"
+    chosen = parse_config(
+        {**valid_data(), "agents": [{"name": "time", "voice": "mother"}]}
+    )
+    assert chosen.agent("time").voice == "mother"
+    with pytest.raises(ConfigError) as refused:
+        parse_config({**valid_data(), "agents": [{"name": "time", "voice": "fleet"}]})
+    assert str(refused.value) == (
+        "[agents #1] voice = 'fleet' is not a persona of [voices]: reflex, mother"
+    )
+    with pytest.raises(ConfigError, match="voice must be a string"):
+        parse_config({**valid_data(), "agents": [{"name": "time", "voice": 3}]})
+
+
+def test_the_old_name_of_the_core_agent_is_refused_with_its_new_one() -> None:
+    with pytest.raises(ConfigError) as refused:
+        parse_config({**valid_data(), "agents": [{"name": "core", "model": "local"}]})
+    assert str(refused.value) == (
+        "[agents #1] name = 'core': the core agent is now named mother"
+    )
+
+
+def test_the_shipped_file_names_mother_her_voice_her_route_and_the_timings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(CONFIG_ENV_VAR, raising=False)
+    config = load_config()
+    assert config.agent("mother").voice == "mother"
+    assert config.routes[0].command == "mother"
+    assert config.routes[0].agent == "mother"
+    assert config.voices.personas == (
+        ("reflex", "en_US-joe-medium"),
+        ("mother", "en_US-lessac-medium"),
+    )
+    assert config.timing.turn_quiet_seconds == 1.2
+    assert config.timing.first_word_budget_seconds == 2.0
+    # She introduces herself as Mother, and never as autobot (MO-3).
+    prompt = config.agent("mother").prompt
+    assert prompt.startswith("You are Mother, the part of autobot")
+    assert "You are autobot" not in prompt
+    # Two parts, a calm register, and no film (MO-19, MO-27).
+    assert "narrative" in prompt and "content to show" in prompt
+    assert "no catchphrases" in prompt
+
+
+def test_the_timings_default_and_must_be_above_zero() -> None:
+    config = parse_config(valid_data())
+    assert (
+        config.timing.turn_quiet_seconds,
+        config.timing.first_word_budget_seconds,
+    ) == (
+        1.2,
+        2.0,
+    )
+    tuned = parse_config(
+        {
+            **valid_data(),
+            "timing": {"turn_quiet_seconds": 0.8, "first_word_budget_seconds": 3},
+        }
+    )
+    assert (
+        tuned.timing.turn_quiet_seconds,
+        tuned.timing.first_word_budget_seconds,
+    ) == (
+        0.8,
+        3.0,
+    )
+    for key in ("turn_quiet_seconds", "first_word_budget_seconds"):
+        for value in (0, -1.5, "soon", True):
+            with pytest.raises(ConfigError) as refused:
+                parse_config({**valid_data(), "timing": {key: value}})
+            assert f"[timing] {key}" in str(refused.value)
+            assert "\n" not in str(refused.value)
+    with pytest.raises(ConfigError, match=r"\[timing\] unknown key: pause"):
+        parse_config({**valid_data(), "timing": {"pause": 1}})

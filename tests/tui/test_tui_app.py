@@ -30,6 +30,8 @@ from tui_fakes import (
     Key,
     ScriptExhausted,
     make_harness,
+    open_entry,
+    select_entry,
     typed,
 )
 
@@ -43,6 +45,7 @@ from autobot.tui.app import (
     default_services,
 )
 from autobot.tui.audio import Clip
+from autobot.tui.board import LABELS
 from autobot.tui.monitor import EventStream
 from autobot.tui.runner import CommandResult
 from autobot.tui.screens.candidate import (
@@ -78,9 +81,26 @@ from autobot.wakeword.evaluate import (
 )
 from autobot.wakeword.script import Prompt
 
-# The main menu's entries, by the digit that chooses them.
-SESSION, TRAIN, CANDIDATE, MONITOR, DATASET = "1", "2", "3", "4", "5"
-AUDIO, WAKE, SERVICE, HOST, FACE = "6", "7", "8", "9", "0"
+# The configuration board's entries, by the keys that open them.
+SESSION = open_entry("Recording session")
+TRAIN = open_entry("Train the model")
+CANDIDATE = open_entry("Candidate")
+MONITOR = open_entry("Live monitor")
+DATASET = open_entry("Dataset")
+AUDIO = open_entry("Audio")
+WAKE = open_entry("Wake phrase")
+SERVICE = open_entry("Service")
+DECK = open_entry("Deck")
+HOST = open_entry("Host")
+# Tab opens the face from the board (AG-8).
+FACE: Key = 9
+LEFT = curses.KEY_LEFT
+RIGHT = curses.KEY_RIGHT
+# F1 on the board, scrolled to its end: there the help says in full what the
+# state cell had to cut (CM-3). Enter closes it.
+HELP_END: Key = (F1, curses.KEY_END, -1)
+# The marker of the next step, in the gutter left of an entry's label (CM-6).
+MARK = "●"
 
 
 def config(harness: Harness) -> dict[str, object]:
@@ -97,6 +117,86 @@ def phrase(harness: Harness) -> dict[str, object]:
 
 def comments(text: str) -> list[str]:
     return [line.partition("#")[2] for line in text.splitlines() if "#" in line]
+
+
+def cell(frame: str, title: str) -> list[str]:
+    """The rows inside the board's cell framed `┌─ title `, top to bottom.
+
+    Each row starts with its gutter, a space or the next-step marker, and
+    has lost the blanks at its end; the empty rows under the last are left out.
+    """
+    rows = frame.splitlines()
+    corner = f"┌─ {title} "
+    top = next(index for index, row in enumerate(rows) if corner in row)
+    left = rows[top].index(corner)
+    right = rows[top].index("┐", left)
+    inside: list[str] = []
+    for row in rows[top + 1 :]:
+        if row[left] != "│":
+            break
+        inside.append(row[left + 1 : right].rstrip())
+    while inside and not inside[-1]:
+        inside.pop()
+    return inside
+
+
+def state_cell(frame: str) -> list[str]:
+    """The state cell's rows: the badge, the sentence, the dataset, training, server."""
+    return [row.strip() for row in cell(frame, "State")]
+
+
+def entry_row(frame: str, label: str) -> list[str]:
+    """The words of the board's row for the entry `label`: marker, label, state word."""
+    rows = [
+        row
+        for spec in (
+            "1 This NUC",
+            "2 Sound",
+            "3 Wake word",
+            "4 Agents",
+            "5 Connections",
+        )
+        for row in cell(frame, spec)[1:]
+        if row[1:].startswith(label)
+    ]
+    assert len(rows) == 1, (label, rows)
+    return [rows[0][0].strip(), label, *rows[0][1 + len(label) :].split()]
+
+
+def selected(harness: Harness) -> str:
+    """The label of the entry the board highlights now, by its attribute alone."""
+    screen = harness.screen
+    chosen = harness.app.canvas.theme.selected
+    found: list[str] = []
+    for y, row in enumerate(screen.text().splitlines()):
+        for label in LABELS:
+            for match in re.finditer(rf"│[ {MARK}]{re.escape(label)}", row):
+                if screen.attr_at(y, match.start() + 2) == chosen:
+                    found.append(label)
+    assert len(found) == 1, found
+    return found[0]
+
+
+def help_rows(frame: str) -> list[str]:
+    """The rows inside the help dialog `frame` shows; none when it shows no help."""
+    rows = frame.splitlines()
+    tops = [index for index, row in enumerate(rows) if "╔═ Help " in row]
+    if not tops:
+        return []
+    left = rows[tops[0]].index("╔═ Help ")
+    right = rows[tops[0]].index("╗", left)
+    inside: list[str] = []
+    for row in rows[tops[0] + 1 :]:
+        if row[left] != "║":
+            break
+        inside.append(row[left + 1 : right])
+    return inside
+
+
+def help_text(*frames: str) -> str:
+    """Every line the help dialogs of `frames` show, unfolded and single-spaced."""
+    lines = [row for frame in frames for row in help_rows(frame)]
+    return " ".join(" ".join(lines).split())
 
 
 def test_every_screen_opens_and_the_interface_quits(tmp_path: Path) -> None:
@@ -117,6 +217,8 @@ def test_every_screen_opens_and_the_interface_quits(tmp_path: Path) -> None:
         ESC,
         SERVICE,
         ESC,
+        DECK,
+        ESC,
         HOST,
         ESC,
         "q",
@@ -125,7 +227,7 @@ def test_every_screen_opens_and_the_interface_quits(tmp_path: Path) -> None:
     assert harness.run() == 0
     screen = harness.screen
     for title in (
-        "Main Menu",
+        "═ Configuration ",
         "═ Train the wake-word model ",
         "═ Candidate ",
         "┌─ Models ",
@@ -135,29 +237,210 @@ def test_every_screen_opens_and_the_interface_quits(tmp_path: Path) -> None:
         "═ Audio ",
         "═ Wake phrase ",
         "═ Service ",
+        "═ Deck ",
         "═ Host ",
     ):
         assert screen.saw(title), title
-    # The cloud placeholders are gone; the studio leads the menu.
+    # The cloud placeholders are gone; the studio is one panel of the board,
+    # which opens on its first entry, the next step of a fresh checkout.
     assert not screen.saw("Cloud deployment")
     assert not screen.saw("Identity and access management")
-    assert screen.saw("► 1  Recording session")
+    assert cell(screen.frames[0], "3 Wake word")[:2] == [
+        " Your voice, in order",
+        f"{MARK}Recording session",
+    ]
     assert screen.saw("F10 Quit")
     # Nothing was changed, so nothing was written.
     assert harness.config_text() == CONFIG_TEXT
 
 
-def test_the_menu_moves_with_the_arrows_and_quit_is_an_entry(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [UP, ENTER])
+def walk(tmp_path: Path, keys: list[Key]) -> list[str]:
+    """The entry the board highlights when it opens and after each of `keys`."""
+    harness = make_harness(tmp_path, [])
+    walked: list[str] = []
+
+    def look() -> None:
+        walked.append(selected(harness))
+
+    harness.screen.keys = [look, *[step for key in keys for step in (key, look)], F10]
     assert harness.run() == 0
-    # Quit is the thirteenth entry, after Google Cloud: it has no number.
-    assert harness.screen.saw("►    Quit")
+    # Moving opened nothing: every frame is the board.
+    assert all("═ Configuration " in frame for frame in harness.screen.frames)
+    return walked
 
 
-def test_zero_chooses_the_tenth_entry(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [FACE, -1, F10])
+def test_the_arrows_move_the_board_in_two_dimensions(tmp_path: Path) -> None:
+    keys: list[Key] = [LEFT, LEFT, DOWN, DOWN, RIGHT, DOWN, DOWN, UP, UP, UP, RIGHT]
+    assert walk(tmp_path, keys) == [
+        "Recording session",
+        "Audio",
+        "Host",
+        "Service",
+        # Past a panel's last entry Down goes on to the panel below it.
+        "Agent editor",
+        "Deck",
+        "Google Cloud",
+        "Inference server",
+        "Google Cloud",
+        "Deck",
+        # Past its first entry Up goes to the last entry of the panel above.
+        "Tones",
+        # Right keeps the row.
+        "Candidate",
+    ]
+
+
+def test_the_board_stops_at_its_edges_and_never_wraps(tmp_path: Path) -> None:
+    keys: list[Key] = [
+        UP,
+        RIGHT,
+        curses.KEY_END,
+        DOWN,
+        # Beside the shorter panels the selection lands on their last entry.
+        LEFT,
+        LEFT,
+        LEFT,
+        curses.KEY_HOME,
+        UP,
+        select_entry("Inference server"),
+        DOWN,
+        # The state cell is not a panel: Right stays.
+        RIGHT,
+    ]
+    assert walk(tmp_path, keys) == [
+        "Recording session",
+        "Recording session",
+        "Recording session",
+        "Dataset",
+        "Dataset",
+        "Tones",
+        "Service",
+        "Service",
+        "Host",
+        "Host",
+        "Inference server",
+        "Inference server",
+        "Inference server",
+    ]
+
+
+def test_h_j_k_and_l_move_as_the_arrows_do(tmp_path: Path) -> None:
+    letters = walk(tmp_path, ["h", "j", "j", "l", "k", "l", "j", "h"])
+    arrows = walk(tmp_path, [LEFT, DOWN, DOWN, RIGHT, UP, RIGHT, DOWN, LEFT])
+    assert letters == arrows
+    assert letters[:4] == ["Recording session", "Audio", "Wake phrase", "Tones"]
+
+
+def test_a_digit_selects_a_panel_and_opens_nothing(tmp_path: Path) -> None:
+    assert walk(tmp_path, ["5", "1", "2", "4", "3", DOWN, "3"]) == [
+        "Recording session",
+        "Deck",
+        "Host",
+        "Audio",
+        "Agent editor",
+        "Recording session",
+        "Train the model",
+        "Recording session",
+    ]
+
+
+def test_enter_opens_the_entry_a_digit_selected(tmp_path: Path) -> None:
+    harness = make_harness(tmp_path, [])
+    seen: list[str] = []
+    harness.screen.keys = ["5", -1, lambda: seen.append(harness.screen.text()), ENTER]
+    harness.screen.keys += [-1, ESC, -1, lambda: seen.append(selected(harness)), "q"]
+    assert harness.run() == 0
+    # The digit alone left the board up, with the panel's hint in the message bar.
+    assert "═ Configuration " in seen[0] and "═ Deck " not in seen[0]
+    assert "Run the daemon; approve and label the household's devices" in seen[0]
+    assert harness.screen.saw("═ Deck ")
+    # Esc comes back to the entry the screen was opened from.
+    assert seen[1] == "Deck"
+
+
+def test_a_digit_that_names_no_panel_does_nothing(tmp_path: Path) -> None:
+    # There are five panels; the old menu's tenth-entry digit is gone too.
+    assert walk(tmp_path, ["0", "6", "9"]) == ["Recording session"] * 4
+
+
+@pytest.mark.parametrize("key", ["q", ESC, F10])
+def test_the_board_has_no_quit_entry_and_three_keys_quit(
+    tmp_path: Path, key: Key
+) -> None:
+    harness = make_harness(tmp_path, [-1, key])
+    assert harness.run() == 0
+    frame = harness.screen.frames[-1]
+    # The key bar names the key; no panel holds an entry for it (CM-8).
+    assert "F10 Quit" in frame
+    assert "Quit" not in frame.replace("F10 Quit", "")
+    assert not any(label.startswith("Quit") for label in LABELS)
+
+
+def test_tab_opens_the_face_and_tab_returns_to_the_menu(tmp_path: Path) -> None:
+    harness = make_harness(tmp_path, [FACE, -1, FACE, -1, "q"])
+    assert harness.run() == 0
+    screen = harness.screen
+    titles = ["═ Face " in frame for frame in screen.frames]
+    # The face was open, and the last frames are the board again.
+    assert any(titles) and not titles[0] and not titles[-1]
+    assert "═ Configuration " in screen.frames[-1]
+    # Both key bars name Tab.
+    assert screen.saw("Tab Face") and screen.saw("Tab Menu")
+
+
+def test_esc_leaves_the_face_too(tmp_path: Path) -> None:
+    harness = make_harness(tmp_path, [FACE, -1, ESC, -1, "q"])
     assert harness.run() == 0
     assert harness.screen.saw("═ Face ")
+    assert "═ Configuration " in harness.screen.frames[-1]
+
+
+def test_the_menu_has_an_agent_editor_and_no_face_entry(tmp_path: Path) -> None:
+    harness = make_harness(tmp_path, [-1, "q"])
+    harness.run()
+    frame = harness.screen.frames[0]
+    # The Agent editor is the first entry of the Agents panel (AG-8, CM-2).
+    assert cell(frame, "4 Agents")[1] == " Agent editor"
+    assert not any(
+        row.split()[-1:] == ["Face"] and "Tab" not in row for row in frame.splitlines()
+    )
+    assert "Face" not in frame.replace("Tab Face", "")
+    assert "Face" not in LABELS
+
+
+def test_tab_in_a_text_field_types_nothing_and_switches_nothing(tmp_path: Path) -> None:
+    # The text field is the Agent routing screen's "Try a sentence..." prompt.
+    keys: list[Key] = [
+        open_entry("Agent routing"),
+        "2",
+        FACE,
+        *typed("echo"),
+        ENTER,
+        -1,
+        ESC,
+        "q",
+    ]
+    one_rule = CONFIG_TEXT + '\n[[routes]]\ncommand = "echo"\nagent = "echo"\n'
+    harness = make_harness(tmp_path, keys, config_text=one_rule)
+    assert harness.run() == 0
+    screen = harness.screen
+    assert not screen.saw("═ Face ")
+    assert screen.saw('Tried: "echo"')
+
+
+def test_tab_does_nothing_on_another_screen(tmp_path: Path) -> None:
+    harness = make_harness(tmp_path, [HOST, -1, FACE, -1, ESC, "q"])
+    assert harness.run() == 0
+    assert harness.screen.saw("═ Host ")
+    assert not harness.screen.saw("═ Face ")
+
+
+def test_help_names_tab(tmp_path: Path) -> None:
+    harness = make_harness(tmp_path, [F1, -1, ENTER, "q"], rows=40)
+    harness.run()
+    assert harness.screen.saw(
+        "Tab            switch between the face and the main menu"
+    )
 
 
 def test_f10_quits_from_inside_a_screen_and_closes_the_stream(tmp_path: Path) -> None:
@@ -169,10 +452,15 @@ def test_f10_quits_from_inside_a_screen_and_closes_the_stream(tmp_path: Path) ->
 
 
 def test_help_opens_and_closes(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [F1, ENTER, "q"])
-    harness.run()
-    assert harness.screen.saw("═ Help ")
-    assert harness.screen.saw("Every change is written to the config file at once.")
+    # The board's help is longer than this terminal: End scrolls to its last lines.
+    harness = make_harness(tmp_path, [F1, -1, curses.KEY_END, -1, ENTER, -1, "q"])
+    assert harness.run() == 0
+    screen = harness.screen
+    assert screen.saw("═ Help ")
+    assert screen.saw("Up, Down: more (1-")
+    assert screen.saw("Every change is written to the config file at once.")
+    # Enter closed it.
+    assert "═ Help " not in screen.frames[-1]
 
 
 @pytest.mark.parametrize(("rows", "cols"), [(24, 80), (MIN_HEIGHT, MIN_WIDTH)])
@@ -183,15 +471,16 @@ def test_help_names_the_keys_of_the_screen_it_is_opened_on(
     keys: list[Key] = []
     # Session (as Charles), Train, Candidate, Monitor (as Charles), Dataset, Wake.
     for opening in (
-        ["1", *"Charles", ENTER],
-        ["2"],
+        [SESSION, *"Charles", ENTER],
+        [TRAIN],
         [CANDIDATE, -1],
-        ["4", *"Charles", ENTER],
-        ["5"],
+        [MONITOR, *"Charles", ENTER],
+        [DATASET],
         [WAKE],
     ):
         keys += [*opening, -1, F1, -1, ENTER, ESC]
-    keys += [F1, -1, ENTER, "q"]
+    # The board's own help does not fit either size: it is read to its end.
+    keys += [F1, -1, curses.KEY_END, -1, ENTER, "q"]
     harness = make_harness(tmp_path, keys, hostname="nuc", rows=rows, cols=cols)
     assert harness.run() == 0
     helps = [frame for frame in harness.screen.frames if "═ Help " in frame]
@@ -202,17 +491,29 @@ def test_help_names_the_keys_of_the_screen_it_is_opened_on(
         "Live monitor": ["M              a wake was missed", "S              start"],
         "Dataset": ["E              export it as a test fixture", "D        "],
         "Wake phrase": ["+, -           move the threshold", "Up, Down  "],
-        "Main Menu": ["1 to 9, 0      choose an entry by its number"],
+        "Configuration": [
+            "Up, Down, Left, Right   move between entries and panels",
+            "1 to 5         go to that panel; nothing is opened",
+        ],
     }
     for title, wanted in own.items():
-        frame = next(frame for frame in helps if f"═ {title} " in frame)
+        # A help that scrolls shows its lines over more than one frame.
+        shown = "\n".join(frame for frame in helps if f"═ {title} " in frame)
+        assert shown, title
         for text in [*wanted, "F1             this help", "T              the next"]:
-            assert text in frame, (title, text)
-    # A screen that is not a menu does not claim the menu's keys.
-    for title in ("Recording session", "Live monitor", "Train the wake-word model"):
-        frame = next(frame for frame in helps if f"═ {title} " in frame)
-        assert "choose an entry by its number" not in frame
-        assert "move the selection" not in frame
+            assert text in shown, (title, text)
+    # A screen that is not a menu does not claim the menu's keys, and neither
+    # does the board, which has its own.
+    for title in (
+        "Recording session",
+        "Live monitor",
+        "Train the wake-word model",
+        "Configuration",
+    ):
+        for frame in helps:
+            if f"═ {title} " in frame:
+                assert "choose an entry by its number" not in frame
+                assert "move the selection" not in frame
     # No line of any help is cut short, at either size.
     for frame in helps:
         rows_shown = frame.splitlines()
@@ -346,7 +647,7 @@ def test_the_acknowledgement_runs_the_listener_command(tmp_path: Path) -> None:
     harness = make_harness(tmp_path, [WAKE, "5", ESC, "q"])
     harness.run()
     assert harness.runner.calls == [[sys.executable, "-m", "autobot.listener.ack"]]
-    assert harness.screen.saw("Acknowledgement played ('Yes?').")
+    assert harness.screen.saw("Acknowledgement played (the open tone, E5 A5 on blip).")
 
 
 def test_the_acknowledgement_says_so_when_the_listener_is_not_built(
@@ -910,41 +1211,79 @@ def add_clip(
     )
 
 
-def test_the_main_menu_lists_the_studio_first(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [-1, "q"])
+@pytest.mark.parametrize(("rows", "cols"), [(24, 80), (MIN_HEIGHT, MIN_WIDTH)])
+def test_the_board_lists_its_panels_in_setup_order_with_the_studio_as_one(
+    tmp_path: Path, rows: int, cols: int
+) -> None:
+    harness = make_harness(tmp_path, [-1, "q"], rows=rows, cols=cols)
     harness.run()
     frame = harness.screen.frames[0]
-    labels = [
-        "1  Recording session",
-        "2  Train the model",
-        "3  Candidate",
-        "4  Live monitor",
-        "5  Dataset",
-        "6  Audio",
-        "7  Wake phrase",
-        "8  Service",
-        "9  Host",
-        "0  Face",
-        "   Agent routing",
-        "   Google Cloud",
-        "   Quit",
-    ]
-    positions = [frame.index(label) for label in labels]
+    # CM-2's table: each panel's purpose line, then its entries in order.
+    panels = {
+        "1 This NUC": ["The machine itself", "Host", "Service"],
+        "2 Sound": ["Hearing and speaking", "Audio", "Wake phrase", "Tones"],
+        "3 Wake word": [
+            "Your voice, in order",
+            "Recording session",
+            "Train the model",
+            "Candidate",
+            "Live monitor",
+            "Dataset",
+        ],
+        "4 Agents": [
+            "Work after the wake",
+            "Agent editor",
+            "Agent routing",
+            "Word lists",
+            "Reflexes, timing",
+        ],
+        "5 Connections": [
+            "Beyond this machine",
+            "Deck",
+            "Google Cloud",
+            "Inference server",
+        ],
+    }
+    for title, wanted in panels.items():
+        assert [row.lstrip(f" {MARK}") for row in cell(frame, title)] == wanted, title
+    # Two rows of three cells, the state cell last (CM-3).
+    corners = [f"┌─ {title} " for title in [*panels, "State"]]
+    positions = [frame.index(corner) for corner in corners]
     assert positions == sorted(positions)
+    lines = frame.splitlines()
+    tops = [next(i for i, line in enumerate(lines) if c in line) for c in corners]
+    assert tops[0] == tops[1] == tops[2] < tops[3] == tops[4] == tops[5]
+    # Every label of the layout is on the board, once.
+    assert sum(len(wanted) - 1 for wanted in panels.values()) == len(LABELS)
+    # No entry is numbered, and no pointer is drawn beside the selected one.
+    assert "►" not in frame
+    assert not re.search(r"\d  (Recording session|Host|Audio)", frame)
 
 
 def test_a_fresh_checkout_is_untrained_with_an_empty_dataset(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [-1, "q"])
+    harness = make_harness(tmp_path, [-1, HELP_END, ENTER, "q"])
     harness.run()
     screen = harness.screen
-    assert screen.saw("State   UNTRAINED  no trained model is installed.")
-    assert not screen.saw("is kept, not counted as installed")
-    assert screen.saw("Dataset: 0 positives, 0 negatives, 0 min ambient")
-    assert screen.saw("Training is offered once a session is complete")
+    # The state cell: the badge, and each line cut to the cell (CM-3).
+    assert state_cell(screen.frames[0])[:4] == [
+        "UNTRAINED",
+        "no trained model is i~",
+        "Data 0+ 0- 0m",
+        "No session complete",
+    ]
+    # F1 says in full what the cell cut.
+    told = help_text(*screen.frames)
+    assert "State: untrained: no trained model is installed. Dataset: " in told
+    assert not screen.saw("is kept, not counted")
+    assert "Dataset: 0 positives, 0 negatives, 0 min ambient" in told
+    assert "Training is offered once a session is complete" in told
+    # The first recording session is the next step, and the board opens on it.
+    assert entry_row(screen.frames[0], "Recording session")[0] == MARK
+    assert screen.frames[0].count(MARK) == 1
     # The state is in the title bar too, on every screen.
     assert screen.frames[0].splitlines()[0].startswith(" autobot ")
     assert "UNTRAINED" in screen.frames[0].splitlines()[0]
-    # Looking at the menu wrote nothing.
+    # Looking at the board wrote nothing.
     assert not harness.dataset.root.exists()
 
 
@@ -952,36 +1291,52 @@ def test_a_leftover_model_is_named_as_kept_and_the_state_stays_untrained(
     tmp_path: Path,
 ) -> None:
     place(tmp_path, DEFAULT_MODEL)
-    harness = make_harness(tmp_path, [-1, "q"], rows=MIN_HEIGHT, cols=MIN_WIDTH)
+    # At the minimum size the state cell has one row for the sentence.
+    keys: list[Key] = [-1, HELP_END, ENTER, "q"]
+    harness = make_harness(tmp_path, keys, rows=MIN_HEIGHT, cols=MIN_WIDTH)
     harness.run()
     screen = harness.screen
-    assert screen.saw("State   UNTRAINED  no trained model is installed.")
-    # Whole, at the minimum width.
-    assert screen.saw("models/wakeword/autobot.onnx is kept, not counted as installed.")
+    assert state_cell(screen.frames[0])[:2] == ["UNTRAINED", "no trained model is~"]
+    # Whole, in the help, at the minimum width.
+    assert (
+        "State: untrained: no trained model is installed. "
+        "models/wakeword/autobot.onnx is kept, not counted as installed."
+    ) in help_text(*screen.frames)
     assert not screen.saw("INSTALLED ")
 
 
 def test_the_dataset_line_counts_the_clips_and_the_ambient_minutes(
     tmp_path: Path,
 ) -> None:
-    harness = make_harness(tmp_path, [-1, "q"])
+    harness = make_harness(tmp_path, [-1, HELP_END, ENTER, "q"])
     add_clip(harness)
     add_clip(harness, prompt_id="hey-01")
     add_clip(harness, LABEL_NEGATIVE, prompt_id="hard-01")
     add_clip(harness, LABEL_AMBIENT, prompt_id="ambient-01", seconds=90)
     harness.run()
-    assert harness.screen.saw("Dataset: 2 positives, 1 negatives, 1.5 min ambient")
+    told = help_text(*harness.screen.frames)
+    # Short in the state cell, whole in the help.
+    assert state_cell(harness.screen.frames[0])[2] == "Data 2+ 1- 1.5m"
+    assert "Dataset: 2 positives, 1 negatives, 1.5 min ambient" in told
     # A handful of clips is not a session.
-    assert harness.screen.saw("Training is offered once a session is complete")
+    assert state_cell(harness.screen.frames[0])[3] == "No session complete"
+    assert "Training is offered once a session is complete" in told
 
 
-def test_a_damaged_manifest_is_one_line_on_the_main_menu(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [-1, "q"])
+def test_a_damaged_manifest_is_one_line_of_the_state_cell(tmp_path: Path) -> None:
+    harness = make_harness(tmp_path, [-1, HELP_END, ENTER, "q"])
     harness.dataset.root.mkdir(parents=True)
     harness.dataset.manifest.write_text("{not json\n", encoding="utf-8")
     assert harness.run() == 0
-    assert harness.screen.saw("Dataset: ")
-    assert harness.screen.saw("line 1 is not valid JSON")
+    # One row of the cell, in place of the counts, cut where the cell ends.
+    rows = state_cell(harness.screen.frames[0])
+    assert len(rows) == 5
+    assert rows[2].startswith("Dataset: ") and rows[2].endswith("~")
+    assert rows[3] == "No session complete"
+    # The help has the whole of it.
+    assert "manifest.jsonl line 1 is not valid JSON" in help_text(
+        *harness.screen.frames
+    )
 
 
 def test_a_candidate_file_makes_the_state_candidate_ready(tmp_path: Path) -> None:
@@ -990,45 +1345,79 @@ def test_a_candidate_file_makes_the_state_candidate_ready(tmp_path: Path) -> Non
     def train() -> None:
         place(tmp_path, "models/wakeword/candidate.onnx")
 
-    harness.screen.keys = [-1, train, -1, "q"]
+    seen: list[str] = []
+    harness.screen.keys = [-1, train, -1, lambda: seen.append(harness.screen.text())]
+    harness.screen.keys += [
+        lambda: seen.append(selected(harness)),
+        HELP_END,
+        ENTER,
+        "q",
+    ]
     harness.run()
     screen = harness.screen
-    assert "UNTRAINED" in screen.frames[0]
-    assert screen.saw("State   CANDIDATE READY  a trained model awaits your decision")
+    assert state_cell(screen.frames[0])[0] == "UNTRAINED"
+    assert entry_row(screen.frames[0], "Candidate") == ["", "Candidate"]
+    assert state_cell(seen[0])[:2] == ["CANDIDATE READY", "a trained model await~"]
+    assert "State: candidate ready: a trained model awaits your decision" in help_text(
+        *screen.frames
+    )
     assert "CANDIDATE READY" in screen.frames[-1].splitlines()[0]
+    # Candidate is the next step, says so in a word, and takes the selection
+    # while no key has been pressed (CM-6, CM-7); its label does not change.
+    assert entry_row(seen[0], "Candidate") == [MARK, "Candidate", "ready"]
+    assert seen[1] == "Candidate"
+    assert not screen.saw("Candidate (ready)")
 
 
 def test_an_installed_model_with_its_listener_running_is_installed(
     tmp_path: Path,
 ) -> None:
     place(tmp_path, DEFAULT_MODEL)
-    harness = make_harness(tmp_path, [-1, -1, "q"], config_text=OPENWAKEWORD)
+    keys: list[Key] = [-1, -1, HELP_END, ENTER, "q"]
+    harness = make_harness(tmp_path, keys, config_text=OPENWAKEWORD)
     harness.run()
-    assert harness.screen.saw(
-        "State   INSTALLED  the trained model is installed and the listener runs."
+    board = next(frame for frame in harness.screen.frames if "═ Help " not in frame)
+    assert state_cell(board)[:2] == ["INSTALLED", "the trained model is ~"]
+    assert (
+        "State: installed: the trained model is installed and the listener runs."
+        in help_text(*harness.screen.frames)
     )
     assert not harness.screen.saw("LISTENER DOWN")
     assert not harness.screen.saw("is kept, not counted")
+    # Nothing is next: no entry is marked, and Service shows no word.
+    assert MARK not in board
+    assert entry_row(board, "Service") == ["", "Service"]
 
 
 def test_an_installed_model_without_its_listener_is_listener_down(
     tmp_path: Path,
 ) -> None:
     place(tmp_path, DEFAULT_MODEL)
-    harness = make_harness(tmp_path, [-1, -1, "q"], config_text=OPENWAKEWORD)
+    keys: list[Key] = [-1, -1, HELP_END, ENTER, -1, "q"]
+    harness = make_harness(tmp_path, keys, config_text=OPENWAKEWORD)
     harness.runner.status = CommandResult(
         0, "listener: not running\nunit:     not installed (foreground mode)\n"
     )
     harness.run()
-    assert harness.screen.saw("State   LISTENER DOWN  a model is installed but the")
-    assert "LISTENER DOWN" in harness.screen.frames[-1].splitlines()[0]
+    screen = harness.screen
+    board = [frame for frame in screen.frames if "═ Help " not in frame][-1]
+    assert state_cell(board)[:2] == ["LISTENER DOWN", "a model is installed ~"]
+    assert (
+        "State: listener down: a model is installed but the listener is not running"
+        in help_text(*screen.frames)
+    )
+    assert "LISTENER DOWN" in screen.frames[-1].splitlines()[0]
+    # Service is the next step and shows the word (CM-6, CM-7).
+    assert entry_row(board, "Service") == [MARK, "Service", "down"]
 
 
 def test_untrained_does_not_turn_into_listener_down(tmp_path: Path) -> None:
     harness = make_harness(tmp_path, [-1, -1, "q"])
     harness.runner.status = CommandResult(0, "listener: not running\n")
     harness.run()
-    assert harness.screen.saw("State   UNTRAINED")
+    frame = harness.screen.frames[-1]
+    assert state_cell(frame)[0] == "UNTRAINED"
+    assert entry_row(frame, "Service") == ["", "Service"]
     assert not harness.screen.saw("LISTENER DOWN")
 
 
@@ -1090,7 +1479,7 @@ def test_the_listener_is_not_asked_when_it_is_not_built(tmp_path: Path) -> None:
     harness = make_harness(tmp_path, [-1, -1, "q"], available=False)
     harness.run()
     assert harness.runner.polls == []
-    assert harness.screen.saw("State   UNTRAINED")
+    assert state_cell(harness.screen.frames[-1])[0] == "UNTRAINED"
 
 
 def test_require_nuc_gives_the_listeners_one_line(tmp_path: Path) -> None:
@@ -1127,7 +1516,8 @@ def test_training_is_never_refused_on_an_empty_dataset(tmp_path: Path) -> None:
     )
     harness.screen.keys = [TRAIN, "s", wait_for_job(harness, False), -1, ESC, "q"]
     harness.run()
-    assert harness.screen.saw("Training is offered once a session is complete")
+    # The board said no session was complete, and the run started all the same.
+    assert state_cell(harness.screen.frames[0])[3] == "No session complete"
     assert harness.screen.saw("Training started. Esc leaves it running.")
     assert harness.screen.saw("ran")
 
@@ -1166,8 +1556,8 @@ def test_a_training_that_ends_well_offers_the_candidate_screen(tmp_path: Path) -
     assert screen.saw("═ Candidate ")
     assert screen.saw("Candidate  models/wakeword/candidate.onnx")
     assert screen.saw("► 1  Install the candidate")
-    assert "State   CANDIDATE READY" in screen.frames[-1]
-    assert "3  Candidate (ready)" in screen.frames[-1]
+    assert state_cell(screen.frames[-1])[0] == "CANDIDATE READY"
+    assert entry_row(screen.frames[-1], "Candidate") == [MARK, "Candidate", "ready"]
     # Nothing was installed: the config file is as it was.
     assert harness.config_text() == CONFIG_TEXT
 
@@ -1517,18 +1907,25 @@ def test_the_audio_screens_clip_shows_on_the_dataset_screen(tmp_path: Path) -> N
     ]
     harness.run()
     assert harness.screen.saw("1 Sam        positive    0.2  audio screen")
-    assert harness.screen.saw("Dataset: 1 positives, 0 negatives, 0 min ambient")
+    # Back on the board, the state cell counts it.
+    assert state_cell(harness.screen.frames[-1])[2] == "Data 1+ 0- 0m"
 
 
 def test_a_short_script_can_stand_in_for_the_real_one(tmp_path: Path) -> None:
     script = [Prompt("bare-01", "autobot", LABEL_POSITIVE, "Say it.")]
-    harness = make_harness(tmp_path, [-1, "q"], hostname="nuc", script=script)
+    keys: list[Key] = [-1, HELP_END, ENTER, "q"]
+    harness = make_harness(tmp_path, keys, hostname="nuc", script=script)
     add_clip(harness)
     harness.run()
     # One prompt, one clip: that speaker's session is complete.
-    assert harness.screen.saw(
-        "A session is complete (Charles): Train the model is next"
+    frame = harness.screen.frames[0]
+    assert state_cell(frame)[3] == "A session is complete"
+    assert "A session is complete (Charles): Train the model is next" in help_text(
+        *harness.screen.frames
     )
+    # So training is the next step (CM-6).
+    assert entry_row(frame, "Train the model")[0] == MARK
+    assert entry_row(frame, "Recording session")[0] == ""
 
 
 # --- the candidate screen: compare, install, revert -----------------------------------
@@ -2214,9 +2611,17 @@ def test_the_road_from_untrained_to_installed_and_back(tmp_path: Path) -> None:
 
         return remember
 
+    def read_help(name: str) -> Key:
+        # The board's help at its end, where the state cell's texts are whole.
+        return (F1, curses.KEY_END, -1, note(name), ENTER)
+
+    def told(name: str) -> str:
+        return help_text(seen[name][0])
+
     harness.screen.keys = [
         -1,
         note("fresh"),
+        read_help("fresh help"),
         # The three-prompt session.
         SESSION,
         *typed("Charles"),
@@ -2235,6 +2640,7 @@ def test_the_road_from_untrained_to_installed_and_back(tmp_path: Path) -> None:
         ESC,
         -1,
         note("recorded"),
+        read_help("recorded help"),
         # A training run leaves a candidate.
         training_leaves_a_candidate(tmp_path),
         -1,
@@ -2269,9 +2675,14 @@ def test_the_road_from_untrained_to_installed_and_back(tmp_path: Path) -> None:
 
     # Untrained, with the leftover named as kept.
     frame, entry, model = at("fresh")
-    assert "State   UNTRAINED" in frame
-    assert "models/wakeword/autobot.onnx is kept, not counted as installed." in frame
-    assert "Dataset: 0 positives, 0 negatives, 0 min ambient" in frame
+    assert state_cell(frame)[0] == "UNTRAINED"
+    assert state_cell(frame)[2] == "Data 0+ 0- 0m"
+    assert entry_row(frame, "Recording session")[0] == MARK
+    assert (
+        "State: untrained: no trained model is installed. "
+        "models/wakeword/autobot.onnx is kept, not counted as installed."
+    ) in told("fresh help")
+    assert "Dataset: 0 positives, 0 negatives, 0 min ambient" in told("fresh help")
     assert (entry["kind"], entry["model"], entry["threshold"]) == (
         "text_match",
         "",
@@ -2281,9 +2692,13 @@ def test_the_road_from_untrained_to_installed_and_back(tmp_path: Path) -> None:
     # The session recorded its three prompts and is complete.
     frame, _, _ = at("recorded")
     assert screen.saw("RECORDING")
-    assert "State   UNTRAINED" in frame
-    assert "Dataset: 1 positives, 1 negatives, 0 min ambient" in frame
-    assert "A session is complete (Charles): Train the model is next" in frame
+    assert state_cell(frame)[0] == "UNTRAINED"
+    assert state_cell(frame)[2:4] == ["Data 1+ 1- 0m", "A session is complete"]
+    assert entry_row(frame, "Train the model")[0] == MARK
+    assert "Dataset: 1 positives, 1 negatives, 0 min ambient" in told("recorded help")
+    assert "A session is complete (Charles): Train the model is next" in told(
+        "recorded help"
+    )
     assert [line["prompt_id"] for line in harness.manifest()] == [
         "bare-01",
         "hard-01",
@@ -2292,8 +2707,8 @@ def test_the_road_from_untrained_to_installed_and_back(tmp_path: Path) -> None:
 
     # The candidate is ready, and nothing is installed yet.
     frame, entry, model = at("trained")
-    assert "State   CANDIDATE READY" in frame
-    assert "3  Candidate (ready)" in frame
+    assert state_cell(frame)[0] == "CANDIDATE READY"
+    assert entry_row(frame, "Candidate") == [MARK, "Candidate", "ready"]
     assert (entry["kind"], model) == ("text_match", "leftover")
 
     # Installed with nothing to beat: the leftover is not compared, and is kept.
@@ -2301,7 +2716,8 @@ def test_the_road_from_untrained_to_installed_and_back(tmp_path: Path) -> None:
     assert screen.saw("Installed  none; autobot.onnx is a leftover: kept, not compared")
     assert scorer.calls == ["candidate.onnx"]
     frame, entry, model = at("installed")
-    assert "State   LISTENER DOWN" in frame
+    assert state_cell(frame)[0] == "LISTENER DOWN"
+    assert entry_row(frame, "Service") == [MARK, "Service", "down"]
     assert (entry["kind"], entry["model"], entry["threshold"]) == (
         "openwakeword",
         "models/wakeword/autobot.onnx",

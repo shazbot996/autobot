@@ -4,9 +4,21 @@ title: autobot — Wake-Word Training Studio
 authority: prescriptive
 status: active
 describes:
-  - src/autobot/tui/**
+  - src/autobot/tui/screens/session.py
+  - src/autobot/tui/screens/wake_phrase.py
+  - src/autobot/tui/screens/candidate.py
+  - src/autobot/tui/screens/monitor.py
+  - src/autobot/tui/screens/dataset.py
+  - src/autobot/tui/screens/audio.py
+  - src/autobot/tui/session.py
+  - src/autobot/tui/state.py
+  - src/autobot/tui/monitor.py
+  - src/autobot/tui/audio.py
   - src/autobot/wakeword/**
-  - tests/tui/**
+  - tests/tui/test_tui_session.py
+  - tests/tui/test_tui_state.py
+  - tests/tui/test_tui_monitor.py
+  - tests/tui/test_tui_audio.py
   - tests/wakeword/**
 provenance:
   - run: schiele/0027
@@ -24,11 +36,16 @@ provenance:
   - run: schiele/0037
     at: 2026-11-26T17:13:26.218Z
     mode: revise
+  - written: schiele/build-the-configuration-board-plan
+    at: 2026-11-30T01:50:06Z
+    mode: revise
 ---
 
 # autobot — Wake-Word Training Studio
 
 The terminal user interface is now the application, not a control panel beside it: a full-screen `curses` interface on the NUC, and its first job is to make the wake-word listener work in this house by collecting the owner's voice through the AIRHUG, in this room, and training the `autobot` model from it. A fresh install is expected not to hear well; the interface walks the owner from that state to a trained, installed model and keeps improving it from real use. Three head-only retrains on cached features (runs A, B and B2 against run 3) showed that every number the project has is for synthetic voices, that openWakeWord's validation stream is too short to rank models at one false accept an hour, and that the misses sit where synthetic speech is weakest: accents, the bare word, slow renderings. Rules TS-1 to TS-15 below govern the studio. This is a superseding spec. It overrides: the `headless-wake-word-prototype-PLAN.md` step 6 behaviour by which `make train-wakeword` installs its result directly and treats synthetic clips as the training set; step 7's definition of the interface as a control panel of four screens with the Audio screen saving clips straight into `tests/fixtures/audio/`; the plan's "Choices the spec leaves open" item 1 insofar as it names synthetic speech as the model's training source; ADR 0005's statement that `openwakeword` is the configured kind on a fresh checkout; the "Control layers" convention in `CONVENTIONS.md` that places the terminal user interface below an application with a web interface; and the `tests/fixtures/audio/README.md` instruction to record fixtures from the Audio screen. No rule of `wake-word-listener-SPEC.md` is withdrawn: WW-1 to WW-9 stand, and this spec builds on WW-7 (kinds) and WW-9 (NUC only). Those documents are not edited here; the plan written from this spec cleans them up once it has worked.
+
+*Revised 2026-11-29: the main screen of TS-2 is the configuration board (`autobot-configuration-board-SPEC.md`, CM-1), whose state cell shows the listener's state (CM-3). The studio's five screens are the board's Wake word panel (CM-2). `describes` is narrowed from `src/autobot/tui/**` and `tests/tui/**` to the studio's own modules and their tests, because the interface now holds screens that other specs govern. No rule is changed.*
 
 ## Numbered rules, each with its reason
 

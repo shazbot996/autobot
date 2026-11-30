@@ -76,6 +76,8 @@ class WakeEvent:
     score: float
     # When it was heard: timezone-aware, UTC.
     at: datetime
+    # Who was heard: `room`, the NUC's microphone, or a device's MAC (DK-16).
+    source: str = "room"
 
 
 class Detector(Protocol):

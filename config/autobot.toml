@@ -23,8 +23,19 @@ nuc_hostname = "branch"
 # "HDA Intel PCH: ALC256 Analog (hw:0,0)") do not work here: they reject
 # 16 kHz ("Invalid sample rate"; the AIRHUG captures at 48 kHz only) and
 # PipeWire holds them open. PipeWire resamples to 16 kHz for us.
-input_device = "pipewire"
-output_device = "pipewire"
+#
+# autobot reads the microphone through an echo canceller, so that it does
+# not hear itself (edge control plane spec EC-3). `input_device` is the
+# echo-cancelled source and `output_device` the canceller's sink: two
+# PipeWire nodes, each with an ALSA device of the same name, which
+# `make echo-cancel-install` sets up from deploy/pipewire/ and deploy/alsa/.
+# The listener refuses to start while either node is missing, and never
+# falls back to the raw microphone. `make echo-check` measures the canceller.
+input_device = "autobot_ec_source"
+output_device = "autobot_ec_sink"
+# The microphone before cancellation: the AIRHUG 21's own PipeWire node.
+# Only `make echo-check` reads it, to measure the canceller against.
+raw_input_device = "autobot_raw_source"
 sample_rate = 16000
 frame_ms = 80
 
@@ -51,6 +62,7 @@ model = ""
 # and recommends one. For "text_match" use 0.5. For "sherpa_kws" 0.5 is
 # sherpa-onnx's own default, and the value does little until it is high.
 threshold = 0.5
+# What a wake does: "ack" plays the open tone of [tones] on the speaker.
 target = "ack"
 
 # Agent routing. The wake phrase only wakes autobot; the face then listens
@@ -58,20 +70,381 @@ target = "ack"
 # stands anywhere in what is said, among other words ("autobot, echo that
 # back" runs the echo). Rules are tried in this order, and the first that
 # matches wins. A command is heard only through a "text_match" wake phrase's
-# transcripts. The agents built: "echo". The Agent routing screen edits these.
+# transcripts. The agents: "mother", "echo", "question", "weather", "time",
+# "camera" and "introduce", each defined by an [[agents]] table below. The
+# question agent has no rule, so it is not on the map: what no rule takes
+# goes to Mother, and she hands a hard question to it. A rule may carry
+# a `mode`, a word the agent receives with the command: two rules to one agent
+# are aliases, and the mode is what differs ("forecast" opens the weather
+# agent on the days ahead). A rule may also carry `examples`, phrases that
+# mean what its command means, for the semantic match that is tried when no
+# command stands in what was said. The Agent routing screen edits these.
+# The first rule asks for Mother by name: "autobot, ask mother why the sky
+# is blue", or "mother" alone. She then gets the whole of what was said.
+[[routes]]
+command = "mother"
+agent = "mother"
+
+[[routes]]
+command = "weather"
+agent = "weather"
+
+[[routes]]
+command = "forecast"
+agent = "weather"
+mode = "forecast"
+
+[[routes]]
+command = "time"
+agent = "time"
+
+[[routes]]
+command = "camera"
+agent = "camera"
+
+[[routes]]
+command = "cameras"
+agent = "camera"
+
+[[routes]]
+command = "introduce"
+agent = "introduce"
+
 [[routes]]
 command = "echo"
 agent = "echo"
 
-[ack]
-text = "Yes?"
-# A piper-tts voice name. Synthesis is local (CONSTRAINTS.md CN-2).
-voice = "en_US-joe-medium"
+# The shared word lists. `actions` are the global action keywords, heard at every step of a session
+# before the rules: "cancel" leaves whatever runs and goes back one level of
+# the tree. `home` are the home words: said alone, at any step of a session
+# (Mother's included), they end the session and take the screen home to the
+# map at once. Inside a session these words need no wake phrase, but while
+# autobot or Mother is speaking a word said alone is not heard: say the wake
+# phrase first ("autobot, go back", "autobot, cancel"), which is heard over
+# speech too. A word stands in one list only. The Word lists screen edits
+# these.
+[words]
+actions = ["cancel"]
+home = ["go back", "go home"]
+
+# The shared timing of a session, in seconds, above 0 and at most 60:
+# `idle_seconds` is how long the session listens for a command before it
+# ends.
+[session]
+idle_seconds = 5.0
+
+# The reflexes: the wake phrase followed by a reflex's `phrase`, said alone
+# with nothing before or after, runs the reflex's `action` at once, whatever
+# else is running. Reflexes are heard on the NUC only, are checked before the
+# action keywords and the routing rules, and work with the server off. The
+# actions are built in: "cancel" (end the session and everything in flight),
+# "progress" (say what the session is doing), "quiet" (stop speaking and drop
+# what was queued; the session goes on listening), "repeat" (say the last
+# spoken summary again) and "server" (say the inference server's state). A
+# reflex never asks first: it plays the heard tone of [tones] and acts. A
+# phrase stands once only and may not be a [[routes]] command.
+[[reflexes]]
+phrase = "cancel"
+action = "cancel"
+
+[[reflexes]]
+phrase = "check progress"
+action = "progress"
+
+[[reflexes]]
+phrase = "stop talking"
+action = "quiet"
+
+[[reflexes]]
+phrase = "repeat that"
+action = "repeat"
+
+[[reflexes]]
+phrase = "server status"
+action = "server"
+
+# The agents' definitions, one [[agents]] table each. A definition is data:
+# the agent's code is not in it. Every agent has a `linger_seconds`: how long
+# its answer stays on the screen once it has finished, before the screen goes
+# home to the map (0 goes at once). Every agent has a `name`, a `description`,
+# a `prompt` (the words wrapped around the owner's for an agent that calls a
+# language model; the introduce agent's written script), and `listening`,
+# whether the face listens, and hears "cancel", while the agent runs. An
+# agent may also have a `model` ("none", the default, "local" or "gemini"), a
+# `fallback` (the models to try in order when its own cannot answer, and, last
+# only, a line it says instead), `[[agents.parameters]]` (named slots, each
+# with a `type` of "string", "integer", "number" or "boolean", its allowed
+# `values` and whether it is `required`) and `[[agents.tools]]` (each with a
+# `name`, a `description` and `parameters` of the same shape). The weather and
+# camera agents also have settings of their own. The Agent editor screen edits
+# these.
+[[agents]]
+name = "echo"
+description = "Records five seconds of your voice and plays it back."
+listening = true
+linger_seconds = 2.0
+
+[[agents]]
+name = "question"
+description = "Asks a language model your question and answers with a spoken summary and the details on the screen."
+# The prompt asks for the two parts of the answer: the summary read aloud and
+# the detail shown on the screen, as one JSON object the agent takes apart.
+prompt = """
+You are autobot, a voice assistant on the owner's computer at home. The owner
+asks you a question out loud, and you answer it in two parts.
+The summary is read aloud: one to three short sentences in plain words, easy
+to hear, with no lists, symbols or markup.
+The detail is shown on a small text screen: a few short lines of plain text,
+at most forty characters each, with the facts the summary leaves out.
+Reply with one JSON object and nothing else, in this shape:
+{"summary": "...", "detail": ["...", "..."]}
+"""
+listening = true
+linger_seconds = 10.0
+# The model behind the agent: "none" (code only), "local" (the inference
+# server's language model, on GAMEON1) or "gemini" (as the service account).
+model = "gemini"
+
+[[agents]]
+name = "weather"
+description = "Says today's weather for your zip code; the forecast command gives the days ahead."
+listening = true
+linger_seconds = 8.0
+# The location: a five-digit zip code. Empty until it is set; the agent
+# refuses to look anything up without one.
+zip_code = "43214"
+# The agent's own cap on its lookups: the first line; the caps on the Weather
+# API in [[gcp.quotas]] are the backstop (GC-10).
+daily_limit = 100
+minute_limit = 10
+# The Secret Manager secret that holds the Weather API key. Only the name is
+# configuration: the key is never written to this file (GC-9).
+secret = "autobot-weather-api-key"
+
+[[agents]]
+name = "time"
+description = "Says the time from this computer's clock."
+listening = true
+linger_seconds = 2.0
+
+[[agents]]
+name = "camera"
+description = "Opens the camera application, with the four outside cameras, in Firefox on the NUC."
+listening = true
+linger_seconds = 2.0
+# The folder the commands run in, relative to the repository root: the
+# owner's copy of the camera application's project.
+folder = "assistant"
+# The local commands, one a line, started in order without waiting for any to
+# end: the proxy server, then Firefox. NUC only.
+commands = """
+make fourway-server
+make fourway
+"""
+
+[[agents]]
+name = "introduce"
+description = "autobot introduces himself and says how he works."
+# The script, read aloud as it stands, the same every time.
+prompt = """
+Hi, I'm autobot, a voice assistant that lives on this computer.
+Say my name, then a command, and I hand it to one of my agents.
+I listen and speak right here, so your voice never leaves the house.
+When you ask me a question, only the words I heard go out to a language model.
+Say cancel at any time to go back a step.
+"""
+listening = true
+linger_seconds = 2.0
+
+# Mother is the core agent: the part of autobot the owner talks with. She
+# takes what was said when no rule matches, and the `mother` rule above asks
+# for her by name. autobot himself is the wake word, the reflexes and the
+# commands; Mother is the conversation. Her prompt is her personality, and
+# `voice` is the persona she speaks as, a key of [voices].
+[[agents]]
+name = "mother"
+description = "Mother: the part of autobot you talk with when no command matches, or when you ask for her by name."
+prompt = """
+You are Mother, the part of autobot that the owner talks with when no
+command fits. You talk with the owner out loud, one turn at a time, and
+remember what was said earlier in the conversation.
+Answer every time in two parts. The first is a narrative to be spoken
+aloud: one to three short, calm sentences in plain words, with no lists,
+symbols or markup. The second is the content to show on your screen beside
+it: a few short lines, or nothing when the narrative says it all. The
+narrative is the summary and the content is the detail.
+Stay level and plain. Use no catchphrases and make no references to films.
+When a question needs more knowledge or reasoning than you have, hand it to
+one of the agents you are given, with the question that agent should get.
+"""
+listening = true
+linger_seconds = 3.0
+# She stays until sent home with a home word, or cancelled. Off, her
+# session ends after [server] core_listen_seconds without a turn.
+stays = true
+voice = "mother"
+model = "local"
+# When the server is away: Gemini, then this line, said aloud.
+fallback = ["gemini", "the server is away"]
+
+# The tones: what autobot plays for his own steps, where he used to speak.
+# Each step is a verb, and every verb is the same two notes in its own
+# order: `open` (the wake) plays the first note then the second, `close`
+# (a session ends) the second then the first, and `heard` (a command is
+# handed to an agent, or a reflex acts) the first alone. `sound` is the
+# timbre all of them are played in, like a ring tone, each a brief synthetic
+# blip: "blip", "chirp", "zap", "acid", "fm ping", "8-bit", "crush",
+# "laser", "tick" or "robot". A note is a letter, an optional # or b and an octave from 3 to
+# 7, as "E5" or "F#5". `volume` is the loudest sample, above 0 and at most
+# 1. The tones are made on this machine from numbers, never from a service.
+# The Tones screen (`make launch`, panel 2 Sound) picks these and plays
+# each verb.
+[tones]
+sound = "tick"
+notes = ["E5", "A5"]
+volume = 0.3
+
+# The personas: who speaks, and the piper-tts voice each speaks in. `reflex`
+# is autobot himself: the side tasks' answers, his own lines and every agent
+# whose `voice` is "reflex". `mother` is Mother. Both must
+# be here, and no two personas may share a voice: the change of voice is how
+# the owner hears who is speaking. A voice is named <ll>_<CC>-<name>-<quality>
+# and is fetched by `make fetch-models` before it can speak. Synthesis is
+# local (CONSTRAINTS.md CN-2).
+[voices]
+reflex = "en_US-joe-medium"
+mother = "en_US-lessac-medium"
+
+# Timings that are tuned once the face is running.
+[timing]
+# The silence Mother waits for before she takes a later turn, in seconds.
+turn_quiet_seconds = 1.2
+# The budget for Mother's first spoken word after the owner stops speaking,
+# in seconds. A turn over it is one line on the face, not an error.
+first_word_budget_seconds = 2.0
 
 [tui]
 # The colour theme of the terminal user interface: "light", "dark" or "sun".
 # Pressing T in the interface switches to the next one and writes it here.
 theme = "sun"
+
+# The GPU inference server on GAMEON1, in WSL, on the owner's LAN. The NUC
+# never depends on it: while it is away, each job falls back on its own. The
+# NUC reads the address, the token file, the timeouts, the poll intervals and
+# the thresholds; the server reads its hostname and its models from here.
+[server]
+# Whether the NUC looks for the server at all.
+enabled = true
+# Whether what is said inside a session (a command, a question, a turn of
+# Mother's) is sent to the server to be transcribed by its larger model. Off: every
+# transcript is the NUC's own tiny.en. Turn it on only once CONSTRAINTS.md
+# CN-1 has been amended to allow speech-to-text on GAMEON1; the wake word is
+# never sent either way.
+stt_enabled = false
+# Whether Mother's sentences are sent to the server to be spoken in its
+# voice. On: a sentence still falls back to piper whenever the server's
+# voice is not ready or fails, and autobot's own lines are always piper's.
+# Off, or with the key left out: every line is piper's, on this machine.
+tts_enabled = true
+# The server's address, by its name on the LAN, as http://host:port. The
+# router's DNS answers gameon1.lan with the address it reserves for GAMEON1
+# (192.168.86.204). The port is the one the server binds and the firewall
+# rules open.
+url = "http://gameon1.lan:8300"
+# The shared bearer token, relative to the repository root. Only the path is
+# configuration: the file is a secret, made by `make server-token` at mode
+# 0600, and never read by anything but the client.
+token_file = "secrets/server-token"
+# The hostname the server refuses to run anywhere but.
+hostname = "GAMEON1"
+# The timeout of each call, in seconds. On a timeout the NUC falls back at
+# once and does not retry. Speech-to-text gets the base plus so much per
+# second of audio; chat gets one limit to its first token and one in all.
+health_timeout = 1.0
+stt_timeout_base = 0.5
+stt_timeout_per_second = 0.25
+# Mother's voice: the first chunk of a sentence must come within the base.
+tts_timeout_base = 0.5
+# The whole sentence must come within the base plus so much a character.
+tts_timeout_per_char = 0.01
+# The longest gap between two chunks of a sentence.
+tts_chunk_timeout = 0.5
+route_timeout = 1.5
+chat_first_token_timeout = 3.0
+chat_timeout = 30.0
+# How often the NUC asks the server's /health, in seconds: while it is up,
+# and, while it is down, backing off from the least to the most.
+poll_up_seconds = 5.0
+poll_down_min_seconds = 5.0
+poll_down_max_seconds = 60.0
+# The confidence, above 0 and at most 1, at which the routing cascade admits
+# cascade tier 2 (the semantic match on the NUC) and cascade tier 3 (the
+# server's model). Cascade tier 1, the keyword rules, always counts as 1.
+# A cascade tier is a step of routing, not one of the voice tiers.
+tier2_threshold = 0.6
+tier3_threshold = 0.7
+# The most characters of hints (agent names, commands, modes, yes and no
+# words, action keywords) sent with each transcription.
+hint_chars = 500
+# The most rounds of tool calls the NUC runs in one turn.
+tool_rounds = 3
+# How long, in seconds, the core agent waits for the next turn after it has
+# answered, before the session ends.
+core_listen_seconds = 10
+# The server's own models, read on GAMEON1. The speech-to-text model is a
+# directory relative to the server's checkout, fetched there by
+# `make server-fetch-models`; its compute type is "int8_float16" or "float16".
+stt_model = "models/faster-whisper/large-v3-turbo"
+stt_compute_type = "int8_float16"
+# The text-to-speech engine's directory, relative to the server's checkout,
+# fetched there by `make server-fetch-models`. It has 512 MiB of the card's
+# budget, half a gigabyte moved from speech-to-text, which keeps 2,560.
+tts_model = "models/kokoro/v1.0"
+# The language model, as the runtime names it. Empty until `make server-eval`
+# has measured the candidates and the owner has written the winner here.
+llm_model = "qwen3:8b"
+# The language model's context, in tokens.
+llm_context = 8192
+# The runtime that serves the language model, bound to loopback on GAMEON1.
+runtime = "ollama"
+runtime_url = "http://127.0.0.1:11434"
+# The port of the inference server's console on GAMEON1, a web page bound to
+# 127.0.0.1 only, never to the LAN. Only GAMEON1 reads it; the NUC knows the
+# key and ignores it. The console also keeps its profiles here, as
+# [[server.profiles]] tables with `profile`, `previous_profile` and
+# `candidate_profile` naming three of them. None exist until the owner
+# makes one there, and with none the server runs on the settings above.
+console_port = 8301
+# The NUC's embedding model for cascade tier 2: the int8 ONNX file of
+# all-MiniLM-L6-v2, relative to the repository root, with its tokenizer.json
+# beside it. Fetched by `make fetch-models`; loaded from this path only.
+embedding_model = "models/embedding/all-MiniLM-L6-v2/model_int8.onnx"
+
+# The deck: autobot in use, in a browser on the house's LAN. The daemon
+# serves it over HTTPS on this port, which is above the privileged ones so
+# that a plain user unit binds it. `hostnames`, when given, lists the names
+# the deck answers to and its certificate is made for (`make deck-cert`);
+# left out, they are branch.local and branch.lan.
+[deck]
+port = 8443
+
+# The household's devices the deck admits, by MAC address. The Deck screen
+# (`make launch`) writes these: it lists the devices the daemon has refused,
+# and approving one adds an entry with its label and the person who uses it.
+#   [[devices]]
+#   mac = "aa:bb:cc:dd:ee:ff"
+#   label = "kitchen tablet"
+#   person = "Charles"
+
+[[devices]]
+mac = "88:ae:dd:71:3c:7c"
+label = "PC"
+person = "Charles"
+
+[[devices]]
+mac = "8e:79:1a:4a:66:9a"
+label = "Charles Phone"
+person = "Charles"
 
 # Google Cloud. autobot and its agents use Google Cloud only as their own
 # service account, never as the owner (GC-4). The Google Cloud screen
@@ -99,6 +472,11 @@ gemini_api = "aiplatform.googleapis.com"
 # models the API offers now and writes the one chosen here. A cap on a quota
 # that is counted per model is for this model.
 gemini_model = "gemini-3.5-flash-lite"
+# Where Vertex AI serves the model: "global", or a region such as "us-east5".
+# The newer Gemini models are served only at "global", and asking for one in
+# a region that does not serve it answers 404 NOT_FOUND. Quotas are still
+# compared in `region`.
+gemini_location = "global"
 # The Cloud Storage buckets autobot is meant to use. None yet (GC-12).
 buckets = []
 

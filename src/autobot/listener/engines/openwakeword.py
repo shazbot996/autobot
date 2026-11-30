@@ -114,8 +114,14 @@ def mel_transform(spectrogram: npt.NDArray[np.float32]) -> npt.NDArray[np.float3
     return scaled
 
 
+@cache
 def onnx_session(path: Path) -> Any:
-    """A one-thread CPU session. `enforce_offline()` runs before the import."""
+    """A one-thread CPU session. `enforce_offline()` runs before the import.
+
+    One session to a model file, whoever asks: a session holds the model and
+    no stream's state, so every source the listener hears scores through
+    the same one, each with buffers of its own (`OnnxScorer`, DK-16).
+    """
     enforce_offline()
     import onnxruntime
 

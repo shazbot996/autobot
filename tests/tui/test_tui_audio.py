@@ -15,6 +15,7 @@ from autobot.tui.audio import (
     AudioError,
     Capture,
     Clip,
+    StreamBuffer,
     clip_peak,
     describe_device,
     device_spec,
@@ -314,3 +315,80 @@ def test_capture_counts_unbroken_digital_silence() -> None:
     assert capture.silent_seconds >= SILENCE_WARNING_SECONDS
     capture.reset_level()
     assert capture.silent_seconds == 0.0
+
+
+# --- audio that arrives while it plays (MV-11, MV-12) ------------------------------------
+
+
+def test_a_buffer_fed_in_pieces_gives_silence_while_starved_and_ends_after_finish() -> (
+    None
+):
+    buffer = StreamBuffer(24000)
+    assert (buffer.seconds, buffer.finished, buffer.ended) == (0.0, False, False)
+    # Nothing has arrived: the output gets silence, and the buffer has not ended.
+    assert buffer.take(4).tolist() == [0, 0, 0, 0]
+    assert not buffer.ended
+    buffer.append(np.array([10, 20, 30], dtype=np.int16))
+    # What is there, then silence for the rest of the block.
+    assert buffer.take(5).tolist() == [10, 20, 30, 0, 0]
+    assert not buffer.ended
+    # Bytes are 16-bit little-endian PCM, as the server sends them.
+    buffer.append(np.array([40, -50], dtype="<i2").tobytes())
+    assert buffer.take(1).tolist() == [40]
+    buffer.append(np.array([60], dtype=np.int16))
+    buffer.finish()
+    assert buffer.finished and not buffer.ended
+    assert buffer.take(4).tolist() == [-50, 60, 0, 0]
+    assert buffer.ended
+    assert buffer.take(2).tolist() == [0, 0]
+    assert buffer.samples.tolist() == [10, 20, 30, 40, -50, 60]
+    assert buffer.seconds == 6 / 24000
+
+
+def test_a_buffer_finished_with_nothing_has_ended() -> None:
+    buffer = StreamBuffer(24000)
+    buffer.finish()
+    assert buffer.ended and buffer.seconds == 0.0
+    assert buffer.level_at(0.0) == 0.0
+
+
+def test_the_level_of_a_buffer_is_that_of_the_block_playing() -> None:
+    buffer = StreamBuffer(16000)
+    block = 1280
+    buffer.append(tone(1000, block))
+    assert buffer.level_at(0.0) == 1000.0
+    # Past what has arrived, and before the start: flat.
+    assert buffer.level_at(0.09) == 0.0
+    assert buffer.level_at(-0.01) == 0.0
+    buffer.append(tone(5000, block))
+    assert buffer.level_at(0.09) == 5000.0
+
+
+def test_a_buffer_is_fed_from_another_thread() -> None:
+    import threading
+
+    buffer = StreamBuffer(16000)
+
+    def feed() -> None:
+        for value in range(1, 51):
+            buffer.append(np.full(100, value, dtype=np.int16))
+        buffer.finish()
+
+    thread = threading.Thread(target=feed)
+    thread.start()
+    taken: list[int] = []
+    while not buffer.ended:
+        taken += [value for value in buffer.take(64).tolist() if value]
+    thread.join()
+    assert len(taken) == 5000 and taken == sorted(taken)
+
+
+def test_a_buffer_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    buffer = StreamBuffer(24000)
+    buffer.append(tone(1000, 2400))
+    buffer.finish()
+    buffer.take(2400)
+    assert list(tmp_path.iterdir()) == []

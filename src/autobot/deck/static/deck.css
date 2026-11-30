@@ -1,0 +1,946 @@
+/* The deck's one stylesheet (DK-22). Nothing is loaded from outside the NUC:
+   the three fonts are served by the deck itself, each with its SIL OFL
+   licence beside it under fonts/, and every colour, texture and lamp below
+   is drawn here, with no image.
+
+   The look is a 1980s game console: a dark moulded case, a curved monitor,
+   a rocker switch, lamps, a calculator's liquid-crystal readout and a
+   projection frame. The tier colours carry the meaning they carry in the
+   terminal and the publications (MO-17): who is speaking and which cascade
+   tier decided. The green phosphor, `.crt`, is Mother's and nothing
+   else's: the script puts it on the monitor only while she is on it
+   (DK-24). */
+
+/* Display type. Where a file does not load, the system face named after it
+   stands in, so a missing font degrades the look and not the page. */
+@font-face {
+  font-family: "Michroma";
+  src: url("/static/fonts/michroma.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Readouts. */
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("/static/fonts/ibm-plex-mono.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* The calculator's segmented readouts. */
+@font-face {
+  font-family: "DSEG7 Classic";
+  src: url("/static/fonts/dseg7-classic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* The voice tiers: T1 autobot, T2 Mother, T3 the fleet. */
+  --t1: #e8501c;
+  --t2: #0f9d6b;
+  --t3: #1f5fd6;
+  /* The tier on the air; the script moves it with a class on the deck. */
+  --tier: var(--t1);
+  /* Mother's phosphor: green on black. */
+  --crt-ink: #35e08c;
+  --crt-dim: #1c7a4c;
+  --crt-ground: #050a07;
+  /* The case. */
+  --room: #101114;
+  --case: #26282d;
+  --case-high: #3b3e46;
+  --case-low: #15161a;
+  --label: #dcd6c6;
+  --quiet: #8f929b;
+  --rule: #4a4d56;
+  --bad: #f0584a;
+  --warn: #e9b44c;
+  /* The calculator's liquid crystal. */
+  --lcd: #b9c7a3;
+  --lcd-ink: #1b2415;
+  --lcd-ghost: rgba(27, 36, 21, 0.09);
+  --display: "Michroma", "Eurostile", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "DejaVu Sans Mono", monospace;
+  --segment: "DSEG7 Classic", "IBM Plex Mono", ui-monospace, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  background-color: var(--room);
+  background-image: radial-gradient(circle at 50% 0%, #1d1f25 0%, var(--room) 70%);
+  color: var(--label);
+  font: 14px/1.45 var(--mono);
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+h1, h2, p, ol, ul { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+button { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+.plain-notice {
+  margin: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--t1);
+  color: var(--label);
+}
+
+/* --- the layout (DK-23) ------------------------------------------------- */
+
+/* Narrow: a stack. The small monitor on top, the projection filling the
+   middle, the calculator along the bottom. */
+.deck {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100vh;
+  height: 100dvh;
+  padding: 8px;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+}
+
+.deck.tier1 { --tier: var(--t1); }
+.deck.tier2 { --tier: var(--t2); }
+.deck.tier3 { --tier: var(--t3); }
+
+.zone {
+  min-width: 0;
+  min-height: 0;
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--case-high) 0%, var(--case) 9%, var(--case) 88%, var(--case-low) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.45),
+    0 6px 18px rgba(0, 0, 0, 0.5);
+}
+
+#crt { order: 1; display: flex; gap: 10px; padding: 10px; flex: 0 0 auto; }
+#projection { order: 2; flex: 1 1 auto; }
+#calculator { order: 3; flex: 0 1 auto; max-height: 30vh; max-height: 30dvh; }
+
+/* Wide: two columns. The monitor above the calculator on the left, the
+   projection taking the rest. */
+@media (min-width: 900px) {
+  .deck {
+    display: grid;
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas:
+      "crt projection"
+      "calculator projection";
+    gap: 14px;
+    padding: 14px;
+  }
+  #crt { grid-area: crt; flex-direction: column; padding: 14px; }
+  #calculator { grid-area: calculator; max-height: none; }
+  #projection { grid-area: projection; }
+}
+
+/* --- the Character CRT Screen (DK-24) ------------------------------------ */
+
+.bezel {
+  flex: 0 0 46%;
+  max-width: 230px;
+  padding: 10px 10px 4px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, #4a4d55 0%, #2c2e34 40%, #1b1c20 100%);
+  box-shadow:
+    inset 0 2px 1px rgba(255, 255, 255, 0.18),
+    inset 0 -3px 4px rgba(0, 0, 0, 0.6),
+    0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+@media (min-width: 900px) {
+  .bezel { flex: 0 0 auto; max-width: none; padding: 16px 16px 6px; }
+}
+
+/* The glass. Its corners are the curve of the tube. */
+.tube {
+  /* The monitor when it is not Mother's: the tier's colour on dark glass. */
+  --screen-ink: var(--tier);
+  --screen-dim: #6b2a12;
+  --screen-ground: #0c0b0b;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 3 / 2;
+  border-radius: 9% / 13%;
+  background: radial-gradient(ellipse at 50% 45%, #1a1614 0%, var(--screen-ground) 75%);
+  color: var(--screen-ink);
+  box-shadow:
+    inset 0 0 0 2px #050505,
+    inset 0 0 26px 6px rgba(0, 0, 0, 0.9);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tube:focus-visible { outline: 2px solid var(--tier); outline-offset: 3px; }
+
+.tube canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Scan lines, on every persona: the monitor is a monitor. */
+.tube::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.28) 2px,
+    rgba(0, 0, 0, 0.28) 3px
+  );
+}
+
+/* The glare on the curve of the glass. */
+.tube::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 28% 12%, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0) 42%),
+    radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.55) 100%);
+}
+
+/* Mother's phosphor (MO-17): green on black, with the glow and the slow
+   flicker of a picture tube. Only the script adds this class, and only
+   while the persona is hers. */
+.tube.crt {
+  --screen-ink: var(--crt-ink);
+  --screen-dim: var(--crt-dim);
+  --screen-ground: var(--crt-ground);
+  background: radial-gradient(ellipse at 50% 45%, #0b2216 0%, var(--crt-ground) 78%);
+  box-shadow:
+    inset 0 0 0 2px #020503,
+    inset 0 0 30px 8px rgba(0, 0, 0, 0.92),
+    0 0 22px rgba(53, 224, 140, 0.22);
+  text-shadow: 0 0 6px rgba(53, 224, 140, 0.75);
+  animation: deck-phosphor 4s linear infinite;
+}
+
+.tube.crt::before {
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(53, 224, 140, 0.05) 0,
+    rgba(53, 224, 140, 0.05) 2px,
+    rgba(0, 0, 0, 0.42) 2px,
+    rgba(0, 0, 0, 0.42) 4px
+  );
+}
+
+@keyframes deck-phosphor {
+  0%, 100% { filter: brightness(1); }
+  47% { filter: brightness(1); }
+  50% { filter: brightness(0.93); }
+  53% { filter: brightness(1.04); }
+}
+
+.tube-foot {
+  position: absolute;
+  z-index: 4;
+  left: 9%;
+  right: 9%;
+  bottom: 7%;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font: 400 0.58rem/1 var(--display);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.question {
+  position: absolute;
+  z-index: 4;
+  left: 8%;
+  right: 8%;
+  top: 8%;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  text-align: center;
+  pointer-events: none;
+}
+
+.plate {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 6px 4px 2px;
+  font: 400 0.55rem/1.2 var(--display);
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--quiet);
+}
+
+.brand { color: var(--label); }
+.who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0.1em; }
+
+/* --- the channel change (DK-25) ------------------------------------------ */
+
+/* A static burst, a horizontal-hold roll and a phosphor fade-in: 640 ms in
+   all, which is the script's CHANGE_MS. It is decoration: nothing waits for
+   it, and no event is held behind it. */
+.static {
+  position: absolute;
+  inset: -20%;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.5) 0 1px, rgba(0, 0, 0, 0) 1px 3px, rgba(255, 255, 255, 0.25) 3px 4px, rgba(0, 0, 0, 0) 4px 7px),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.45) 0 1px, rgba(0, 0, 0, 0) 1px 2px, rgba(255, 255, 255, 0.2) 2px 3px, rgba(0, 0, 0, 0) 3px 5px);
+  background-size: 7px 100%, 100% 5px;
+}
+
+.tube.changing .static { animation: deck-static 200ms steps(5, end) both; }
+
+.tube.changing canvas {
+  animation:
+    deck-roll 260ms 120ms cubic-bezier(0.3, 0.7, 0.4, 1) both,
+    deck-fade 260ms 380ms ease-out both;
+}
+
+/* A change of state inside a session: the burst alone, and shorter. */
+.tube.flick .static { animation: deck-static 140ms steps(3, end) both; }
+
+@keyframes deck-static {
+  0% { opacity: 0.85; transform: translate(0, 0); }
+  25% { opacity: 0.6; transform: translate(-3%, 4%); }
+  50% { opacity: 0.9; transform: translate(4%, -2%); }
+  75% { opacity: 0.5; transform: translate(-2%, -5%); }
+  100% { opacity: 0; transform: translate(0, 0); }
+}
+
+@keyframes deck-roll {
+  0% { transform: translateY(-38%) skewX(9deg); }
+  45% { transform: translateY(22%) skewX(-5deg); }
+  75% { transform: translateY(-6%) skewX(2deg); }
+  100% { transform: translateY(0) skewX(0); }
+}
+
+@keyframes deck-fade {
+  0% { opacity: 0.25; filter: brightness(2.2) blur(1.5px); }
+  100% { opacity: 1; filter: brightness(1) blur(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tube.changing .static,
+  .tube.changing canvas,
+  .tube.flick .static,
+  .tube.crt { animation: none; }
+}
+
+/* --- switches, the meter and the lamps ----------------------------------- */
+
+.controls {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+@media (min-width: 900px) {
+  .controls { flex-direction: row; align-items: center; gap: 14px; }
+  .meter { flex: 1 1 auto; }
+}
+
+/* The microphone switch: a rocker with a lamp in its lever (DK-14). */
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 6px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #1b1c20, #2c2e34);
+  box-shadow:
+    inset 0 2px 3px rgba(0, 0, 0, 0.7),
+    0 1px 0 rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.switch:focus-visible { outline: 2px solid var(--tier); outline-offset: 2px; }
+
+.track {
+  position: relative;
+  flex: 0 0 auto;
+  width: 54px;
+  height: 28px;
+  border-radius: 7px;
+  background: #0b0b0d;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.9);
+}
+
+.lever {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 26px;
+  height: 22px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #6a6d76 0%, #3e4047 55%, #2a2b30 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 2px 3px rgba(0, 0, 0, 0.7);
+  transition: transform 120ms ease-out, background-color 120ms;
+}
+
+.lever::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #3a1a12;
+}
+
+.switch[aria-pressed="true"] .lever { transform: translateX(22px); }
+
+.switch[aria-pressed="true"] .lever::after {
+  background: var(--t1);
+  box-shadow: 0 0 8px 2px rgba(232, 80, 28, 0.85);
+}
+
+.switch-label {
+  font: 400 0.62rem/1 var(--display);
+  letter-spacing: 0.24em;
+}
+
+/* The level meter: a row of segments, lit from the left (FS-4). */
+.meter {
+  flex: 0 0 16px;
+  display: flex;
+  gap: 3px;
+  min-width: 60px;
+  height: 16px;
+  padding: 3px;
+  border-radius: 4px;
+  background: #0b0b0d;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.meter span { flex: 1 1 0; border-radius: 1px; background: #23262b; }
+.meter span.on { background: var(--t2); box-shadow: 0 0 5px rgba(15, 157, 107, 0.8); }
+.meter span.on.high { background: var(--warn); box-shadow: 0 0 5px rgba(233, 180, 76, 0.8); }
+.meter span.on.peak { background: var(--bad); box-shadow: 0 0 5px rgba(240, 88, 74, 0.8); }
+
+.lamps { display: flex; flex-wrap: wrap; gap: 6px 14px; flex: 0 0 auto; }
+
+.lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 400 0.55rem/1 var(--display);
+  letter-spacing: 0.2em;
+  color: var(--quiet);
+}
+
+.lamp::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #4b4e57, #1a1b1f 70%);
+  box-shadow: inset 0 0 2px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.lamp.on { color: var(--label); }
+
+.lamp.on::before {
+  background: radial-gradient(circle at 35% 30%, #c9ffe6, var(--t2) 60%);
+  box-shadow: 0 0 9px 2px rgba(15, 157, 107, 0.85);
+}
+
+.lamp.hot.on::before {
+  background: radial-gradient(circle at 35% 30%, #ffe2d6, var(--t1) 60%);
+  box-shadow: 0 0 9px 2px rgba(232, 80, 28, 0.85);
+}
+
+/* --- the Calculator / Telemetry Transcript Panel (DK-26) ----------------- */
+
+#calculator {
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  overflow: hidden;
+}
+
+/* The indicator row: always visible, and on a phone the fold's handle. */
+.indicators {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+}
+
+.ind {
+  padding: 3px 6px;
+  border-radius: 3px;
+  background: #17181b;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8);
+  font: 400 0.5rem/1.2 var(--display);
+  letter-spacing: 0.14em;
+  color: #5b5e66;
+  white-space: nowrap;
+}
+
+.ind.on { color: #0c1a13; background: var(--t2); box-shadow: 0 0 8px rgba(15, 157, 107, 0.6); }
+.ind.warn { color: #1f1604; background: var(--warn); box-shadow: 0 0 8px rgba(233, 180, 76, 0.5); }
+.ind.bad { color: #1f0705; background: var(--bad); box-shadow: 0 0 8px rgba(240, 88, 74, 0.5); }
+.ind.hot { color: #1f0a03; background: var(--t1); box-shadow: 0 0 8px rgba(232, 80, 28, 0.6); }
+
+.fold {
+  margin-left: auto;
+  width: 26px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: #17181b;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.7);
+  cursor: pointer;
+}
+
+.fold::before {
+  content: "";
+  display: block;
+  width: 7px;
+  height: 7px;
+  margin: 3px auto 0;
+  border-right: 2px solid var(--label);
+  border-bottom: 2px solid var(--label);
+  transform: rotate(45deg);
+}
+
+#calculator.folded .fold::before { margin-top: 8px; transform: rotate(-135deg); }
+
+@media (min-width: 900px) {
+  .fold { display: none; }
+}
+
+.readout {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 8px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule) transparent;
+}
+
+/* Folded, on a phone, the panel is its indicator row and nothing else. */
+@media (max-width: 899.98px) {
+  #calculator.folded .readout { display: none; }
+}
+
+/* The liquid crystal: dark segments on grey-green, with the unlit segments
+   showing faintly behind them. It stays at the head of the panel while the
+   lines under it scroll. */
+.lcd {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding: 8px 10px 6px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #a9b794 0%, var(--lcd) 30%, #c4d1ae 100%);
+  color: var(--lcd-ink);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.55),
+    0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.cell { display: flex; flex-direction: column; gap: 3px; }
+
+.cell-label {
+  font: 400 0.44rem/1 var(--display);
+  letter-spacing: 0.16em;
+  opacity: 0.75;
+}
+
+.segments {
+  position: relative;
+  display: inline-block;
+  font: 400 1.25rem/1 var(--segment);
+  white-space: pre;
+}
+
+.segments .ghost { color: var(--lcd-ghost); }
+.segments .lit { position: absolute; right: 0; top: 0; }
+
+.fallback {
+  margin-top: 6px;
+  padding: 3px 6px;
+  border-left: 3px solid var(--warn);
+  color: var(--warn);
+  font-size: 0.78rem;
+}
+
+/* The reflex heard last, and its confirmation window (EC-19). */
+.reflex-status {
+  margin-top: 6px;
+  padding: 3px 6px;
+  border-left: 3px solid var(--t1);
+  color: var(--t1);
+}
+
+.reflex-status .trouble { color: var(--bad); }
+
+/* The transcript: one line, the newest words at its right, the oldest
+   leaving at the left (FS-3). */
+.ticker {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+  min-height: 1.9em;
+  padding: 3px 6px;
+  overflow: hidden;
+  white-space: pre;
+  border-radius: 3px;
+  background: #121316;
+  color: var(--label);
+}
+
+.ticker span { flex: 0 0 auto; }
+.ticker .wake { color: var(--t1); text-shadow: 0 0 8px rgba(232, 80, 28, 0.7); }
+
+.rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+  font: 400 0.5rem/1 var(--display);
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--quiet);
+}
+
+.rule::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--rule); }
+
+.lines { font-size: 0.78rem; }
+.lines li { padding: 1px 0; overflow-wrap: anywhere; }
+.lines .t1 { color: var(--t1); }
+.lines .t2 { color: var(--t2); }
+.lines .t3 { color: #6d9cf0; }
+.lines .wire { color: var(--quiet); }
+.turns .you { color: var(--label); }
+.turns .you::before { content: "> "; color: var(--quiet); }
+.turns .it { color: var(--tier); }
+.turns .trouble { color: var(--bad); }
+
+/* --- the Projected Main Viewport (DK-28) --------------------------------- */
+
+#projection {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  overflow: hidden;
+}
+
+.projection-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 2px 8px;
+}
+
+.projection-head h1 {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 0.72rem/1.2 var(--display);
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+}
+
+.tier-mark {
+  padding: 3px 8px;
+  border: 1px solid var(--tier);
+  border-radius: 3px;
+  color: var(--tier);
+  font: 400 0.6rem/1 var(--display);
+  letter-spacing: 0.16em;
+}
+
+/* A key of the console: the drawer's handle and the notice's button. */
+.key {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: linear-gradient(180deg, #4a4d55, #2c2e34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 0 #0d0d0f,
+    0 3px 5px rgba(0, 0, 0, 0.5);
+  font: 400 0.55rem/1 var(--display);
+  letter-spacing: 0.2em;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.key:active { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 #0d0d0f; }
+.key:focus-visible { outline: 2px solid var(--tier); outline-offset: 2px; }
+
+.projection-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+
+/* The frame the picture is thrown into: dark, with the tier's colour for
+   its edge and a faint grid behind everything. */
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--tier);
+  border-radius: 8px;
+  background-color: #08090b;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 32px 32px;
+  box-shadow:
+    inset 0 0 40px rgba(0, 0, 0, 0.85),
+    0 0 14px -4px var(--tier);
+}
+
+.stage canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The running agent's view, full in the projection, as a level (AG-3). */
+.view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 14px;
+  padding: 16px;
+  overflow: auto;
+  background: #08090b;
+}
+
+.content { flex: 1 1 auto; min-width: 0; }
+
+.content .text { margin-bottom: 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.95rem; }
+.content .text p { min-height: 1.45em; }
+
+.content table {
+  width: 100%;
+  margin-bottom: 14px;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.content caption {
+  padding-bottom: 6px;
+  text-align: left;
+  font: 400 0.6rem/1.2 var(--display);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--tier);
+}
+
+.content th {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--tier);
+  text-align: left;
+  font: 400 0.55rem/1.2 var(--display);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--tier);
+}
+
+.content td { padding: 5px 8px; border-bottom: 1px solid #23252a; }
+
+.content figure { margin: 0 0 14px; }
+.content img { display: block; max-width: 100%; max-height: 70vh; border: 1px solid var(--rule); }
+.content figcaption { padding-top: 4px; color: var(--quiet); font-size: 0.8rem; }
+
+.content iframe {
+  display: block;
+  width: 100%;
+  height: 70vh;
+  border: 1px solid var(--rule);
+  background: #ffffff;
+}
+
+.content .dropped { color: var(--quiet); }
+
+/* Mother mode (MO-24, MO-26): what was said down the left, her content in
+   the main area, in her colour. No second CRT is drawn here. */
+.said {
+  flex: 0 0 32%;
+  max-width: 320px;
+  padding-right: 12px;
+  border-right: 1px solid var(--crt-dim);
+  font-size: 0.82rem;
+  color: var(--crt-ink);
+}
+
+.said li { padding: 2px 0; overflow-wrap: anywhere; }
+.said .you { color: var(--label); }
+.said .trouble { color: var(--bad); }
+.said .you::before { content: "> "; color: var(--quiet); }
+
+.deck.mother .content { color: var(--crt-ink); text-transform: uppercase; letter-spacing: 0.04em; }
+
+@media (max-width: 599.98px) {
+  .view { flex-direction: column; }
+  .said { flex: 0 0 auto; max-width: none; max-height: 30%; overflow: auto; padding: 0 0 8px; border-right: 0; border-bottom: 1px solid var(--crt-dim); }
+}
+
+/* What was last said, under the map. */
+.summary {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--tier);
+  background: rgba(8, 9, 11, 0.85);
+  color: var(--label);
+  font-size: 0.9rem;
+  pointer-events: none;
+}
+
+.summary.trouble { border-left-color: var(--bad); color: var(--bad); }
+
+/* --- the Agent-Scoped Skills HUD (DK-33) --------------------------------- */
+
+/* Narrow: a drawer pulled from the projection's left edge. */
+.hud {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(78%, 260px);
+  padding: 10px;
+  overflow-y: auto;
+  border: 1px solid var(--tier);
+  border-radius: 8px;
+  background: rgba(16, 17, 20, 0.96);
+  transform: translateX(-110%);
+  transition: transform 160ms ease-out;
+}
+
+#projection.hud-open .hud { transform: translateX(0); }
+
+/* Wide: the drawer stands open along the projection's left edge. */
+@media (min-width: 900px) {
+  .hud { position: static; flex: 0 0 220px; width: auto; transform: none; transition: none; }
+  #hud-toggle { display: none; }
+}
+
+.hud .rule { margin-top: 0; }
+
+.skills { display: flex; flex-direction: column; gap: 6px; }
+
+.skill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-left: 3px solid var(--tier);
+  border-radius: 4px;
+  background: linear-gradient(180deg, #33363d, #25272c);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 0 #0d0d0f;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.skill:active { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+.skill:focus-visible { outline: 2px solid var(--tier); outline-offset: 2px; }
+.skill .name { font-size: 0.85rem; overflow-wrap: anywhere; }
+.skill .tags { font: 400 0.46rem/1.2 var(--display); letter-spacing: 0.16em; text-transform: uppercase; color: var(--quiet); }
+.skill.heard { border-left-color: var(--warn); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 0 #0d0d0f, 0 0 10px rgba(233, 180, 76, 0.45); }
+.skill.heard .tags { color: var(--warn); }
+.skill:disabled { opacity: 0.4; border-left-color: var(--rule); cursor: not-allowed; }
+.skill:disabled .name { text-decoration: line-through; }
+/* Greyed, not struck: the skill works, but would do nothing now. */
+.skill.idle:disabled .name { text-decoration: none; }
+/* Greyed but still tappable: said alone, its words are not heard now. */
+.skill.unheard { opacity: 0.55; border-left-color: var(--rule); }
+.skill.unheard .tags { color: var(--warn); }
+
+/* Why autobot does not hear a word said alone in the session now. */
+.ears {
+  position: absolute;
+  z-index: 4;
+  left: 12px;
+  right: 12px;
+  top: 10px;
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--warn);
+  background: rgba(8, 9, 11, 0.85);
+  color: var(--warn);
+  font-size: 0.8rem;
+  pointer-events: none;
+}
+
+/* --- the notice: a takeover, an error, a lost link ------------------------ */
+
+.notice {
+  position: absolute;
+  z-index: 6;
+  left: 50%;
+  top: 46px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: rgba(16, 17, 20, 0.96);
+  color: var(--warn);
+  font-size: 0.85rem;
+}
+
+.notice.bad { border-color: var(--bad); color: var(--bad); }

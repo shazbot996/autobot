@@ -1,38 +1,43 @@
-"""The spoken acknowledgement: "Yes?" from the speaker on every wake.
+"""The acknowledgement: the open tone from the speaker on every wake.
 
-`render` synthesises `[ack].text` once with piper-tts, locally
-(CONSTRAINTS.md CN-2), from the voice file `models/piper/<voice>.onnx`, into
-memory. `Acknowledgement.play` plays that clip on the configured output
-device. Rendering once keeps the response immediate and keeps the always-on
-loop free of synthesis work.
+autobot no longer says "Yes?". `render` makes the `open` tone of `[tones]`
+(`autobot.tones`): its two notes in order, in its sound, made from numbers on
+this machine, into memory. A tone has no words, so it can never set the
+listener's reflexes off, and it needs no voice model (CONSTRAINTS.md CN-2).
+`Acknowledgement.play` starts that clip on the configured output device and
+returns at once, with the monotonic time it ends (`ends_at`): the listener
+goes on taking frames while it plays, so that a reflex said over the
+acknowledgement is still heard (edge control plane spec EC-13). Rendering once
+keeps the response immediate and keeps the always-on loop free of that work.
 
-`python -m autobot.listener.ack` renders the acknowledgement, plays it once
-and exits; the terminal user interface runs it as a subprocess. Like every
-other audio command it runs on the NUC only.
+`python -m autobot.listener.ack [open|close|heard]` renders one verb's tone,
+`open` when none is named, plays it once and exits; the terminal user
+interface runs it as a subprocess to let the owner hear each tone. Like
+every other audio command it runs on the NUC only.
 
-`sounddevice` and `piper` are imported inside the functions that need them.
+`sounddevice` is imported inside the functions that need it.
 """
 
 from __future__ import annotations
 
 import sys
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
 
 from autobot.audio_check import AudioCheckError, resolve_device
-from autobot.config import AckConfig, ConfigError, DeviceSpec, load_config
+from autobot.config import ConfigError, DeviceSpec, TonesConfig, load_config
 from autobot.listener.audio import AudioError, require_nuc
-from autobot.listener.models import ModelMissingError, enforce_offline, piper_voice_path
-
-# Silence after the speech, so the output device does not cut the last sound.
-TAIL_SECONDS = 0.15
+from autobot.tones import SAMPLE_RATE, VERB_OPEN, VERBS
+from autobot.tones import render as render_tone
 
 
 @dataclass(frozen=True)
 class AckClip:
-    """The rendered acknowledgement: mono int16 samples at the voice's rate."""
+    """A rendered tone: mono int16 samples at its rate."""
 
     samples: npt.NDArray[np.int16]
     sample_rate: int
@@ -42,28 +47,32 @@ class AckClip:
         return len(self.samples) / self.sample_rate
 
 
-def render(ack: AckConfig) -> AckClip:
-    """Synthesise the acknowledgement text in the configured voice."""
-    model = piper_voice_path(ack.voice)
-    enforce_offline()
-    from piper import PiperVoice
-
-    voice = PiperVoice.load(model)
-    chunks = [chunk.audio_int16_array for chunk in voice.synthesize(ack.text)]
-    rate = int(voice.config.sample_rate)
-    tail = np.zeros(int(TAIL_SECONDS * rate), dtype=np.int16)
-    return AckClip(samples=np.concatenate([*chunks, tail]), sample_rate=rate)
+def render(tones: TonesConfig, verb: str = VERB_OPEN) -> AckClip:
+    """The tone of `verb`, `open` by default: the acknowledgement of a wake."""
+    samples = render_tone(tones.sound, tones.notes, verb, volume=tones.volume)
+    return AckClip(samples=samples, sample_rate=SAMPLE_RATE)
 
 
 class Acknowledgement:
-    """Plays the rendered clip on the configured output device."""
+    """Plays the rendered clip on the configured output device, without waiting.
 
-    def __init__(self, clip: AckClip, output_device: DeviceSpec):
+    `ends_at` is the monotonic time the clip last started has finished, or
+    None before the first `play`.
+    """
+
+    def __init__(
+        self,
+        clip: AckClip,
+        output_device: DeviceSpec,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self.clip = clip
         self._output_device = output_device
+        self._clock = clock
+        self.ends_at: float | None = None
 
-    def play(self) -> None:
-        """Play the clip and return when it has finished."""
+    def play(self) -> float:
+        """Start the clip and return at once: the monotonic time it ends."""
         import sounddevice as sd
 
         try:
@@ -75,25 +84,44 @@ class Acknowledgement:
                 self.clip.samples,
                 samplerate=self.clip.sample_rate,
                 device=index,
-                blocking=True,
+                blocking=False,
             )
         except AudioCheckError as error:
             raise AudioError(str(error)) from None
         except sd.PortAudioError as error:
             raise AudioError(f"cannot play on the output device: {error}") from None
+        self.ends_at = self._clock() + self.clip.seconds
+        return self.ends_at
+
+    def wait(self) -> None:
+        """Return once the clip started last has finished playing."""
+        import sounddevice as sd
+
+        try:
+            sd.wait()
+        except sd.PortAudioError as error:
+            raise AudioError(f"cannot play on the output device: {error}") from None
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    verb = args[0] if args else VERB_OPEN
+    if len(args) > 1 or verb not in VERBS:
+        print(f"usage: python -m autobot.listener.ack [{'|'.join(VERBS)}]")
+        return 2
     try:
         config = load_config()
-        require_nuc(config, "the acknowledgement")
-        clip = render(config.ack)
-        Acknowledgement(clip, config.audio.output_device).play()
-    except (ConfigError, AudioError, ModelMissingError) as error:
+        require_nuc(config, "the tones")
+        clip = render(config.tones, verb)
+        acknowledgement = Acknowledgement(clip, config.audio.output_device)
+        acknowledgement.play()
+        acknowledgement.wait()
+    except (ConfigError, AudioError) as error:
         print(error, file=sys.stderr)
         return 1
+    tones = config.tones
     print(
-        f"ack spoken: {config.ack.text!r} in voice {config.ack.voice} "
+        f"{verb} tone played: {tones.sound}, {' '.join(tones.notes)} "
         f"({clip.seconds:.1f} s)"
     )
     return 0

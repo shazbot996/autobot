@@ -12,6 +12,7 @@ prompts/*/DRAFT.prompt.md
 
 # python
 .venv/
+.venv-server/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -40,8 +41,10 @@ secrets/
 *credentials*.json
 service-account*.json
 
-# agent tools: per-machine settings
+# agent tools: per-machine settings, and Claude Code's git worktrees
+# (transient checkouts of this repository, never part of it)
 .claude/settings.local.json
+.claude/worktrees/
 
 # editors and the desktop
 .vscode/

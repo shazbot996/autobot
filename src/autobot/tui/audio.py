@@ -6,8 +6,12 @@ the seam to the hardware; `SoundDeviceBackend` is the real one and is the only
 code here that touches `sounddevice`, which it imports lazily so that
 importing this module never loads PortAudio.
 
-Everything is 16 kHz mono int16, the format the listener uses. All audio stays
-on this machine (CONSTRAINTS.md CN-1).
+Everything recorded is 16 kHz mono int16, the format the listener uses. What
+is recorded stays on this machine (CONSTRAINTS.md CN-1).
+
+`StreamBuffer` holds audio that arrives while it plays: a sentence of
+Mother's voice, streamed from the inference server a chunk at a time (MV-11,
+MV-12). It lives in memory only and is never written to disk.
 """
 
 from __future__ import annotations
@@ -206,6 +210,106 @@ class StreamedClip:
     @property
     def seconds(self) -> float:
         return self.samples / self.sample_rate
+
+
+class StreamBuffer:
+    """Audio that is played while it still arrives: mono int16, in memory only (MV-11).
+
+    `append` is called from the thread that reads the stream, `take` from the
+    output device's callback, and the rest from the interface's. While more is
+    asked for than has arrived, `take` gives silence, so a slow stream is a
+    gap and not an error. Once `finish` was called and everything was taken,
+    the buffer has `ended`. Nothing is ever written to disk.
+    """
+
+    def __init__(self, sample_rate: int) -> None:
+        self.sample_rate = sample_rate
+        self._lock = threading.Lock()
+        self._chunks: list[Samples] = []
+        self._samples: Samples = np.zeros(0, dtype=np.int16)
+        self._taken = 0
+        self._finished = False
+
+    def append(self, samples: Samples | bytes) -> None:
+        """Add the next samples; bytes are 16-bit little-endian PCM."""
+        if isinstance(samples, bytes):
+            samples = np.frombuffer(samples[: len(samples) // 2 * 2], dtype="<i2")
+        block = samples.astype(np.int16)
+        with self._lock:
+            self._chunks.append(block)
+
+    def finish(self) -> None:
+        """Nothing more will arrive."""
+        with self._lock:
+            self._finished = True
+
+    def _all(self) -> Samples:
+        """Everything that has arrived, as one array; called holding the lock."""
+        if self._chunks:
+            self._samples = np.concatenate([self._samples, *self._chunks])
+            self._chunks = []
+        return self._samples
+
+    @property
+    def samples(self) -> Samples:
+        """Everything that has arrived so far."""
+        with self._lock:
+            return self._all().copy()
+
+    @property
+    def seconds(self) -> float:
+        """The length of what has arrived so far."""
+        with self._lock:
+            return len(self._all()) / self.sample_rate if self.sample_rate else 0.0
+
+    @property
+    def finished(self) -> bool:
+        with self._lock:
+            return self._finished
+
+    @property
+    def ended(self) -> bool:
+        """Whether everything has arrived and has been taken."""
+        with self._lock:
+            return self._finished and self._taken >= len(self._all())
+
+    def take(self, frames: int) -> Samples:
+        """The next `frames` samples for the output; silence for what has not arrived."""
+        out = np.zeros(max(0, frames), dtype=np.int16)
+        with self._lock:
+            have = self._all()[self._taken : self._taken + len(out)]
+            out[: len(have)] = have
+            self._taken += len(have)
+        return out
+
+    def take_available(self) -> Samples:
+        """Every sample that has arrived and not been taken; none of silence.
+
+        For an output that forwards the audio rather than plays it at a
+        rate of its own: a device's page (DK-21).
+        """
+        with self._lock:
+            have = self._all()[self._taken :].copy()
+            self._taken += len(have)
+        return have
+
+    def level_at(self, elapsed: float, block_seconds: float = 0.08) -> float:
+        """The RMS, in sample units, of the block playing at `elapsed` seconds.
+
+        0 before the start and past what has arrived, as `mouth_level` has it
+        for a clip.
+        """
+        with self._lock:
+            samples = self._all()
+            rate = self.sample_rate
+        if elapsed < 0 or rate <= 0 or elapsed * rate >= len(samples):
+            return 0.0
+        block = max(1, round(block_seconds * rate))
+        start = int(elapsed * rate) // block * block
+        window = samples[start : start + block].astype(np.float64)
+        if len(window) == 0:
+            return 0.0
+        return math.sqrt(float(np.mean(window * window)))
 
 
 def clip_peak(samples: Samples) -> int:
@@ -449,8 +553,11 @@ class AudioBackend(Protocol):
     def play(self, clip: Clip, index: int) -> None:
         """Start playing `clip` and return at once."""
 
+    def play_stream(self, buffer: StreamBuffer, index: int) -> None:
+        """Start playing `buffer` as it fills, and return at once (MV-12)."""
+
     def stop_playback(self) -> None:
-        """Stop whatever `play` started."""
+        """Stop whatever `play` or `play_stream` started."""
 
 
 class _SoundDeviceStream:
@@ -466,6 +573,10 @@ class _SoundDeviceStream:
 
 class SoundDeviceBackend:
     """The real backend: PortAudio through `sounddevice`, local devices only."""
+
+    def __init__(self) -> None:
+        # The output stream of `play_stream`, while one plays.
+        self._stream: Any = None
 
     def query_devices(self) -> list[Mapping[str, Any]]:
         import sounddevice as sd
@@ -521,9 +632,42 @@ class SoundDeviceBackend:
         except sd.PortAudioError as error:
             raise AudioError(f"cannot play on the output device: {error}") from None
 
+    def play_stream(self, buffer: StreamBuffer, index: int) -> None:
+        import sounddevice as sd
+
+        self._close_stream()
+
+        def callback(outdata: Any, frames: int, time: Any, status: Any) -> None:
+            # Silence while the stream is starved; stop once it is drained.
+            outdata[:, 0] = buffer.take(frames)
+            if buffer.ended:
+                raise sd.CallbackStop
+
+        try:
+            stream = sd.OutputStream(
+                device=index,
+                samplerate=buffer.sample_rate,
+                channels=1,
+                dtype="int16",
+                callback=callback,
+            )
+            stream.start()
+        except (sd.PortAudioError, ValueError) as error:
+            raise AudioError(f"cannot play on the output device: {error}") from None
+        self._stream = stream
+
+    def _close_stream(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            # Closing a stream whose device has gone must not raise.
+            with contextlib.suppress(Exception):
+                stream.abort()
+                stream.close()
+
     def stop_playback(self) -> None:
         import sounddevice as sd
 
+        self._close_stream()
         try:
             sd.stop()
         except sd.PortAudioError:

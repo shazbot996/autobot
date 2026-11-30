@@ -1,0 +1,42 @@
+# autobot daemon, which serves the deck: systemd user unit (template).
+#
+# This file is a template. `@REPO_ROOT@` stands for the absolute path of the
+# repository checkout; `python -m autobot.daemon.control install`
+# (`make deck-install`, or the Deck screen of `make launch`) substitutes it
+# and writes the result to ~/.config/systemd/user/autobot-daemon.service.
+# Do not copy it by hand.
+#
+# Once installed, `make deck-up`, `make deck-down` and `make deck-status`
+# drive this unit. It starts at boot, with nobody logged in, when it is
+# enabled and the user has lingering on (`loginctl enable-linger`).
+
+[Unit]
+Description=autobot daemon (the deck)
+Documentation=file://@REPO_ROOT@/docs/plans/active/the-deck-and-the-daemon-PLAN.md
+# The daemon plays the room's speech through PipeWire.
+Wants=pipewire.service wireplumber.service
+# It starts after the listener, whose events its sessions follow. It does not
+# need the listener to start: it serves the deck while the listener is down.
+After=autobot-listener.service pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_ROOT@
+ExecStart=@REPO_ROOT@/.venv/bin/python -m autobot.daemon
+Environment=PYTHONUNBUFFERED=1
+# No telemetry from onnxruntime, wherever the daemon loads it.
+Environment=ORT_DISABLE_TELEMETRY=1
+# The same log `make deck-up` writes without the unit, so `make deck-logs` is
+# one command.
+StandardOutput=append:@REPO_ROOT@/run/daemon.log
+StandardError=inherit
+# Exit status 1 is a fault that may pass (the LAN address was not up yet):
+# try again. Status 2 will not pass (configuration, no deck certificate, the
+# wrong host): stay down until someone fixes it.
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

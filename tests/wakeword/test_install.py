@@ -36,9 +36,12 @@ model = ""
 threshold = 0.5  # the fresh-install value
 target = "ack"
 
-[ack]
-text = "Yes?"
-voice = "en_US-joe-medium"
+[tones]
+sound = "blip"
+
+[voices]
+reflex = "en_US-joe-medium"
+mother = "en_US-lessac-medium"
 
 [tui]
 # The colour theme.
@@ -452,7 +455,7 @@ def test_a_revert_with_a_previous_model_but_no_evaluation_anywhere(repo: Repo) -
 
 
 def test_the_index_names_the_wake_phrase_entry(tmp_path: Path) -> None:
-    repo = Repo(tmp_path, CONFIG_TEXT.replace("\n[ack]", SECOND_PHRASE + "\n[ack]"))
+    repo = Repo(tmp_path, CONFIG_TEXT.replace("\n[tones]", SECOND_PHRASE + "\n[tones]"))
     config = repo.store.load()
     assert [phrase.phrase for phrase in config.wake_phrases] == [
         "autobot",

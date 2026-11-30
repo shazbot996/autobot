@@ -53,11 +53,44 @@ class Vad(Protocol):
 class SileroVad:
     """Silero VAD v5 on the CPU, one thread."""
 
-    def __init__(self, sample_rate: int = 16000, model: str | Path | None = None):
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        model: str | Path | None = None,
+        *,
+        session: Any = None,
+    ):
+        self.sample_rate = sample_rate
         if sample_rate not in _WINDOW_SAMPLES:
             raise VadError(
                 f"Silero VAD supports 8000 and 16000 Hz, not sample_rate = {sample_rate}"
             )
+        if session is not None:
+            # Another instance's loaded model: only the state is this one's.
+            self._session: Any = session
+        else:
+            self._session = self._load(model)
+        self._window = _WINDOW_SAMPLES[sample_rate]
+        self._context_samples = _CONTEXT_SAMPLES[sample_rate]
+        self._rate = np.array(sample_rate, dtype=np.int64)
+        self._state: npt.NDArray[np.float32]
+        self._context: npt.NDArray[np.float32]
+        self._pending: npt.NDArray[np.float32]
+        self._last = 0.0
+        self.reset()
+
+    @classmethod
+    def with_shared_session(cls, other: SileroVad) -> SileroVad:
+        """A VAD on `other`'s loaded model, with a hidden state of its own (DK-16).
+
+        Every source the listener hears has its own stream of audio, so its
+        own state; the model is loaded once. Both must be scored from one
+        thread, as the listener's loop scores them.
+        """
+        return cls(other.sample_rate, session=other._session)
+
+    @staticmethod
+    def _load(model: str | Path | None) -> Any:
         path = require_file(model or SILERO_VAD_MODEL, "Silero VAD")
         enforce_offline()
         import onnxruntime
@@ -67,17 +100,9 @@ class SileroVad:
         options.intra_op_num_threads = 1
         options.inter_op_num_threads = 1
         options.log_severity_level = 3
-        self._session: Any = onnxruntime.InferenceSession(
+        return onnxruntime.InferenceSession(
             str(path), sess_options=options, providers=["CPUExecutionProvider"]
         )
-        self._window = _WINDOW_SAMPLES[sample_rate]
-        self._context_samples = _CONTEXT_SAMPLES[sample_rate]
-        self._rate = np.array(sample_rate, dtype=np.int64)
-        self._state: npt.NDArray[np.float32]
-        self._context: npt.NDArray[np.float32]
-        self._pending: npt.NDArray[np.float32]
-        self._last = 0.0
-        self.reset()
 
     def reset(self) -> None:
         self._state = np.zeros((2, 1, 128), dtype=np.float32)

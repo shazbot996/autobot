@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import socket
+import sys
 import wave
 from pathlib import Path
 
@@ -15,20 +16,33 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
-from autobot.config import CONFIG_ENV_VAR, AckConfig, resolve_repo_path
+from autobot.config import (
+    CONFIG_ENV_VAR,
+    DEFAULT_REFLEXES,
+    REFLEX_CANCEL,
+    REFLEX_QUIET,
+    TonesConfig,
+    resolve_repo_path,
+)
 from autobot.listener import ack, control, service
-from autobot.listener.audio import WrongHostError, require_nuc
+from autobot.listener.audio import AudioError, WrongHostError, require_nuc
 from autobot.listener.detector import Frame, WakeEvent
 from autobot.listener.engines.text_match import TextMatchDetector, Transcript
-from autobot.listener.events import Event, EventPublisher, ScoreEvent, TranscriptEvent
-from autobot.listener.models import ModelMissingError
+from autobot.listener.events import (
+    Event,
+    EventPublisher,
+    ReflexEvent,
+    ScoreEvent,
+    TranscriptEvent,
+)
+from autobot.listener.reflex import KIND_REFLEX, ReflexListener
 from autobot.listener.service import (
     ACK_TAIL_SECONDS,
-    Hold,
     Pipeline,
     RecentAudio,
     SnapshotError,
-    answer_hold_request,
+    Speaking,
+    answer_requests,
     answer_snapshot_request,
     step,
     write_snapshot,
@@ -140,23 +154,28 @@ def test_the_ack_command_refuses_to_run_off_the_nuc(
     config.write_text(CONFIG_TEXT)
     monkeypatch.setenv(CONFIG_ENV_VAR, str(config))
     monkeypatch.setattr(socket, "gethostname", lambda: "wsl-box")
-    assert ack.main() == 1
+    assert ack.main([]) == 1
     assert "runs on the NUC only" in capsys.readouterr().err
 
 
-def test_the_acknowledgement_renders_once_to_memory(ack_voice: str) -> None:
-    clip = ack.render(AckConfig(text="Yes?", voice=ack_voice))
+def test_the_acknowledgement_is_the_open_tone_rendered_to_memory() -> None:
+    clip = ack.render(TonesConfig())
     assert clip.samples.dtype == np.int16
     assert clip.samples.ndim == 1
-    assert 0.2 < clip.seconds < 3.0
+    # A brief blip: the whole open tone is a quarter of a second at most.
+    assert 0.05 < clip.seconds <= 0.25
     assert int(np.abs(clip.samples).max()) > 1000
+    # The open tone, from no voice model: nothing is spoken.
+    assert clip.samples.tolist() == ack.render(TonesConfig(), "open").samples.tolist()
 
 
-def test_a_missing_voice_is_one_clear_line() -> None:
-    with pytest.raises(ModelMissingError) as error:
-        ack.render(AckConfig(text="Yes?", voice="en_XX-nobody-medium"))
-    assert "piper voice 'en_XX-nobody-medium' model file is missing" in str(error.value)
-    assert "\n" not in str(error.value)
+def test_the_ack_command_refuses_a_verb_it_does_not_know(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert ack.main(["ding"]) == 2
+    assert "usage: python -m autobot.listener.ack [open|close|heard]" in (
+        capsys.readouterr().out
+    )
 
 
 def test_the_unit_is_rendered_from_the_template() -> None:
@@ -267,9 +286,13 @@ def numbered(count: int, start: int = 0) -> list[Frame]:
 
 
 def drive(pipeline: Pipeline, recent: RecentAudio, frames: list[Frame]) -> list[Event]:
-    """Run frames through `step` with a fake publisher; return what it was given."""
+    """Run frames through `step` with a fake publisher; return what it was given.
+
+    Each frame also goes to the rolling buffer, as the `recent` consumer's does.
+    """
     published: list[Event] = []
     for frame in frames:
+        recent.hear(frame)
         step(pipeline, recent, frame, published.append)
     return published
 
@@ -514,6 +537,7 @@ def test_a_transcript_is_published_before_its_stretchs_score_and_wake(
             "kind": "text_match",
             "text": "hey autobot",
             "stretch": stretch,
+            "source": "room",
             "at": "2026-11-25T21:30:00.500+00:00",
         }
         assert (score["event"], score["stretch"], score["score"]) == (
@@ -785,83 +809,336 @@ class FakeClock:
 def test_a_hold_lasts_its_seconds_and_the_acknowledgements_tail() -> None:
     assert ACK_TAIL_SECONDS == 0.25
     clock = FakeClock()
-    hold = Hold(clock)
-    assert not hold.active
-    assert not hold.ended()
+    hold = Speaking(clock)
+    assert not hold.closed
+    assert not hold.reopened()
     hold.extend(2.0)
-    assert hold.active
+    assert hold.closed
     clock.now += 2.24
-    assert hold.active
-    assert not hold.ended()
+    assert hold.closed
+    assert not hold.reopened()
     clock.now += 0.02
-    assert not hold.active
+    assert not hold.closed
     # The end is seen once: that is when the listener resets.
-    assert hold.ended()
-    assert not hold.ended()
+    assert hold.reopened()
+    assert not hold.reopened()
 
 
 def test_a_new_hold_extends_and_never_shortens() -> None:
     clock = FakeClock()
-    hold = Hold(clock)
+    hold = Speaking(clock)
     hold.extend(5.0)
     clock.now += 1.0
     hold.extend(1.0)
     clock.now += 3.0
-    assert hold.active
+    assert hold.closed
     hold.extend(4.0)
     clock.now += 4.2
-    assert hold.active
+    assert hold.closed
     clock.now += 0.1
-    assert not hold.active
-    assert hold.ended()
+    assert not hold.closed
+    assert hold.reopened()
 
 
 def test_a_hold_request_is_taken_and_its_file_removed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clock = FakeClock()
-    hold = Hold(clock)
-    request = service.hold_path(tmp_path)
-    request.write_text("2.4\n")
-    answer_hold_request(hold, tmp_path)
-    assert hold.active
+    hold = Speaking(clock)
+    request = service.write_request(tmp_path, "hold 2.4")
+    assert request.parent == service.requests_path(tmp_path)
+    answer_requests(hold, None, tmp_path)
+    assert hold.closed
     assert not request.exists()
     assert "listener: hold: 2.4 s" in capsys.readouterr().out
     clock.now += 2.4 + ACK_TAIL_SECONDS
-    assert not hold.active
+    assert not hold.closed
 
 
 @pytest.mark.parametrize("text", ["", "soon", "0", "-1", "60.5", "nan", "inf"])
 def test_a_bad_hold_request_leaves_no_hold_and_removes_the_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
 ) -> None:
-    hold = Hold(FakeClock())
-    request = service.hold_path(tmp_path)
-    request.write_text(text + "\n")
-    answer_hold_request(hold, tmp_path)
-    assert not hold.active
-    assert not hold.ended()
+    hold = Speaking(FakeClock())
+    request = service.write_request(tmp_path, f"hold {text}")
+    answer_requests(hold, None, tmp_path)
+    assert not hold.closed
+    assert not hold.reopened()
     assert not request.exists()
     out = capsys.readouterr().out
     assert "listener: hold refused: bad hold request" in out
     assert len(out.splitlines()) == 1
 
 
-def test_a_hold_signal_with_no_request_leaves_no_hold(
+def test_a_request_signal_with_no_request_leaves_no_hold(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    hold = Hold(FakeClock())
-    answer_hold_request(hold, tmp_path)
-    assert not hold.active
-    assert "hold refused: no hold request was found" in capsys.readouterr().out
+    hold = Speaking(FakeClock())
+    answer_requests(hold, None, tmp_path)
+    assert not hold.closed
+    assert "request refused: no request was found" in capsys.readouterr().out
     assert list(tmp_path.iterdir()) == []
 
 
-def test_the_hold_files_are_cleared(tmp_path: Path) -> None:
-    request = service.hold_path(tmp_path)
-    request.write_text("1\n")
-    request.with_name(request.name + ".tmp").write_text("1\n")
-    with service.hold_files_cleared(tmp_path):
-        assert list(tmp_path.iterdir()) == []
-        request.write_text("1\n")
-    assert list(tmp_path.iterdir()) == []
+def test_an_unknown_request_is_refused_in_one_line_and_removed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hold = Speaking(FakeClock())
+    request = service.write_request(tmp_path, "open the pod bay doors")
+    answer_requests(hold, None, tmp_path)
+    assert not hold.closed
+    assert not request.exists()
+    out = capsys.readouterr().out
+    assert "request refused: 'open the pod bay doors' is not a request" in out
+    assert len(out.splitlines()) == 1
+
+
+def test_waiting_requests_are_taken_oldest_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hold = Speaking(FakeClock())
+    first = service.write_request(tmp_path, "hold 1")
+    second = service.write_request(tmp_path, "hold 3")
+    # A request still under its temporary name is not one yet.
+    unfinished = service.requests_path(tmp_path) / "99999999999999999999-1.tmp"
+    unfinished.write_text("hold 9\n")
+    assert service.waiting_requests(tmp_path) == [first, second]
+    answer_requests(hold, None, tmp_path)
+    out = capsys.readouterr().out
+    assert out.index("hold: 1 s") < out.index("hold: 3 s")
+    assert "hold: 9 s" not in out
+    assert service.waiting_requests(tmp_path) == []
+    assert unfinished.exists()
+
+
+def test_the_request_files_are_cleared(tmp_path: Path) -> None:
+    request = service.write_request(tmp_path, "hold 1")
+    request.with_name("1-1.tmp").write_text("hold 1\n")
+    with service.request_files_cleared(tmp_path):
+        assert list(service.requests_path(tmp_path).iterdir()) == []
+        service.write_request(tmp_path, "hold 1")
+    assert list(service.requests_path(tmp_path).iterdir()) == []
+
+
+# --- barge-in: the speaking gate (edge control plane plan step 6) ------------
+
+
+class FakeSounddevice:
+    """Stands in for `sounddevice`: one output device; records each play."""
+
+    class PortAudioError(Exception):
+        pass
+
+    def __init__(self) -> None:
+        self.blocking: list[bool] = []
+        self.waits = 0
+
+    def query_devices(self) -> list[dict[str, object]]:
+        return [{"name": "pipewire", "max_input_channels": 2, "max_output_channels": 2}]
+
+    def play(
+        self,
+        samples: npt.NDArray[np.int16],
+        *,
+        samplerate: int,
+        device: int,
+        blocking: bool,
+    ) -> None:
+        self.blocking.append(blocking)
+
+    def wait(self) -> None:
+        self.waits += 1
+
+
+def test_the_acknowledgement_starts_without_waiting_and_says_when_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeSounddevice()
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    clip = ack.AckClip(np.zeros(8000, dtype=np.int16), 16000)
+    acknowledgement = ack.Acknowledgement(clip, "pipewire", clock=FakeClock())
+    assert acknowledgement.ends_at is None
+    assert acknowledgement.play() == pytest.approx(100.5)
+    assert acknowledgement.ends_at == pytest.approx(100.5)
+    assert fake.blocking == [False]
+    assert fake.waits == 0
+    acknowledgement.wait()
+    assert fake.waits == 1
+
+
+def test_the_gate_stays_closed_for_the_tail_after_the_acknowledgement() -> None:
+    clock = FakeClock()
+    speaking = Speaking(clock)
+    speaking.close_until(101.0)
+    # A hold that ends sooner does not shorten it.
+    speaking.extend(0.1)
+    clock.now = 101.0 + ACK_TAIL_SECONDS - 0.01
+    assert speaking.closed
+    clock.now = 101.0 + ACK_TAIL_SECONDS
+    assert not speaking.closed
+    assert speaking.reopened()
+    assert not speaking.reopened()
+
+
+class TextsTranscriber:
+    """A `Transcriber` that hears the given texts in turn."""
+
+    def __init__(self, *texts: str):
+        self._texts = list(texts)
+        self.calls = 0
+
+    def transcribe(self, samples: npt.NDArray[np.float32], hint: str) -> Transcript:
+        self.calls += 1
+        return Transcript(text=self._texts.pop(0), score=0.9)
+
+
+class WakeAtEnd:
+    """Fires an `ack` wake at the end of every stretch it hears."""
+
+    phrase = "autobot"
+    kind = "fake"
+
+    def __init__(self) -> None:
+        self.fed = 0
+        self.resets = 0
+
+    def feed(self, frame: Frame) -> WakeEvent | None:
+        self.fed += 1
+        return None
+
+    def end_of_speech(self) -> WakeEvent | None:
+        return WakeEvent("autobot", "ack", "fake", 1.0, FIXED_TIME)
+
+    def reset(self) -> None:
+        self.resets += 1
+
+
+class FakeAck:
+    """An acknowledgement that 'plays' for `seconds` on the fake clock."""
+
+    def __init__(self, clock: FakeClock, seconds: float, fails: bool = False):
+        self._clock = clock
+        self._seconds = seconds
+        self._fails = fails
+        self.plays = 0
+
+    def play(self) -> float:
+        self.plays += 1
+        if self._fails:
+            raise AudioError("cannot play on the output device: gone")
+        return self._clock() + self._seconds
+
+
+# Five quiet frames, four of speech and eight quiet: the default gate ends
+# the stretch on frame 14, and two quiet frames follow.
+SPOKEN = [0.0] * 5 + [1.0] * 4 + [0.0] * 8
+
+
+def listening_on_fakes(
+    scores: list[float],
+    transcriber: TextsTranscriber,
+    clock: FakeClock,
+    ack_player: FakeAck | None,
+) -> tuple[service.Listening, WakeAtEnd, ReflexListener, list[Event]]:
+    detector = WakeAtEnd()
+    pipeline = Pipeline(SpeechGate(ScriptedVad(scores)), [detector])
+    reflex_gate = pipeline.default_gate()
+    reflexes = ReflexListener(
+        reflex_gate,
+        transcriber,
+        ["autobot"],
+        DEFAULT_REFLEXES,
+        clock=lambda: FIXED_TIME,
+        monotonic=clock,
+    )
+    published: list[Event] = []
+    listening = service.Listening(
+        pipeline,
+        RecentAudio(clock=lambda: FIXED_TIME),
+        Speaking(clock),
+        published.append,
+        reflexes=reflexes,
+        reflex_gate=reflex_gate,
+        ack=ack_player,
+    )
+    return listening, detector, reflexes, published
+
+
+def feed(listening: service.Listening, count: int) -> None:
+    for frame in silence(count):
+        listening.frame(frame)
+
+
+def test_a_reflex_said_over_the_acknowledgement_is_heard_and_nothing_wakes() -> None:
+    clock = FakeClock()
+    played = FakeAck(clock, seconds=3.0)
+    transcriber = TextsTranscriber("autobot", "autobot cancel", "autobot")
+    listening, detector, reflexes, published = listening_on_fakes(
+        SPOKEN * 3, transcriber, clock, played
+    )
+    # The wake: its stretch ends on frame 14, and the acknowledgement starts.
+    feed(listening, 15)
+    assert played.plays == 1
+    assert listening.speaking.closed
+    assert [type(event) for event in published] == [ScoreEvent, WakeEvent]
+    fed = detector.fed
+    reflexes.work(timeout=0.0)
+    # "autobot cancel" said while the acknowledgement plays.
+    feed(listening, 2 + len(SPOKEN))
+    reflexes.work(timeout=0.0)
+    feed(listening, 1)
+    during = published[2:]
+    assert not any(isinstance(event, (WakeEvent, ScoreEvent)) for event in during)
+    assert [event for event in during if isinstance(event, ReflexEvent)] == [
+        ReflexEvent(2, "cancel", REFLEX_CANCEL, 0, FIXED_TIME)
+    ]
+    assert {event.kind for event in during if isinstance(event, TranscriptEvent)} == {
+        KIND_REFLEX
+    }
+    # No detector heard a frame of it, and nothing was played again.
+    assert detector.fed == fed
+    assert played.plays == 1
+    assert detector.resets == 0
+    # The gate reopens: the pipeline is reset, and its next stretch takes the
+    # identifier after the one the reflex took.
+    clock.now += 3.0 + ACK_TAIL_SECONDS
+    feed(listening, len(SPOKEN) - 3)
+    assert detector.resets == 1
+    after = [event for event in published if isinstance(event, ScoreEvent)]
+    assert [event.stretch for event in after] == [1, 3]
+    assert played.plays == 2
+
+
+def test_a_hold_mutes_the_wakes_but_not_the_reflexes() -> None:
+    clock = FakeClock()
+    transcriber = TextsTranscriber("autobot stop talking")
+    listening, detector, reflexes, published = listening_on_fakes(
+        SPOKEN, transcriber, clock, FakeAck(clock, seconds=1.0)
+    )
+    listening.speaking.extend(10.0)
+    feed(listening, len(SPOKEN) - 2)
+    reflexes.work(timeout=0.0)
+    feed(listening, 1)
+    assert detector.fed == 0
+    assert [type(event) for event in published] == [TranscriptEvent, ReflexEvent]
+    reflex = published[-1]
+    assert isinstance(reflex, ReflexEvent)
+    assert reflex.action == REFLEX_QUIET
+
+
+def test_an_acknowledgement_that_cannot_play_closes_the_gate_for_the_tail_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clock = FakeClock()
+    failing = FakeAck(clock, seconds=3.0, fails=True)
+    listening, _detector, _reflexes, published = listening_on_fakes(
+        SPOKEN, TextsTranscriber("autobot"), clock, failing
+    )
+    feed(listening, 15)
+    assert WakeEvent("autobot", "ack", "fake", 1.0, FIXED_TIME) in published
+    assert "ack failed: cannot play on the output device: gone" in (
+        capsys.readouterr().out
+    )
+    assert listening.speaking.closed
+    clock.now += ACK_TAIL_SECONDS
+    assert not listening.speaking.closed

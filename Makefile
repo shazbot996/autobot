@@ -13,17 +13,27 @@ SHELL := /bin/bash
 VENV   := .venv
 PYTHON := $(VENV)/bin/python
 
+# The inference server's own environment, on GAMEON1 only (IS-25).
+SERVER_VENV   := .venv-server
+SERVER_PYTHON := $(SERVER_VENV)/bin/python
+
 # Fails with one line when `make setup` has not been run.
 .PHONY: venv-check
 venv-check:
 	@test -x $(PYTHON) || { echo "no $(VENV): run 'make setup' first" >&2; exit 1; }
+
+# Fails with one line off GAMEON1, and when `make server-setup` has not been run.
+.PHONY: server-venv-check
+server-venv-check:
+	@PYTHONPATH=server/src python3 -m autobot_server.hostcheck
+	@test -x $(SERVER_PYTHON) || { echo "no $(SERVER_VENV): run 'make server-setup' first" >&2; exit 1; }
 
 # --- help -------------------------------------------------------------------
 .PHONY: help
 help: ## Print this summary of the available commands
 	@echo "autobot: make targets"
 	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) \
-		| awk -F ':.*## ' '{ printf "  %-15s %s\n", $$1, $$2 }'
+		| awk -F ':.*## ' '{ printf "  %-20s %s\n", $$1, $$2 }'
 	@echo "\`make launch\` opens the application: the full-screen terminal user interface."
 
 # --- setup ------------------------------------------------------------------
@@ -32,6 +42,9 @@ setup: ## Create .venv and install autobot with its dev extras
 	@test -x $(PYTHON) || python3 -m venv $(VENV)
 	$(PYTHON) -m pip install --quiet --upgrade pip
 	$(PYTHON) -m pip install --quiet --editable '.[dev]'
+	# The inference server's package, without its `gpu` extra: on the NUC it
+	# is only linted, type-checked and tested, on fakes (IS-12).
+	$(PYTHON) -m pip install --quiet --editable ./server
 
 # --- test -------------------------------------------------------------------
 .PHONY: test
@@ -83,9 +96,83 @@ logs: venv-check ## Print the end of the listener log (FOLLOW=1 keeps following 
 audio-check: venv-check ## Check the NUC's audio hardware: list devices, record 2 s, play it back (NUC only)
 	@$(PYTHON) -m autobot.audio_check
 
+# --- echo-check -------------------------------------------------------------
+# Plays tests/fixtures/audio/echo-check.wav ten times and measures the echo
+# canceller (edge control plane spec EC-4): how far the cancelled input is
+# below the raw one ([audio] raw_input_device), and whether tiny.en hears a
+# wake or a reflex in it. `make echo-check TALK=1` adds ten double-talk tries,
+# a reflex said over the playback. It refuses while the listener runs, and
+# keeps the recordings in memory only.
+.PHONY: echo-check
+echo-check: venv-check ## Measure the echo canceller on the NUC: attenuation, self-triggers, double-talk (TALK=1; NUC only)
+	@$(PYTHON) -m autobot.echo_check $(if $(TALK),--talk)
+
+# --- echo-cancel-install ----------------------------------------------------
+# The echo canceller the listener needs (edge control plane spec EC-3):
+# PipeWire's echo-cancel module with the WebRTC backend, as the two nodes
+# [audio] input_device and output_device name. It copies
+# deploy/pipewire/autobot-echo-cancel.conf to ~/.config/pipewire/pipewire.conf.d/
+# and deploy/alsa/autobot-echo-cancel.conf to ~/.config/alsa/, and restarts
+# PipeWire, which interrupts whatever is playing. It refuses while the
+# listener runs, and takes its change back when the nodes do not appear.
+.PHONY: echo-cancel-install
+echo-cancel-install: venv-check ## Install the echo canceller's PipeWire and ALSA drop-ins and restart PipeWire (NUC only)
+	@$(PYTHON) -m autobot.listener.echo_cancel install
+
+# --- echo-cancel-uninstall --------------------------------------------------
+.PHONY: echo-cancel-uninstall
+echo-cancel-uninstall: venv-check ## Remove the echo canceller's drop-ins and restart PipeWire (NUC only)
+	@$(PYTHON) -m autobot.listener.echo_cancel uninstall
+
+# --- echo-cancel-status -----------------------------------------------------
+.PHONY: echo-cancel-status
+echo-cancel-status: venv-check ## Say whether the echo canceller's nodes and audio devices are there (NUC only)
+	@$(PYTHON) -m autobot.listener.echo_cancel status
+
+# --- deck-up ----------------------------------------------------------------
+# The daemon serves the deck, the browser console, over HTTPS on [deck] port
+# of the NUC's LAN address (deck spec DK-39). The deck-* targets mirror `up`,
+# `down`, `status` and `logs`; all but `deck-status` and `deck-logs`, which
+# only read, refuse off the NUC with one line.
+.PHONY: deck-up
+deck-up: venv-check ## Deck: start the daemon and print the deck's address (the systemd unit when it is installed; NUC only)
+	@$(PYTHON) -m autobot.daemon.control up
+
+# --- deck-down --------------------------------------------------------------
+.PHONY: deck-down
+deck-down: venv-check ## Deck: stop the daemon (NUC only)
+	@$(PYTHON) -m autobot.daemon.control down
+
+# --- deck-status ------------------------------------------------------------
+.PHONY: deck-status
+deck-status: venv-check ## Deck: show whether the daemon runs, its address, the sessions open and the devices connected
+	@$(PYTHON) -m autobot.daemon.control status
+
+# --- deck-logs --------------------------------------------------------------
+# `make deck-logs` prints the end of run/daemon.log; FOLLOW=1 follows it.
+.PHONY: deck-logs
+deck-logs: venv-check ## Deck: print the end of the daemon log (FOLLOW=1 keeps following it)
+	@$(PYTHON) -m autobot.daemon.control logs $(if $(FOLLOW),--follow)
+
+# --- deck-install -----------------------------------------------------------
+# Installs the unit and nothing more: it neither starts nor enables it.
+# `python -m autobot.daemon.control enable` starts it at boot.
+.PHONY: deck-install
+deck-install: venv-check ## Deck: install the daemon's systemd user unit (NUC only)
+	@$(PYTHON) -m autobot.daemon.control install
+
+# --- deck-cert --------------------------------------------------------------
+# Makes the deck's own certificate authority and server certificate under
+# secrets/deck/ with openssl (DK-38), and prints the path of the authority's
+# certificate, the one file a device is given to trust. It refuses to
+# overwrite an authority that is already there.
+.PHONY: deck-cert
+deck-cert: venv-check ## Deck: make the deck's certificate authority and certificate under secrets/deck/ (NUC only)
+	@$(PYTHON) -m autobot.deck.cert
+
 # --- launch -----------------------------------------------------------------
 .PHONY: launch
-launch: venv-check ## Open the application: the wake-word training studio and the settings screens
+launch: venv-check ## Open the application: the wake-word training studio and the settings screens, the Deck screen among them
 	@$(PYTHON) -m autobot.tui
 
 # --- fetch-models -----------------------------------------------------------
@@ -131,3 +218,146 @@ train-wakeword: venv-check ## Train a wake-word candidate for the interface to i
 	@$(PYTHON) -m autobot.fetch_models --training --acav-gb $(ACAV_GB)
 	@$(PYTHON) -m autobot.wakeword.train --scale $(SCALE) --steps $(STEPS) \
 		--threads $(THREADS) $(if $(PHRASE),--phrase "$(PHRASE)") $(TRAIN_ARGS)
+
+# --- the inference server (GAMEON1) -------------------------------------------
+# The targets below run on GAMEON1, the GPU inference server, inside its WSL
+# distribution; each refuses on any other host (IS-25). `server-ping` is the
+# NUC's, and `server-token` runs on both. The Windows, router and `apt` steps
+# that come first are the owner's: docs/context/INFRASTRUCTURE.md lists them.
+
+# --- server-setup -----------------------------------------------------------
+.PHONY: server-setup
+server-setup: ## GAMEON1: create .venv-server and install the server with its GPU extras and its checks
+	@PYTHONPATH=server/src python3 -m autobot_server.hostcheck
+	@test -x $(SERVER_PYTHON) || python3 -m venv $(SERVER_VENV)
+	$(SERVER_PYTHON) -m pip install --quiet --upgrade pip
+	$(SERVER_PYTHON) -m pip install --quiet --editable './server[gpu,dev]'
+
+# --- server-fetch-models ----------------------------------------------------
+# The only target that downloads on GAMEON1. It fetches the speech-to-text
+# model and prints the `ollama pull` for the language model, which the owner
+# runs himself.
+.PHONY: server-fetch-models
+server-fetch-models: server-venv-check ## GAMEON1: fetch the speech-to-text model into models/; print the ollama pull to run
+	@$(SERVER_PYTHON) -m autobot_server.fetch_models
+
+# --- server-up --------------------------------------------------------------
+.PHONY: server-up
+server-up: server-venv-check ## GAMEON1: start the inference server (the systemd unit when it is installed)
+	@$(SERVER_PYTHON) -m autobot_server.control up
+
+# --- server-down ------------------------------------------------------------
+.PHONY: server-down
+server-down: server-venv-check ## GAMEON1: stop the inference server
+	@$(SERVER_PYTHON) -m autobot_server.control down
+
+# --- server-status ----------------------------------------------------------
+.PHONY: server-status
+server-status: server-venv-check ## GAMEON1: show whether the server runs and which jobs are ready
+	@$(SERVER_PYTHON) -m autobot_server.control status
+
+# --- server-logs ------------------------------------------------------------
+# `make server-logs` prints the end of run/server.log; FOLLOW=1 follows it.
+.PHONY: server-logs
+server-logs: server-venv-check ## GAMEON1: print the end of the server log (FOLLOW=1 keeps following it)
+	@$(SERVER_PYTHON) -m autobot_server.control logs $(if $(FOLLOW),--follow)
+
+# --- server-install ---------------------------------------------------------
+.PHONY: server-install
+server-install: server-venv-check ## GAMEON1: install the server's systemd user unit, enable it with lingering, start it
+	@$(SERVER_PYTHON) -m autobot_server.control install
+
+# --- server-check -----------------------------------------------------------
+.PHONY: server-check
+server-check: server-venv-check ## GAMEON1: loopback smoke test of /health, /v1/stt, /v1/route, /v1/chat and /v1/tts
+	@$(SERVER_PYTHON) -m autobot_server.check
+
+# --- server-echo-fixture ----------------------------------------------------
+# Makes tests/fixtures/audio/echo-check-mother-server.wav: the wake phrase
+# and every reflex phrase in the installed profile's voice, for the NUC's
+# `make echo-check` to play (MV-26). It is the one deliberate write of
+# synthesised audio on GAMEON1, and is committed from there like the other
+# fixtures. It is never a recording.
+.PHONY: server-echo-fixture
+server-echo-fixture: server-venv-check ## GAMEON1: make the echo check's clip of Mother's server voice (tests/fixtures/audio/echo-check-mother-server.wav)
+	@$(SERVER_PYTHON) -m autobot_server.tts_fixture
+
+# --- server-eval ------------------------------------------------------------
+# Measures one language model against the real runtime and writes
+# run/server-eval-<model>.json: route accuracy, JSON validity and latency
+# (IS-26). MODEL= names the candidate; the default is [server] llm_model.
+# PROFILE= measures a profile of [[server.profiles]] instead, with its
+# prompt, its samplings and its speech-to-text settings, and writes
+# run/server-eval-<profile>.json (IC-18): make server-eval PROFILE=x.
+# Speech-to-text is measured for a profile, from the committed fixtures in
+# server/eval/fixtures.jsonl; STT=1 measures it for a model too, and
+# NO_STT=1 skips it. Text-to-speech, Mother's voice, is measured for a
+# profile that names a voice, from the committed sentences in
+# server/eval/sentences.jsonl, idle and while a chat streams (MV-8).
+.PHONY: server-eval
+server-eval: server-venv-check ## GAMEON1: measure a model (MODEL=name) or a profile (PROFILE=name) and write run/server-eval-<name>.json
+	@$(SERVER_PYTHON) -m autobot_server.eval $(if $(MODEL),--model "$(MODEL)") $(if $(PROFILE),--profile "$(PROFILE)") $(if $(STT),--stt) $(if $(NO_STT),--no-stt)
+
+# --- server-test, server-lint, server-typecheck -----------------------------
+# The three checks over server/, on GAMEON1, where only .venv-server exists
+# (IC-24). `make server-setup` installs pytest, ruff and mypy there. On the
+# NUC, `make test`, `make lint` and `make typecheck` cover the whole tree.
+# mypy is given its paths, so that the root list of files is not used.
+.PHONY: server-test
+server-test: server-venv-check ## GAMEON1: run the server's and the console's tests
+	$(SERVER_PYTHON) -m pytest server/tests
+
+.PHONY: server-lint
+server-lint: server-venv-check ## GAMEON1: run ruff check and ruff format --check over server/
+	$(SERVER_PYTHON) -m ruff check server
+	$(SERVER_PYTHON) -m ruff format --check server
+
+.PHONY: server-typecheck
+server-typecheck: server-venv-check ## GAMEON1: run mypy in strict mode over server/
+	$(SERVER_PYTHON) -m mypy --strict server/src server/tests
+
+# --- console ----------------------------------------------------------------
+# The inference server's console: a web page on GAMEON1, bound to 127.0.0.1
+# only, on [server] console_port. It is opened from a browser on the PC
+# itself and is never reachable from the LAN (IC-2). These mirror the
+# server-* targets (IC-22); each refuses off GAMEON1.
+.PHONY: console-up
+console-up: server-venv-check ## GAMEON1: start the console (the systemd unit when it is installed)
+	@$(SERVER_PYTHON) -m autobot_server.console.control up
+
+.PHONY: console-down
+console-down: server-venv-check ## GAMEON1: stop the console
+	@$(SERVER_PYTHON) -m autobot_server.console.control down
+
+.PHONY: console-status
+console-status: server-venv-check ## GAMEON1: show whether the console runs, its address, the profiles and the hold
+	@$(SERVER_PYTHON) -m autobot_server.console.control status
+
+# `make console-logs` prints the end of run/console.log; FOLLOW=1 follows it.
+.PHONY: console-logs
+console-logs: server-venv-check ## GAMEON1: print the end of the console log (FOLLOW=1 keeps following it)
+	@$(SERVER_PYTHON) -m autobot_server.console.control logs $(if $(FOLLOW),--follow)
+
+.PHONY: console-install
+console-install: server-venv-check ## GAMEON1: install the console's systemd user unit, enable it with lingering, start it
+	@$(SERVER_PYTHON) -m autobot_server.console.control install
+
+# --- server-token -----------------------------------------------------------
+# The shared bearer token (IS-13). On GAMEON1 it makes the token file, when
+# there is none, and prints its path. On the NUC it asks for the token at a
+# hidden prompt and writes secrets/server-token. Both files are mode 0600 and
+# the token is never printed. The owner runs this himself, on each host, and
+# carries the value between them; nothing copies it over the LAN.
+.PHONY: server-token
+server-token: ## Make the server's token (on GAMEON1) or enter it at a hidden prompt (on the NUC)
+	@if PYTHONPATH=server/src python3 -m autobot_server.hostcheck 2>/dev/null; then \
+		PYTHONPATH=server/src python3 -m autobot_server.token; \
+	else \
+		test -x $(PYTHON) || { echo "no $(VENV): run 'make setup' first" >&2; exit 1; }; \
+		$(PYTHON) -m autobot.server.token; \
+	fi
+
+# --- server-ping ------------------------------------------------------------
+.PHONY: server-ping
+server-ping: venv-check ## NUC: ask the inference server's /health once and print its state
+	@$(PYTHON) -m autobot.server.ping

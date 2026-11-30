@@ -4,7 +4,7 @@ A `Session` is the face's own model (`autobot.tui.face.FaceModel`) with its
 router, its agents and its speakers, under a key: `room`, heard by the NUC's
 microphone and spoken on its speaker, or a device's normalised MAC address,
 heard through the relay and spoken on the device. Nothing of one session is
-another's: its conversation, its confirmation, its position on the tree and
+another's: its conversation, its tones, its position on the tree and
 its requests in flight are its own, and a reflex acts on the session of the
 source it was heard from (DK-18).
 
@@ -28,7 +28,7 @@ that the session is ended as idle. What a page sends:
   goes home to the map (`FaceModel.go_home`);
 - `say`: a skill was tapped: its phrase is put to the session as the word
   said would be (DK-33; plan choice 11), with the skill's `key` when the
-  page sends it. A tapped reflex acts without asking first, Cancel is the
+  page sends it. A tapped reflex acts at once, as a spoken one does, Cancel is the
   keyword (one level back) even where a reflex has the same phrase, and Go
   back is the Home button;
 - `played`: a spoken line's playback has ended, with its measured length;
@@ -53,7 +53,6 @@ from typing import Any, Protocol
 from autobot.agents.base import Agent
 from autobot.agents.registry import AGENTS
 from autobot.agents.response import Response
-from autobot.agents.speech import Speaker
 from autobot.agents.tree import build_tree
 from autobot.agents.words import home_word
 from autobot.config import ROOM, AgentConfig, Config, DeviceConfig
@@ -64,6 +63,7 @@ from autobot.daemon.projection import project
 from autobot.daemon.relay import RelayError, SourceLink
 from autobot.daemon.scratch import Scratch
 from autobot.reflexes import match_reflex
+from autobot.tones import VERB_OPEN
 from autobot.tui.audio import AudioBackend, Clip
 from autobot.tui.face import SKILL_CANCEL, SKILL_HOME, FaceModel, Seams, reflex_skill
 from autobot.tui.router import Router
@@ -193,8 +193,6 @@ class Session:
         self._ping_at = 0.0
         self._pings = 0
         self.rtt_ms: float | None = None
-        # autobot's "Yes?" to a device, spoken by the daemon (plan choice 9).
-        self._ack: Speaker | None = None
         self._level = 0.0
         # The skills tapped so far: each is a stretch of its own.
         self._taps = 0
@@ -365,8 +363,7 @@ class Session:
         """A tapped skill's phrase, put to the session as the word said would be.
 
         A reflex's phrase is a reflex, heard as the listener hears one, and
-        tapped, so it acts without asking first; any other is a turn of the
-        session, so it meets the same keyword check and the same cascade
+        it acts at once; any other is a turn of the session, so it meets the same keyword check and the same cascade
         (plan choice 11). `key` is the skill's, when the page sends it: the
         Cancel skill is then always the keyword, and Go back goes home.
         """
@@ -387,7 +384,6 @@ class Session:
         # A stretch of its own, below the listener's, which count up from 1.
         self._taps += 1
         stretch = -self._taps
-        pending = self.model.reflexes.pending
         if reflex is not None:
             event: dict[str, Any] = {
                 "event": "reflex",
@@ -395,18 +391,7 @@ class Session:
                 "phrase": reflex.phrase,
                 "action": reflex.action,
                 "latency_ms": 0,
-                # A touch is its own yes: the reflex does not ask first.
                 "tapped": True,
-            }
-        elif pending is not None and pending.listening:
-            # The answer to a reflex's question is heard as the listener's
-            # own transcript of it is (EC-9).
-            event = {
-                "event": "transcript",
-                "kind": "reflex",
-                "stretch": stretch,
-                "text": words,
-                "latency_ms": 0,
             }
         else:
             # A turn of the session. It is heard even while autobot speaks
@@ -450,17 +435,13 @@ class Session:
                 self._read(page)
         running = self.model.running
         if running and not self._was_running and not self.is_room:
-            # A device is acknowledged by the daemon, on the device (WW-8).
-            self._ack = Speaker(self.config.ack.text)
-            self._ack.start(self.model.context)
+            # A device is acknowledged by the daemon, on the device, with
+            # the open tone (WW-8).
+            self.model.context.chime(VERB_OPEN)
         if not running and self._was_running:
             # Back at the root: what the session showed is gone (DK-31).
             self._scratch.remove(self.key)
         self._was_running = running
-        if self._ack is not None:
-            self._ack.tick(self.model.context)
-            if self._ack.done:
-                self._ack = None
         self.model.tick()
         if isinstance(self.audio, DeviceAudio):
             self.audio.tick()

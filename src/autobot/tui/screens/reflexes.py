@@ -1,17 +1,15 @@
-"""The Reflexes and timing screen: the session's two timings, and the reflexes.
+"""The Reflexes and timing screen: the session's timing, and the reflexes.
 
 The `[session]` table of `config/autobot.toml` (`autobot.config.SessionConfig`)
-holds the two timings every session shares (edge control plane spec EC-9):
-`confirm_seconds`, how long every confirmation waits for its yes or its no,
-counted from when its question has been spoken, and `idle_seconds`, how long
-the session waits for a command after the wake before it ends. The router's,
-an agent's and a reflex's confirmations all wait the one `confirm_seconds`.
-This screen edits both, and every change is written to the config file
-through `autobot.tui.config_edit`, keeping the file's comments (TS-10).
+holds the timing every session shares (edge control plane spec EC-9):
+`idle_seconds`, how long the session waits for a command after the wake
+before it ends. This screen edits it, and every change is written to the
+config file through `autobot.tui.config_edit`, keeping the file's comments
+(TS-10). There is no confirmation window: autobot never asks first.
 
-It also lists the `[[reflexes]]` entries, each phrase with its action and
-whether it asks first. They are shown, not edited: an entry is changed in
-the config file by hand.
+It also lists the `[[reflexes]]` entries, each phrase with its action. Each
+acts at once. They are shown, not edited: an entry is changed in the config
+file by hand.
 
 The reading of a typed number does no drawing.
 """
@@ -31,19 +29,12 @@ TABLE = "session"
 # prompt's line saying what it is.
 TIMINGS: tuple[tuple[str, str, str], ...] = (
     (
-        "confirm_seconds",
-        "Confirmation window",
-        "Seconds a confirmation waits for yes or no, after its question:",
-    ),
-    (
         "idle_seconds",
         "Command wait",
         "Seconds the session waits for a command after the wake:",
     ),
 )
 HINTS = {
-    "confirm_seconds": "How long every confirmation waits for its answer; "
-    "Enter changes it",
     "idle_seconds": "How long the session listens for a command before it ends; "
     "Enter changes it",
 }
@@ -67,11 +58,8 @@ def parse_seconds(text: str) -> float:
 
 
 def reflex_line(reflex: ReflexConfig) -> str:
-    """One reflex in one line: its phrase, its action, and whether it asks first."""
-    asks = (
-        f'asks "{reflex.confirm_question}" first' if reflex.confirm else "acts at once"
-    )
-    return f'"{reflex.phrase}" -> {reflex.action}, {asks}'
+    """One reflex in one line: its phrase and its action."""
+    return f'"{reflex.phrase}" -> {reflex.action}'
 
 
 class ReflexesScreen(MenuView):
@@ -98,9 +86,9 @@ class ReflexesScreen(MenuView):
 
     def facts(self) -> list[tuple[str, str, str]]:
         return [
-            ("Confirmations", "the router's, an agent's and a reflex's", "value"),
-            ("Counted from", "when the question has been spoken", "value"),
-            ("Reflexes", "shown here; edited in the config file", "value"),
+            ("Command wait", "from the wake to the first command", "value"),
+            ("Reflexes", "act at once; edited in the config file", "value"),
+            ("Tones", "picked on the Tones screen, in Sound", "value"),
         ]
 
     def items(self) -> list[MenuItem]:

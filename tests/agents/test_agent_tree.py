@@ -12,8 +12,6 @@ from autobot.agents.tree import (
     LEVEL_BOSS,
     LEVEL_ROOT,
     LEVELS,
-    MARK_ENTRY,
-    MARK_REQUEST,
     Picture,
     Tree,
     build_tree,
@@ -58,7 +56,6 @@ def test_the_root_is_the_wake_phrase_and_the_agents_stand_in_rule_order() -> Non
     assert tree.root.root
     names = [node.name for node in tree.agents]
     assert names == [
-        "question",
         "weather",
         "time",
         "camera",
@@ -69,7 +66,9 @@ def test_the_root_is_the_wake_phrase_and_the_agents_stand_in_rule_order() -> Non
     # map, reached by the `mother` command and by the default edge (MO-14,
     # MO-23).
     assert tree.boss is not None and tree.boss.name == AGENT_MOTHER
-    assert sorted([*names, tree.boss.name]) == sorted(ROUTE_AGENTS)
+    # The question agent has no rule, so it is not on the map: Mother takes
+    # what no rule does and hands a hard question to it.
+    assert sorted([*names, tree.boss.name, "question"]) == sorted(ROUTE_AGENTS)
     assert tree.node(AGENT_MOTHER) is tree.boss
     command, default = tree.edges_to(tree.boss)
     assert (command.default, command.label) == (False, "mother")
@@ -119,34 +118,13 @@ def test_the_global_keywords_are_not_on_the_tree() -> None:
         assert not any(row.rstrip().endswith("]") for row in picture.rows)
 
 
-def test_a_confirmation_on_the_way_in_marks_its_node() -> None:
-    plain = build_tree(small())
-    assert not plain.node("question").confirm_entry
-    marked = build_tree(small('[[agents]]\nname = "question"\nconfirm_entry = true\n'))
-    question = marked.node("question")
-    assert question.confirm_entry and not question.confirm_request
-    for before, after in zip(pictures(plain), pictures(marked), strict=True):
-        box = after.boxes[after.tree.node("question")]
-        top = after.rows[box.y][box.x : box.right]
-        assert MARK_ENTRY in top
-        old = before.boxes[before.tree.node("question")]
-        assert MARK_ENTRY not in before.rows[old.y][old.x : old.right]
-
-
-def test_a_confirmation_before_a_request_carries_its_own_mark() -> None:
-    tree = build_tree(
-        small(
-            '[[agents]]\nname = "question"\n'
-            "confirm_entry = true\nconfirm_request = true\n"
-        )
-    )
+def test_a_node_carries_no_confirmation_mark() -> None:
+    # autobot never asks first, so no box is marked for it.
+    tree = build_tree(small())
     for picture in pictures(tree):
         box = picture.boxes[tree.node("question")]
         top = picture.rows[box.y][box.x : box.right]
-        assert f"{MARK_ENTRY} {MARK_REQUEST}" in top
-        # The marks leave the line that comes into the box where it is.
-        _, col = picture.centre(tree.node("question"))
-        assert top[col - box.x] not in "?$ "
+        assert "?" not in top and "$" not in top
 
 
 def test_every_ascii_row_is_printable_ascii() -> None:

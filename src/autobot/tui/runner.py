@@ -364,9 +364,9 @@ def daemon_status_argv() -> list[str]:
     return daemon_control_argv("status", "--json")
 
 
-def listener_ack_argv() -> list[str]:
-    """`python -m autobot.listener.ack`: render and play the acknowledgement once."""
-    return [sys.executable, "-m", LISTENER_ACK_MODULE]
+def listener_ack_argv(verb: str = "") -> list[str]:
+    """`python -m autobot.listener.ack [verb]`: play one tone once, `open` by default."""
+    return [sys.executable, "-m", LISTENER_ACK_MODULE, *([verb] if verb else [])]
 
 
 def train_argv() -> list[str]:

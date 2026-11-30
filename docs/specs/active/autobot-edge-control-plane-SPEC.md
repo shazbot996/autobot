@@ -27,6 +27,9 @@ provenance:
   - run: schiele/0155
     at: 2026-11-28T14:05:07.567Z
     mode: revise
+  - written: schiele/build-the-configuration-board-plan
+    at: 2026-11-30T01:50:06Z
+    mode: revise
 ---
 
 # autobot — edge control plane
@@ -40,6 +43,8 @@ The **edge control plane** is the always-on layer on the NUC that keeps listenin
 - **The session's stream.** After a wake, the session's utterances go to `GAMEON1`'s `/v1/stt`, and the NUC falls back to `tiny.en` when the server is away.
 
 A cancel really stops: the speech, the session and every request still in flight. A reflex can run a side task without interrupting the session. Nothing autobot says can set off a reflex. Rules EC-1 to EC-19 govern this layer. They build on `CN-1`, `CN-2`, WW-4, WW-6, WW-8, WW-11, TS-5, TS-11, FS-4, FS-10, FS-11, FS-12, AG-1, AG-13, AG-14, AG-15, IS-4, IS-5, IS-8, IS-15, IS-16, IS-23 and IS-24. They amend FS-4, FS-11, FS-12, AG-14, WW-8 and IS-24 as "Changes needed elsewhere" lists. The console and moving agents to tools are out of scope.
+
+*Revised 2026-11-29: EC-9 is amended in place to say where its settings are found. The Reflexes and timing screen was built from this spec's plan but was never on the menu, so it could not be opened. The configuration board (`autobot-configuration-board-SPEC.md`) reaches it from the Agents panel as "Reflexes, timing" (CM-2, CM-8).*
 
 ## Numbered rules, each with its reason
 
@@ -144,7 +149,7 @@ A cancel really stops: the speech, the session and every request still in flight
    - **How the answer is heard.** It is taken from the reflex listener's local transcripts, so it works with `GAMEON1` off.
    - **One process, one timing.** Every reflex confirmation runs through the same code and reads its timing from the same settings in `config/autobot.toml`, not from the reflex's own entry. The timing is how long the question waits for an answer and how long listening stays open after the question has been spoken. Five seconds is the starting window, shorter than the ten seconds FS-15 gave the session before this rule, because a long wait before autobot falls back to listening again is slow and annoying. A change to the settings changes every confirmation at once.
    - **The session's idle listening time.** It also starts at five seconds, not FS-15's ten. It is a separate setting from the confirmation window, so the owner can tune the two apart.
-   - **An obvious setting.** The confirmation window and the session's idle listening time are obvious, easy-to-find settings in the configuration screens of the game interface, so the owner can change them without editing the file.
+   - **An obvious setting.** The confirmation window and the session's idle listening time are obvious, easy-to-find settings in the configuration screens of the game interface, so the owner can change them without editing the file. They are on the **Reflexes and timing** screen, the "Reflexes, timing" entry of the configuration board's **Agents** panel (CM-2).
    - **Effect on the session.** While the question waits, autobot's speech stops after the current sentence. A yes carries out the action. A no, or the time running out, leaves the session where it was, and the speech goes on.
    - **Defaults.** Every reflex ships with `confirm = true`, `cancel` and `stop talking` included. The owner can set `confirm = false` on any of them later, from the configuration interface, if confirming proves unnecessary.
 

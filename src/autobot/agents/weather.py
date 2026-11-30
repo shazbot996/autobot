@@ -9,16 +9,13 @@ ahead. Each step runs in `tick`, which never blocks:
    missing key file, a refused identity or an empty secret is one *trouble*
    line (AG-12). The key is held in a buffer that is cleared after the call
    and is never written anywhere.
-3. **The confirmation.** With `confirm_request` on, the definition's
-   question is asked first (AG-13): anything but a yes ends the agent with
-   nothing looked up.
-4. **The rate.** The agent counts its own calls to the API against the
+3. **The rate.** The agent counts its own calls to the API against the
    definition's two limits (`weather_api.RateControl`): two for today's
    weather, one for the days ahead. A call past either limit is refused in
    one line. Google's cap on the API is the backstop behind this (GC-10).
-5. **The lookup.** It goes out on a thread, with the eyes *working*
+4. **The lookup.** It goes out on a thread, with the eyes *working*
    (`Seams.weather`, Google's Weather API in the interface).
-6. **The answer.** In two parts (AG-4): a spoken sentence, and the day, or
+5. **The answer.** In two parts (AG-4): a spoken sentence, and the day, or
    a line per day, in the detail panel.
 
 Only the zip code's coordinates and the key reach Google; no audio and no
@@ -30,7 +27,6 @@ from __future__ import annotations
 from typing import Literal
 
 from autobot.agents.base import Launch
-from autobot.agents.confirm import Confirmation
 from autobot.agents.response import KIND_TABLE, Content, Response
 from autobot.agents.speech import Reply
 from autobot.agents.weather_api import Forecast, RateControl
@@ -39,7 +35,7 @@ from autobot.tui.face import FaceContext
 from autobot.tui.face_reactions import ReactionSet
 from autobot.tui.runner import FunctionTask
 
-type Stage = Literal["key", "confirming", "lookup", "answer", "done"]
+type Stage = Literal["key", "lookup", "answer", "done"]
 
 # Where the moments of the agent's calls are kept: runtime state of this
 # machine, not agent memory.
@@ -52,7 +48,6 @@ NO_CLOUD = "the weather agent cannot reach Google Cloud from here"
 EMPTY_SECRET = "the secret {secret} is empty: paste the key in the Agent editor"
 GETTING = "Getting the weather for {zip_code}."
 GETTING_DAYS = "Getting the forecast for {zip_code}."
-NOT_CONFIRMED = "Not confirmed: nothing was looked up."
 CANCELLED = "the weather lookup was cancelled"
 
 
@@ -124,7 +119,6 @@ class Weather:
         self.stage: Stage = "key"
         self._task: FunctionTask | None = None
         self._key: bytearray | None = None
-        self._confirmation: Confirmation | None = None
         self._reply: Reply | None = None
         self._done = False
 
@@ -161,8 +155,6 @@ class Weather:
             return
         if self.stage == "key":
             self._have_key(face)
-        elif self.stage == "confirming":
-            self._confirming(face)
         elif self.stage == "lookup":
             self._looked_up(face)
         elif self.stage == "answer":
@@ -188,26 +180,6 @@ class Weather:
         self._key = task.value
         if not self._key.strip():
             self._trouble(face, EMPTY_SECRET.format(secret=self._definition.secret))
-            return
-        if self._definition.confirm_request:
-            self.stage = "confirming"
-            self._confirmation = face.confirm(self._definition.confirm_request_question)
-            self._confirming(face)
-            return
-        self._look_up(face)
-
-    def _confirming(self, face: FaceContext) -> None:
-        confirmation = self._confirmation
-        assert confirmation is not None
-        confirmation.tick(face)
-        if not confirmation.done:
-            return
-        self._confirmation = None
-        if confirmation.outcome != "yes":
-            self._drop_key()
-            face.summary.add(NOT_CONFIRMED)
-            face.react("done")
-            self._done = True
             return
         self._look_up(face)
 

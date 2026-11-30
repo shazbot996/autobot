@@ -13,6 +13,9 @@ provenance:
   - written: schiele/gameon1-address-by-name
     at: 2026-11-28T22:52:00Z
     mode: revise
+  - written: schiele/build-the-configuration-board-plan
+    at: 2026-11-30T01:50:06Z
+    mode: revise
 ---
 
 # autobot — Glossary
@@ -20,6 +23,8 @@ provenance:
 The glossary is autobot's vocabulary: the words the project uses, what each means here, and what it does not mean. Specs cite it instead of redefining terms. The entries also prime CR2's in-browser speech-to-text, so each starts with its term in bold, spelled exactly as the project spells it, and the terms most likely to be misheard come first.
 
 Revised 2026-11-27: the WSL entry no longer says the Windows machine is unsupported, and the inference server and `GAMEON1` are added, since the owner made that machine the GPU inference server.
+
+Revised 2026-11-29: "configuration board", "panel", "state cell" and "next step marker" are added, since the main menu of the terminal user interface became the configuration board (`autobot-configuration-board-SPEC.md`).
 
 ## One entry per term: what it means here, and what it does not
 
@@ -63,7 +68,9 @@ Revised 2026-11-27: the WSL entry no longer says the Windows machine is unsuppor
 
 **kind.** The kind of a wake phrase is the detector that implements it, named by the phrase's `kind` field: `text_match`, a test of whether the local transcript of a stretch of speech contains the phrase, which is the kind of a fresh install; `openwakeword`, a model file trained for the phrase; or `sherpa_kws`, a keyword spotter that needs no training (WW-7). Not the phrase itself: two phrases can share a kind, and one phrase has one kind.
 
-**acknowledgement.** The short phrase, "Yes?" by default, that the listener says aloud when it hears a wake phrase whose target is `ack` (WW-8). It is synthesised locally with piper-tts in the Joe Medium voice, once, when the listener starts. Not an agent's response.
+**acknowledgement.** The `open` tone the listener plays when it hears a wake phrase whose target is `ack` (WW-8): the two notes of `[tones]`, rising. It is made from numbers on the NUC, once, when the listener starts, and has no words. It used to be the spoken "Yes?". Not an agent's response.
+
+**tone.** One of autobot's sounds for his own steps, played where he used to speak (`src/autobot/tones.py`). Every tone is a verb played on the same pair of notes (A, B) in one sound: `open` is A then B (the wake), `close` is B then A (a session ends), `heard` is A alone (a command is handed to an agent other than Mother, or a reflex acts). The sound is one of ten timbres, like a ring tone, chosen on the **Tones** screen in panel 2 Sound. A tone holds the listener's ears while it plays, as a spoken line does. Not speech: no text-to-speech is involved.
 
 **STT.** Speech-to-text: turning captured speech into a transcript. In autobot it is always local (`CN-1`). Not wake-word detection, which runs before it.
 
@@ -90,6 +97,14 @@ Revised 2026-11-27: the WSL entry no longer says the Windows machine is unsuppor
 **terminal user interface.** autobot's application: one full-screen `curses` interface on the NUC, opened by `make launch`, whose first job is the studio (TS-1). Also written TUI. Not a control panel beside some other application, and not a second store of configuration: every setting it changes is written to `config/autobot.toml`.
 
 **studio.** The wake-word training studio: the screens of the terminal user interface that lead from an untrained listener to an installed model, namely the recording session, the training, the candidate, the live monitor and the dataset. Not a separate program.
+
+**configuration board.** The main menu of the terminal user interface and the screen `make launch` opens on: five panels and the state cell in a grid of two rows of three cells, moved through with all four arrow keys (CM-1 to CM-4). Also called the board. Not the studio, which is one panel of it, and not the face, which Tab opens from it.
+
+**panel.** One framed, numbered group of entries on the configuration board, with a title and a purpose line: This NUC, Sound, Wake word, Agents and Connections (CM-2). A panel holds at most five entries (CM-8). Not the state cell, and not the face's summary panel or detail panel.
+
+**state cell.** The sixth cell of the configuration board's grid, titled State: the listener's state and its sentence, the dataset line, the training line and the inference server's line (CM-3). It cannot be selected. Not a panel, and not the top status line, which shows the listener's state on every screen.
+
+**next step marker.** The mark beside at most one entry of the configuration board that says what to do next: Host, Service, Recording session, Train the model or Candidate, in the order of CM-6, and none once a model is installed. The board opens on the marked entry. Not a lock: every entry can be opened at any time.
 
 **voice dataset.** The recordings of the owner's voice, and of anyone else in the house who records, under `data/voice/`, with the one manifest `manifest.jsonl` that says what each clip is (TS-4). It is never committed and never leaves the NUC. Not the test fixtures, which are a few clips exported from it on purpose, and not the synthetic speech the training generates.
 

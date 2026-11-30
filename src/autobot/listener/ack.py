@@ -1,21 +1,21 @@
-"""The spoken acknowledgement: "Yes?" from the speaker on every wake.
+"""The acknowledgement: the open tone from the speaker on every wake.
 
-`render` synthesises `[ack].text` once with piper-tts, locally
-(CONSTRAINTS.md CN-2), in the `reflex` persona's voice, `[voices] reflex`
-(MO-5, MO-7), from the voice file `models/piper/<voice>.onnx`, into memory. The text is scrubbed first (`autobot.reflexes.scrub`, edge control
-plane spec EC-15): a wake phrase directly followed by a reflex phrase is not
-said, so the acknowledgement never sets the listener's reflexes off. `Acknowledgement.play` starts that clip on the configured output
-device and returns at once, with the monotonic time it ends (`ends_at`): the
-listener goes on taking frames while it plays, so that a reflex said over the
+autobot no longer says "Yes?". `render` makes the `open` tone of `[tones]`
+(`autobot.tones`): its two notes in order, in its sound, made from numbers on
+this machine, into memory. A tone has no words, so it can never set the
+listener's reflexes off, and it needs no voice model (CONSTRAINTS.md CN-2).
+`Acknowledgement.play` starts that clip on the configured output device and
+returns at once, with the monotonic time it ends (`ends_at`): the listener
+goes on taking frames while it plays, so that a reflex said over the
 acknowledgement is still heard (edge control plane spec EC-13). Rendering once
-keeps the response immediate and keeps the always-on loop free of synthesis
-work.
+keeps the response immediate and keeps the always-on loop free of that work.
 
-`python -m autobot.listener.ack` renders the acknowledgement, plays it once
-and exits; the terminal user interface runs it as a subprocess. Like every
-other audio command it runs on the NUC only.
+`python -m autobot.listener.ack [open|close|heard]` renders one verb's tone,
+`open` when none is named, plays it once and exits; the terminal user
+interface runs it as a subprocess to let the owner hear each tone. Like
+every other audio command it runs on the NUC only.
 
-`sounddevice` and `piper` are imported inside the functions that need them.
+`sounddevice` is imported inside the functions that need it.
 """
 
 from __future__ import annotations
@@ -29,24 +29,15 @@ import numpy as np
 import numpy.typing as npt
 
 from autobot.audio_check import AudioCheckError, resolve_device
-from autobot.config import (
-    AckConfig,
-    ConfigError,
-    DeviceSpec,
-    ReflexConfig,
-    load_config,
-)
+from autobot.config import ConfigError, DeviceSpec, TonesConfig, load_config
 from autobot.listener.audio import AudioError, require_nuc
-from autobot.listener.models import ModelMissingError, enforce_offline, piper_voice_path
-from autobot.reflexes import scrub
-
-# Silence after the speech, so the output device does not cut the last sound.
-TAIL_SECONDS = 0.15
+from autobot.tones import SAMPLE_RATE, VERB_OPEN, VERBS
+from autobot.tones import render as render_tone
 
 
 @dataclass(frozen=True)
 class AckClip:
-    """The rendered acknowledgement: mono int16 samples at the voice's rate."""
+    """A rendered tone: mono int16 samples at its rate."""
 
     samples: npt.NDArray[np.int16]
     sample_rate: int
@@ -56,28 +47,10 @@ class AckClip:
         return len(self.samples) / self.sample_rate
 
 
-def render(
-    ack: AckConfig,
-    voice_name: str,
-    *,
-    wake_phrases: Sequence[str] = (),
-    reflexes: Sequence[ReflexConfig] = (),
-) -> AckClip:
-    """Synthesise the acknowledgement text, scrubbed, in the voice `voice_name`.
-
-    The voice is the `reflex` persona's: the acknowledgement is autobot's
-    own line (MO-7).
-    """
-    model = piper_voice_path(voice_name)
-    enforce_offline()
-    from piper import PiperVoice
-
-    voice = PiperVoice.load(model)
-    text = scrub(ack.text, wake_phrases, reflexes)
-    chunks = [chunk.audio_int16_array for chunk in voice.synthesize(text)]
-    rate = int(voice.config.sample_rate)
-    tail = np.zeros(int(TAIL_SECONDS * rate), dtype=np.int16)
-    return AckClip(samples=np.concatenate([*chunks, tail]), sample_rate=rate)
+def render(tones: TonesConfig, verb: str = VERB_OPEN) -> AckClip:
+    """The tone of `verb`, `open` by default: the acknowledgement of a wake."""
+    samples = render_tone(tones.sound, tones.notes, verb, volume=tones.volume)
+    return AckClip(samples=samples, sample_rate=SAMPLE_RATE)
 
 
 class Acknowledgement:
@@ -130,24 +103,25 @@ class Acknowledgement:
             raise AudioError(f"cannot play on the output device: {error}") from None
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    verb = args[0] if args else VERB_OPEN
+    if len(args) > 1 or verb not in VERBS:
+        print(f"usage: python -m autobot.listener.ack [{'|'.join(VERBS)}]")
+        return 2
     try:
         config = load_config()
-        require_nuc(config, "the acknowledgement")
-        clip = render(
-            config.ack,
-            config.voices.reflex,
-            wake_phrases=[phrase.phrase for phrase in config.wake_phrases],
-            reflexes=config.reflexes,
-        )
+        require_nuc(config, "the tones")
+        clip = render(config.tones, verb)
         acknowledgement = Acknowledgement(clip, config.audio.output_device)
         acknowledgement.play()
         acknowledgement.wait()
-    except (ConfigError, AudioError, ModelMissingError) as error:
+    except (ConfigError, AudioError) as error:
         print(error, file=sys.stderr)
         return 1
+    tones = config.tones
     print(
-        f"ack spoken: {config.ack.text!r} in voice {config.voices.reflex} "
+        f"{verb} tone played: {tones.sound}, {' '.join(tones.notes)} "
         f"({clip.seconds:.1f} s)"
     )
     return 0

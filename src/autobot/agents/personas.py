@@ -11,10 +11,11 @@ This module answers the three questions the face asks:
 - `persona_of(definition)`: the persona an agent speaks as.
 - `voice_of(config, persona)`: the piper voice that persona speaks in.
 - `speaker_persona(speaker, agent)`: the persona of one kind of spoken line
-  (MO-7). Control keeps autobot's voice whatever is running: the
-  acknowledgement, every confirmation question, every side-task answer and
-  the line a fall-through gives when the server is away are `reflex`, even
-  inside Mother's session. That voice says no model is involved and that
+  (MO-7). Control keeps autobot's voice whatever is running: every
+  side-task answer and the line a fall-through gives when the server is
+  away are `reflex`, even inside Mother's session. The acknowledgement is
+  no longer a spoken line: it is a tone (`autobot.tones`), and autobot
+  never asks for a confirmation. That voice says no model is involved and that
   "autobot cancel" will work. Only an agent's own answer takes the agent's
   persona. A handed-off answer is spoken by the agent that handed off: when
   Mother hands to the `question` agent, she speaks its answer.
@@ -28,16 +29,12 @@ from __future__ import annotations
 from autobot.config import PERSONA_REFLEX, AgentConfig, Config
 
 # The kinds of spoken line of MO-7.
-SPEAKER_ACKNOWLEDGEMENT = "acknowledgement"
-SPEAKER_CONFIRMATION = "confirmation"
 SPEAKER_ASIDE = "aside"
 SPEAKER_DID_NOT_CATCH = "did not catch"
 SPEAKER_AGENT = "agent"
 
 # The lines that are autobot's own, whoever's session it is (MO-7, MO-16).
 REFLEX_SPEAKERS = (
-    SPEAKER_ACKNOWLEDGEMENT,
-    SPEAKER_CONFIRMATION,
     SPEAKER_ASIDE,
     SPEAKER_DID_NOT_CATCH,
 )

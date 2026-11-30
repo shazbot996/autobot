@@ -13,10 +13,8 @@ from autobot.tui.screens.reflexes import ReflexesScreen, parse_seconds, reflex_l
 CLEAR = 21  # Ctrl-U empties a prompt's field.
 SESSION = """
 [session]
-# How long every confirmation waits for its answer.
-confirm_seconds = 5.0
 # How long the session listens for a command.
-idle_seconds = 5.0
+idle_seconds = 5.0  # the command wait
 """
 
 
@@ -47,13 +45,14 @@ def test_the_screen_shows_the_timings_and_lists_the_reflexes(
     screen = harness.screen
     for text in (
         "═ Reflexes and timing ",
-        "1  Confirmation window: 5 s",
-        "2  Command wait: 5 s",
+        "1  Command wait: 5 s",
         'Say "autobot", then one of these, with nothing else:',
     ):
         assert screen.saw(text), text
     for reflex in DEFAULT_REFLEXES:
         assert screen.saw(f'"{reflex.phrase}" -> {reflex.action}'), reflex.phrase
+    # There is no confirmation window: a reflex acts at once.
+    assert not screen.saw("Confirmation window")
     assert all(
         len(row) <= cols for frame in screen.frames for row in frame.splitlines()
     )
@@ -61,22 +60,19 @@ def test_the_screen_shows_the_timings_and_lists_the_reflexes(
     assert harness.config_text() == CONFIG_TEXT
 
 
-def test_the_confirmation_window_is_written_keeping_the_comments(
-    tmp_path: Path,
-) -> None:
+def test_the_command_wait_is_written_keeping_the_comments(tmp_path: Path) -> None:
     keys = ["1", CLEAR, *typed("3"), ENTER, -1, ESC, "q"]
     harness = harness_on_screen(tmp_path, keys, config_text=CONFIG_TEXT + SESSION)
     assert harness.run() == 0
     text = harness.config_text()
-    assert "confirm_seconds = 3.0\n" in text
-    assert "idle_seconds = 5.0\n" in text
-    assert "# How long every confirmation waits for its answer." in text
-    assert harness.app.config.session.confirm_seconds == 3.0
-    assert harness.screen.saw("Confirmation window: 3 s")
+    assert "idle_seconds = 3.0  # the command wait\n" in text
+    assert "# How long the session listens for a command." in text
+    assert harness.app.config.session.idle_seconds == 3.0
+    assert harness.screen.saw("Command wait: 3 s")
 
 
 def test_a_file_without_a_session_table_gains_one(tmp_path: Path) -> None:
-    keys = ["2", CLEAR, *typed("8.5"), ENTER, -1, ESC, "q"]
+    keys = ["1", CLEAR, *typed("8.5"), ENTER, -1, ESC, "q"]
     harness = harness_on_screen(tmp_path, keys)
     assert harness.run() == 0
     assert harness.config_text().endswith("[session]\nidle_seconds = 8.5\n")
@@ -104,8 +100,5 @@ def test_typed_seconds_are_read_or_refused_in_one_line() -> None:
             parse_seconds(bad)
 
 
-def test_a_reflex_line_says_whether_it_asks_first() -> None:
-    cancel = DEFAULT_REFLEXES[0]
-    assert reflex_line(cancel) == '"cancel" -> cancel, asks "Cancel everything?" first'
-    at_once = type(cancel)(phrase="stop talking", action="quiet", confirm=False)
-    assert reflex_line(at_once) == '"stop talking" -> quiet, acts at once'
+def test_a_reflex_line_is_its_phrase_and_its_action() -> None:
+    assert reflex_line(DEFAULT_REFLEXES[0]) == '"cancel" -> cancel'

@@ -30,10 +30,8 @@ from autobot.tui.router import (
     KEEP_FAILED,
     KEEP_SECONDS,
     LISTENING,
-    NO_ANSWER,
     NO_MATCH,
     NO_RULES,
-    NOT_CONFIRMED,
     NOTHING_HEARD,
     ROUTED,
     ROUTED_MOTHER,
@@ -54,7 +52,6 @@ AT = "2026-11-27T07:00:00.000+00:00"
 FRAME = 0.1
 # The session's timings when the file has no `[session]` table (EC-9).
 IDLE_SECONDS = SessionConfig().idle_seconds
-CONFIRM_SECONDS = SessionConfig().confirm_seconds
 # The one rule most tests route by: "echo" runs the echo.
 ECHO_ONLY = """
 [[routes]]
@@ -344,7 +341,9 @@ def test_no_command_in_time_ends_the_session(tmp_path: Path) -> None:
     assert not rig.model.running
     assert rig.summary[-1] == NOTHING_HEARD
     assert rig.model.eyes.name == "done"
-    # A command now is too late: it needs a new wake.
+    # A command now is too late: it needs a new wake. The close tone plays
+    # first, and the listener is held while it does.
+    rig.frames(2.0)
     rig.model.feed([turn("echo", 2)])
     rig.frames(0.5)
     assert rig.agents == []
@@ -437,8 +436,9 @@ def test_the_router_keeps_the_listeners_session_and_closes_it_at_the_end(
     assert not rig.model.running
     assert runner.sessions[-1] == listener_session_close_argv()
     assert runner.sessions.count(listener_session_close_argv()) == 1
-    # None of these are among the commands a screen ran.
-    assert runner.calls == []
+    # None of these are among the commands a screen ran; the close tone's
+    # hold is the only one.
+    assert [call for call in runner.calls if "hold" not in call] == []
 
 
 def test_the_router_renews_the_listeners_session_while_its_agent_runs(
@@ -491,7 +491,7 @@ def test_no_rules_is_trouble(tmp_path: Path) -> None:
     assert face.summary.lines[-1].text == NO_RULES
 
 
-# --- the session: levels, keywords, confirmations, listening --------------------
+# --- the session: levels, keywords, tones, listening --------------------
 
 SESSION_ROUTES = """
 [[routes]]
@@ -507,14 +507,11 @@ mode = "forecast"
 command = "time"
 agent = "time"
 """
-QUESTION = "Shall I look that up?"
-# Long enough for the fake voice's clip to be spoken: nothing is heard over it.
-ASKED = 5.0
-CONFIRM_ENTRY = f"""
+# An agent the owner had asked to be confirmed first: it now starts at once.
+CAMERA_LIKE = """
 [[agents]]
 name = "weather"
-confirm_entry = true
-confirm_entry_question = "{QUESTION}"
+listening = true
 """
 NOT_LISTENING = """
 [[agents]]
@@ -666,7 +663,8 @@ def test_cancel_during_an_agent_ends_it_and_listens_again(tmp_path: Path) -> Non
     agent = rig.agents[0]
     assert isinstance(agent, SlowAgent) and agent.started
     assert rig.place == ("agents", "weather", "running")
-    rig.frames(1.0)
+    # The heard tone has played, and the listener is not held any more.
+    rig.frames(1.5)
     rig.say("okay, cancel")
     assert agent.cancelled
     assert rig.router.agent is None
@@ -713,74 +711,17 @@ def test_an_agent_that_is_not_listening_does_not_hear_cancel(tmp_path: Path) -> 
     assert rig.model.context.config.agent("time").listening
 
 
-def test_a_confirmation_on_the_way_in_starts_the_agent_only_on_yes(
+def test_a_command_plays_the_heard_tone_and_starts_the_agent_at_once(
     tmp_path: Path,
 ) -> None:
-    rig = SessionRig(tmp_path, CONFIRM_ENTRY)
+    rig = SessionRig(tmp_path, CAMERA_LIKE)
     rig.wake()
     rig.say("weather")
-    # The question is asked at the node, and the agent has not started.
-    assert rig.place == ("agents", "weather", "confirming")
-    assert rig.spoken() == [QUESTION]
-    assert QUESTION in rig.summary
-    assert rig.agents == []
-    rig.frames(ASKED)
-    rig.say("you betcha")
+    # Nothing is asked first: the agent runs, and the heard tone says so.
     assert len(rig.agents) == 1 and rig.agents[0].started
     assert rig.place == ("agents", "weather", "running")
-    assert rig.summary[-2] == ROUTED.format(agent="weather")
-    # It was asked once.
-    assert rig.spoken() == [QUESTION]
-
-
-def test_a_no_returns_to_the_agents_level(tmp_path: Path) -> None:
-    rig = SessionRig(tmp_path, CONFIRM_ENTRY)
-    rig.wake()
-    rig.say("weather")
-    rig.frames(ASKED)
-    rig.say("nope")
-    assert rig.agents == []
-    assert rig.place == ("agents", "", "wake")
-    assert rig.summary[-2] == NOT_CONFIRMED.format(agent="weather")
-    assert rig.summary[-1].startswith("Listening for a command")
-    # The time agent asks nothing: it starts at once.
-    rig.say("time")
-    assert len(rig.agents) == 1
-    assert rig.place == ("agents", "time", "running")
-
-
-def test_the_confirmation_window_without_an_answer_returns_to_the_agents_level(
-    tmp_path: Path,
-) -> None:
-    rig = SessionRig(tmp_path, CONFIRM_ENTRY)
-    rig.wake()
-    rig.say("weather")
-    rig.frames(ASKED)
-    rig.say("hmm, let me think")
-    assert rig.place == ("agents", "weather", "confirming")
-    rig.frames(CONFIRM_SECONDS + 3.0)
-    assert rig.agents == []
-    assert rig.place == ("agents", "", "wake")
-    assert NO_ANSWER.format(agent="weather") in rig.summary
-    assert rig.model.running
-    # And the idle wait again with no command ends the session.
-    for _ in range(round((IDLE_SECONDS + 0.5) / FRAME)):
-        if not rig.model.running:
-            break
-        rig.frames(FRAME)
-    assert not rig.model.running
-    assert rig.summary[-1] == NOTHING_HEARD
-
-
-def test_cancel_answers_a_confirmation_no(tmp_path: Path) -> None:
-    rig = SessionRig(tmp_path, CONFIRM_ENTRY)
-    rig.wake()
-    rig.say("weather")
-    rig.frames(ASKED)
-    rig.say("cancel")
-    assert rig.agents == []
-    assert rig.place == ("agents", "", "wake")
-    assert rig.model.running
+    assert [chime.verb for chime in rig.model.context.chimes] == ["heard"]
+    assert rig.spoken() == []
 
 
 def test_the_position_follows_one_session_from_the_root_and_back(
@@ -807,39 +748,6 @@ def test_the_position_follows_one_session_from_the_root_and_back(
     assert launch.mode == "forecast"
     assert launch.transcript == "give me the forecast"
     assert 'rule 2: "forecast" -> weather agent (forecast)' in rig.detail[1]
-
-
-def test_an_agent_asking_before_its_request_is_heard_though_not_listening(
-    tmp_path: Path,
-) -> None:
-    class Asks(FakeAgent):
-        def __init__(self) -> None:
-            super().__init__(frames=10_000)
-            self.outcome: str | None = None
-            self.confirmation: Any = None
-
-        def start(self, face: FaceContext) -> None:
-            self.started = True
-            self.confirmation = face.confirm("This may cost money. Go on?")
-
-        def tick(self, face: FaceContext) -> None:
-            if self.confirmation.done:
-                self.outcome = self.confirmation.outcome
-                self.done = True
-            else:
-                self.confirmation.tick(face)
-
-    rig = SessionRig(tmp_path, NOT_LISTENING)
-    asks = Asks()
-    rig.defs["weather"] = FakeAgentDef("weather", lambda: asks)
-    rig.wake()
-    rig.say("weather")
-    rig.frames(ASKED)
-    assert rig.model.context.confirming
-    rig.say("sure")
-    rig.frames(0.5)
-    assert asks.outcome == "yes"
-    assert not rig.model.running
 
 
 # --- the routing cascade (IS-17) ------------------------------------------------

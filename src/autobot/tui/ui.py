@@ -202,6 +202,8 @@ class Glyphs:
     panel_vertical: str = "|"
     # Whether block letters (the banner) can be drawn.
     block_art: bool = False
+    # The four arrow keys, for a key bar: the configuration board's "Move".
+    arrows: str = "Arrows"
 
     @classmethod
     def unicode(cls) -> Glyphs:
@@ -209,6 +211,7 @@ class Glyphs:
             *("╔", "╗", "╚", "╝", "═", "║", "─", "█", "░", "▌", "►", "●", "↑↓"),
             *("┌", "┐", "└", "┘", "│"),
             block_art=True,
+            arrows="←↑↓→",
         )
 
     @classmethod

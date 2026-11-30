@@ -43,15 +43,17 @@ def test_a_device_index_is_written_as_a_number() -> None:
 def test_a_string_is_escaped() -> None:
     assert format_value('say "hi"\\now') == '"say \\"hi\\"\\\\now"'
     new = apply_changes(
-        CONFIG_TEXT, [Change("ack", "text", 'He said "yes" # not a comment')]
+        CONFIG_TEXT, [Change("host", "nuc_hostname", 'He said "yes" # not a comment')]
     )
-    assert tomllib.loads(new)["ack"]["text"] == 'He said "yes" # not a comment'
+    assert tomllib.loads(new)["host"]["nuc_hostname"] == 'He said "yes" # not a comment'
 
 
 def test_a_value_holding_a_hash_is_replaced_whole() -> None:
-    text = CONFIG_TEXT.replace('text = "Yes?"', 'text = "Yes # really"  # the reply')
-    new = apply_changes(text, [Change("ack", "text", "Hello")])
-    assert 'text = "Hello"  # the reply' in new
+    text = CONFIG_TEXT.replace(
+        'nuc_hostname = "nuc"', 'nuc_hostname = "nuc # really"  # the reply'
+    )
+    new = apply_changes(text, [Change("host", "nuc_hostname", "Hello")])
+    assert 'nuc_hostname = "Hello"  # the reply' in new
 
 
 def test_several_changes_are_one_write() -> None:
@@ -88,9 +90,9 @@ def test_a_missing_table_is_added() -> None:
 
 def test_the_right_entry_of_an_array_of_tables_is_edited() -> None:
     text = CONFIG_TEXT.replace(
-        "[ack]",
+        "[tones]",
         '[[wake_phrases]]\nphrase = "second"\nkind = "text_match"\n'
-        'threshold = 0.4\ntarget = "ack"\n\n[ack]',
+        'threshold = 0.4\ntarget = "ack"\n\n[tones]',
     )
     new = apply_changes(text, [Change("wake_phrases", "threshold", 0.9, 1)])
     phrases = tomllib.loads(new)["wake_phrases"]
@@ -110,9 +112,9 @@ def test_an_invalid_result_is_refused() -> None:
 
 
 def test_a_value_the_editor_cannot_rewrite_is_refused() -> None:
-    text = CONFIG_TEXT.replace('text = "Yes?"', "text = '''Yes?'''")
+    text = CONFIG_TEXT.replace('nuc_hostname = "nuc"', "nuc_hostname = '''nuc'''")
     with pytest.raises(ConfigEditError, match="edit the config file by hand"):
-        apply_changes(text, [Change("ack", "text", "Hello")])
+        apply_changes(text, [Change("host", "nuc_hostname", "Hello")])
 
 
 def test_an_edit_that_would_disturb_other_data_is_refused() -> None:
@@ -125,10 +127,11 @@ def test_an_edit_that_would_disturb_other_data_is_refused() -> None:
 
 def test_a_key_line_inside_another_keys_multi_line_string_is_skipped() -> None:
     text = CONFIG_TEXT.replace(
-        'text = "Yes?"', 'text = """\ntheme = "decoy"\n"""  # the reply'
+        'nuc_hostname = "nuc"',
+        'nuc_hostname = """\ntheme = "decoy"\n"""  # the reply',
     )
     new = apply_changes(text, [Change("tui", "theme", "dark")])
-    assert tomllib.loads(new)["ack"] == {"text": 'theme = "decoy"\n'}
+    assert tomllib.loads(new)["host"] == {"nuc_hostname": 'theme = "decoy"\n'}
     assert tomllib.loads(new)["tui"] == {"theme": "dark"}
     assert new == text.replace('theme = "light"', 'theme = "dark"')
 
@@ -168,9 +171,9 @@ def test_the_store_re_reads_the_file_before_each_write(tmp_path: Path) -> None:
     store = ConfigStore(path)
     store.load()
     # Someone edits the file by hand while the interface is open.
-    path.write_text(CONFIG_TEXT.replace('"Yes?"', '"Hello"'), encoding="utf-8")
+    path.write_text(CONFIG_TEXT.replace('"blip"', '"zap"'), encoding="utf-8")
     config = store.update(Change("host", "nuc_hostname", "branch"))
-    assert (config.ack.text, config.host.nuc_hostname) == ("Hello", "branch")
+    assert (config.tones.sound, config.host.nuc_hostname) == ("zap", "branch")
 
 
 def test_a_missing_file_is_a_config_error(tmp_path: Path) -> None:
@@ -229,9 +232,9 @@ def test_the_real_config_file_round_trips() -> None:
 
 AGENTS = """
 [words]
-# The words that answer yes.
-yes = ["yes", "sure"]  # a short list
-no = ["no"]
+# The words that go home.
+home = ["go back", "go home"]  # a short list
+actions = ["cancel"]
 
 [[agents]]
 name = "echo"
@@ -244,8 +247,8 @@ listening = true
 
 [[agents]]
 name = "weather"
-# Off until the owner turns it on.
-confirm_entry = false
+# On until the owner turns it off.
+listening = true
 zip_code = ""
 """
 PROMPT = "You are autobot.\nAnswer in two parts.\nReply with JSON."
@@ -295,9 +298,11 @@ def test_a_multi_line_value_is_replaced_by_a_one_line_one_and_back() -> None:
 
 
 def test_a_multi_line_string_closed_on_its_first_line_is_replaced() -> None:
-    text = CONFIG_TEXT.replace('text = "Yes?"', 'text = """Yes?"""  # the reply')
-    new = apply_changes(text, [Change("ack", "text", "Hello")])
-    assert 'text = "Hello"  # the reply' in new
+    text = CONFIG_TEXT.replace(
+        'nuc_hostname = "nuc"', 'nuc_hostname = """nuc"""  # the reply'
+    )
+    new = apply_changes(text, [Change("host", "nuc_hostname", "Hello")])
+    assert 'nuc_hostname = "Hello"  # the reply' in new
 
 
 @pytest.mark.parametrize(
@@ -325,10 +330,10 @@ def test_a_list_is_written_as_a_one_line_array() -> None:
     assert format_value([]) == "[]"
     assert format_value(['say "hi"', "don't"]) == '["say \\"hi\\"", "don\'t"]'
     text = agents_text()
-    new = apply_changes(text, [Change("words", "yes", ["yes", "yeah"])])
-    assert 'yes = ["yes", "yeah"]  # a short list\n' in new
+    new = apply_changes(text, [Change("words", "home", ["go back", "home"])])
+    assert 'home = ["go back", "home"]  # a short list\n' in new
     assert comments(new) == comments(text)
-    assert config_of(new).words.yes == ("yes", "yeah")
+    assert config_of(new).words.home == ("go back", "home")
 
 
 def test_a_list_is_added_to_a_file_without_its_table() -> None:
@@ -339,14 +344,14 @@ def test_a_list_is_added_to_a_file_without_its_table() -> None:
 
 def test_a_bool_is_toggled_in_the_third_agents_entry() -> None:
     text = agents_text()
-    new = apply_changes(text, [Change("agents", "confirm_entry", True, 2)])
+    new = apply_changes(text, [Change("agents", "listening", False, 2)])
     changed = [
         (old, now)
         for old, now in zip(text.splitlines(), new.splitlines(), strict=True)
         if old != now
     ]
-    assert changed == [("confirm_entry = false", "confirm_entry = true")]
-    assert config_of(new).agent("weather").confirm_entry
+    assert changed == [("listening = true", "listening = false")]
+    assert not config_of(new).agent("weather").listening
 
 
 def test_a_missing_key_is_added_after_a_multi_line_string() -> None:
@@ -370,7 +375,7 @@ def test_the_real_config_files_agents_and_words_round_trip() -> None:
             Change("agents", "prompt", PROMPT, 1),
             Change("agents", "zip_code", "43215", 2),
             Change("agents", "commands", "make one\nmake two\n", 4),
-            Change("words", "yes", ["yes", "yeah", "roger"]),
+            Change("words", "home", ["go back", "go home", "home"]),
         ],
     )
     assert comments(new) == comments(text)
@@ -378,5 +383,5 @@ def test_the_real_config_files_agents_and_words_round_trip() -> None:
     assert config.agent("question").prompt == PROMPT
     assert config.agent("weather").zip_code == "43215"
     assert config.agent("camera").commands == "make one\nmake two\n"
-    assert config.words.yes == ("yes", "yeah", "roger")
+    assert config.words.home == ("go back", "go home", "home")
     assert config.agent("introduce") == config_of(text).agent("introduce")

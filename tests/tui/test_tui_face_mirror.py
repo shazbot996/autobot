@@ -81,7 +81,6 @@ def test_the_daemons_events_build_what_the_screen_draws(tmp_path: Path) -> None:
                     "key": "reflex:quiet",
                     "label": "stop talking",
                     "action": "quiet",
-                    "asks": True,
                     "disabled": True,
                     "heard": True,
                 },
@@ -116,7 +115,7 @@ def test_the_daemons_events_build_what_the_screen_draws(tmp_path: Path) -> None:
         "quiet",
         "stop talking",
     )
-    assert quiet.asks_first and quiet.disabled and quiet.heard
+    assert quiet.disabled and quiet.heard
 
 
 def test_the_ears_and_a_skill_not_heard_now_are_mirrored(tmp_path: Path) -> None:

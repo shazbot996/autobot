@@ -200,5 +200,8 @@ def test_the_shipped_file_has_every_agent_and_a_core_one() -> None:
     read = nuc_config.read(SHIPPED)
     assert read.agent("mother") is not None
     names = [agent.name for agent in render.route_agents(read)]
-    assert "mother" not in names and {"weather", "question", "time"} <= set(names)
+    assert "mother" not in names and {"weather", "time"} <= set(names)
+    # The question agent has no rule: Mother hands off to it, no tier routes to it.
+    assert "question" not in names
+    assert [agent.name for agent in render.handoff_agents(read)] == ["question"]
     assert all(agent.commands for agent in render.route_agents(read))

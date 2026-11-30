@@ -1,7 +1,7 @@
 """Mother, the core agent, on the local language model (IS-19, IS-20, IS-21, MO-1). No drawing.
 
 Mother is the part of autobot the owner talks with: Tier 2. autobot himself,
-Tier 1, is the wake word, the reflexes, the commands and every confirmation
+Tier 1, is the wake word, the reflexes, the commands and the tones
 (MO-2). `mother` is the one agent in the role of core agent, which is why
 the class keeps the name `Core`. She is reached two ways:
 
@@ -19,9 +19,8 @@ in her definition.
 
 **Her voice.** Everything she says is spoken as her definition's persona,
 `mother` (MO-7): her answers from any model of her chain, her chain's
-spoken line, and the answer of an agent she handed to. What is control
-stays autobot's: a confirmation asked during her handoff goes through
-`FaceContext.confirm`, and is spoken as `reflex`.
+spoken line, and the answer of an agent she handed to. A handoff is never
+confirmed first: she asks the agent at once.
 
 **Her first word.** The time from the end of the owner's speech
 (`FaceContext.speech_ended_at`) to the start of her first sentence is
@@ -70,7 +69,7 @@ the model's context, `[server] llm_context` less a margin for the reply.
    listens for `[server] core_listen_seconds`, and when that time passes
    with nothing said, the session ends.
    The wait is measured on the session's clock (`FaceContext.session_clock`),
-   as the router's and every confirmation's are (EC-9).
+   as the router's is (EC-9).
 
 **Her voice, on the server.** With `[server] tts_enabled` on and the
 server's `tts` job ready, an answer's sentences are sent to the server to be
@@ -114,7 +113,6 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from autobot.agents.base import Launch
-from autobot.agents.confirm import Confirmation
 from autobot.agents.gemini import ChatAnswer, Model, ModelError, Token
 from autobot.agents.local_model import Cancelled
 from autobot.agents.models import (
@@ -151,9 +149,7 @@ from autobot.tui.face import FaceContext
 from autobot.tui.face_reactions import ReactionSet
 from autobot.tui.runner import FunctionTask
 
-type Stage = Literal[
-    "thinking", "confirming", "handoff", "tools", "listening", "closing", "done"
-]
+type Stage = Literal["thinking", "handoff", "tools", "listening", "closing", "done"]
 
 THINKING = "Thinking..."
 LISTENING = "Go on: I'm listening."
@@ -173,7 +169,6 @@ REACHED_BY_COMMAND = "reached by the mother command"
 REACHED_BY_FALL_THROUGH = "reached by fall-through"
 ANSWERED_BY = "answered by the {kind} model{name}"
 HANDOFF_CUE = "Asking the {agent} agent..."
-NOT_CONFIRMED = "Okay: I did not ask the {agent} agent."
 TOO_MANY_ROUNDS = "the model asked for tools more than {rounds} times in one turn"
 NO_TOOL = "error: there is no tool named {name}"
 TOOL_FAILED = "error: {reason}"
@@ -186,7 +181,6 @@ WAITING_ON: Mapping[str, str] = {
     MODEL_GEMINI: "Gemini",
 }
 WAITING_TOOL = "a tool"
-WAITING_ANSWER = "your answer"
 WAITING_OWNER = "you"
 
 # How long the owner must have paused before what was heard is taken as the
@@ -513,7 +507,6 @@ class Core:
         self._waiting: deque[Speaker] = deque()
         self._speaking: Speaker | None = None
         self._rounds = 0
-        self._confirmation: Confirmation | None = None
         self._handoff: tuple[AgentConfig, str] | None = None
         # True once the handed-off answer has come and is being spoken.
         self._handed = False
@@ -556,8 +549,6 @@ class Core:
             return "" if self._end is not None else WAITING_ON.get(self._asking, "")
         if self.stage == "tools":
             return WAITING_TOOL
-        if self.stage == "confirming":
-            return WAITING_ANSWER
         if self.stage == "handoff":
             if self._handed or self._handoff is None:
                 return ""
@@ -583,8 +574,6 @@ class Core:
             return
         if self.stage == "thinking":
             self._answering(face)
-        elif self.stage == "confirming":
-            self._confirming(face)
         elif self.stage == "handoff":
             self._handing_off(face)
         elif self.stage == "tools":
@@ -1025,28 +1014,7 @@ class Core:
         face.summary.add(HANDOFF_CUE.format(agent=target.name))
         face.react("working")
         self._handoff = (target, query)
-        if target.confirm_request:
-            self.stage = "confirming"
-            self._confirmation = face.confirm(target.confirm_request_question)
-            self._confirming(face)
-            return
         self._send_handoff(face)
-
-    def _confirming(self, face: FaceContext) -> None:
-        confirmation = self._confirmation
-        assert confirmation is not None and self._handoff is not None
-        confirmation.tick(face)
-        if not confirmation.done:
-            return
-        self._confirmation = None
-        if confirmation.outcome == "yes":
-            face.react("working")
-            self._send_handoff(face)
-            return
-        target, _query = self._handoff
-        self._handoff = None
-        face.summary.add(NOT_CONFIRMED.format(agent=target.name))
-        self._listen(face)
 
     def _send_handoff(self, face: FaceContext) -> None:
         assert self._handoff is not None

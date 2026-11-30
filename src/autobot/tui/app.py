@@ -943,24 +943,63 @@ class App:
         return rect.inset(1, 2)
 
     def message(self, title: str, lines: Sequence[str]) -> None:
-        """Show `lines` until Enter or Esc."""
+        """Show `lines` until Enter or Esc.
+
+        When they do not all fit the terminal, Up, Down, PgUp, PgDn, Home
+        and End scroll them, and the footer says so: nothing is cut off.
+        """
         footer = "Enter: OK"
-        width = max([len(title) + 4, len(footer), *(len(line) for line in lines)])
+        more = "Enter: OK   Up, Down: more ({first}-{last} of {count})"
+        width = max(
+            [len(title) + 4, len(more) + 2, *(len(line) for line in lines)]
+            if lines
+            else [len(title) + 4, len(footer)]
+        )
+        top = 0
+        visible = len(lines)
 
         def overlay(canvas: Canvas) -> None:
+            nonlocal top, visible
             inside = self._dialog(canvas, title, len(lines) + 2, width)
-            for row, line in enumerate(lines):
+            visible = max(1, inside.height - 2)
+            top = max(0, min(top, len(lines) - visible))
+            for row, line in enumerate(lines[top : top + visible]):
                 canvas.put_in(
                     inside, row, 0, fit(line, inside.width), canvas.theme.dialog
                 )
+            shown = footer
+            if len(lines) > visible:
+                shown = more.format(
+                    first=top + 1, last=min(len(lines), top + visible), count=len(lines)
+                )
             canvas.put_in(
-                inside, inside.height - 1, 0, footer, canvas.theme.dialog_selected
+                inside,
+                inside.height - 1,
+                0,
+                fit(shown, inside.width),
+                canvas.theme.dialog_selected,
             )
 
         while True:
             key = self.frame(overlay)
-            if key in (*KEYS_ENTER, KEY_ESC, KEY_QUIT, ord(" ")):
+            if key in (*KEYS_ENTER, KEY_ESC, KEY_QUIT):
                 return
+            page = max(1, visible - 1)
+            if key in (curses.KEY_DOWN, ord("j")):
+                top += 1
+            elif key in (curses.KEY_UP, ord("k")):
+                top = max(0, top - 1)
+            elif key in (curses.KEY_NPAGE, ord(" ")):
+                # Space leaves a message that fits, as it always has.
+                if len(lines) <= visible:
+                    return
+                top += page
+            elif key == curses.KEY_PPAGE:
+                top = max(0, top - page)
+            elif key == curses.KEY_HOME:
+                top = 0
+            elif key == curses.KEY_END:
+                top = len(lines)
 
     def confirm(
         self, title: str, lines: Sequence[str], *, default: bool = False

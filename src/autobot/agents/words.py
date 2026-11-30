@@ -1,10 +1,9 @@
-"""The shared words: global action keywords and the words that answer. No drawing.
+"""The shared words: the global action keywords and the home words. No drawing.
 
 The `[words]` table of `config/autobot.toml` (`autobot.config.WordsConfig`)
-holds four lists every agent shares: the words that answer a confirmation
-yes, the words that answer it no (AG-13), the global action keywords,
-which act at any level of the tree and are tried before the rules (AG-14),
-and the home words, which end the session and take the screen home.
+holds two lists every agent shares: the global action keywords, which act
+at any level of the tree and are tried before the rules (AG-14), and the
+home words, which end the session and take the screen home.
 
 A home word counts only when it is all that was said ("go back", "Go
 back."), so that a sentence to Mother that holds the words ("go back to

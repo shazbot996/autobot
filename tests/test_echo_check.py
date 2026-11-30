@@ -42,8 +42,8 @@ from autobot.echo_check import (
 RATE = 16000
 WAKES = ["autobot"]
 REFLEXES = (
-    ReflexConfig("cancel", "cancel", True, "Cancel everything?"),
-    ReflexConfig("stop talking", "quiet", True, "Stop talking?"),
+    ReflexConfig("cancel", "cancel"),
+    ReflexConfig("stop talking", "quiet"),
 )
 
 

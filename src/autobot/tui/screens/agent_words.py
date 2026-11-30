@@ -1,14 +1,13 @@
-"""The Word lists screen: the yes words, the no words, the action keywords, the home words.
+"""The Word lists screen: the action keywords and the home words.
 
 The `[words]` table of `config/autobot.toml` (`autobot.config.WordsConfig`)
-holds four lists every agent shares: the words that answer a confirmation
-yes, the words that answer it no (AG-13), the global action keywords,
-which act at every level of the tree and are tried before the rules (AG-14),
-and the home words, which said alone end the session and go home.
-This screen shows the four lists, edits one as a line of words separated by
+holds two lists every agent shares: the global action keywords, which act
+at every level of the tree and are tried before the rules (AG-14), and the
+home words, which said alone end the session and go home. There are no yes
+or no words: autobot never asks for a confirmation.
+This screen shows the two lists, edits one as a line of words separated by
 commas, and tries a typed sentence against them, as a session would hear it
-(`autobot.agents.words`, `autobot.agents.confirm`). A word stands in one
-list only. Every change is written to the config file (TS-10).
+(`autobot.agents.words`). A word stands in one list only. Every change is written to the config file (TS-10).
 
 The splitting and the checking of a typed list do no drawing.
 """
@@ -17,7 +16,6 @@ from __future__ import annotations
 
 from functools import partial
 
-from autobot.agents.confirm import Answer, answer
 from autobot.agents.words import match_word, said_alone
 from autobot.config import WordsConfig
 from autobot.tui.app import MenuView
@@ -29,21 +27,17 @@ TABLE = "words"
 # Each list: its key in the `[words]` table, its menu label, and what one of
 # its words is called in a sentence.
 LISTS: tuple[tuple[str, str, str], ...] = (
-    ("yes", "Yes words", "a yes word"),
-    ("no", "No words", "a no word"),
     ("actions", "Global action keywords", "a global action keyword"),
     ("home", "Home words", "a home word"),
 )
 NAMES = {key: name for key, _, name in LISTS}
 HINTS = {
-    "yes": "The words that answer a confirmation yes; Enter changes the list",
-    "no": "The words that answer a confirmation no; Enter changes the list",
     "actions": "The words that act at every level, as cancel; Enter changes the list",
     "home": "Said alone, they end the session and go home; Enter changes the list",
 }
 EMPTY = "type at least one word, with commas between words"
 NOT_TRIED = "(type a sentence to see which list it hits)"
-NO_MATCH = "in no list: it answers nothing and leaves nothing"
+NO_MATCH = "in no list: it leaves nothing"
 
 
 def split_words(text: str) -> list[str]:
@@ -79,8 +73,7 @@ def describe(sentence: str, words: WordsConfig) -> str:
     """Which list `sentence` hits, in one line, as a session would hear it.
 
     A home word said alone is tried first, as the router does; then the
-    global action keywords, then the no words, then the yes words, as
-    `autobot.agents.confirm.answer` does.
+    global action keywords.
     """
     home = said_alone(sentence, words.home)
     if home is not None:
@@ -88,11 +81,6 @@ def describe(sentence: str, words: WordsConfig) -> str:
     action = match_word(sentence, words.actions)
     if action is not None:
         return f'global action keyword "{action}": leaves what runs'
-    said = answer(sentence, words)
-    if said is Answer.NO:
-        return f'no word "{match_word(sentence, words.no)}": answers no'
-    if said is Answer.YES:
-        return f'yes word "{match_word(sentence, words.yes)}": answers yes'
     return NO_MATCH
 
 
@@ -138,9 +126,8 @@ class WordListsScreen(MenuView):
 
     def facts(self) -> list[tuple[str, str, str]]:
         return [
-            ("Yes words", "answer a confirmation yes", "value"),
-            ("No words", "answer a confirmation no", "value"),
             ("Action keywords", "act at every level, tried before the rules", "value"),
+            ("Home words", "said alone, end the session and go home", "value"),
             ("A word", "stands in one list only", "value"),
         ]
 
@@ -174,7 +161,7 @@ class WordListsScreen(MenuView):
                 "A word counts where it stands as whole words in what is heard.",
                 "normal",
             ),
-            ("Home words alone first, then action keywords, no, yes.", "dim"),
+            ("Home words alone first, then the action keywords.", "dim"),
         ]
         if self.tried:
             lines.append((f'Tried: "{self.tried}"', "normal"))

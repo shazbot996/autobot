@@ -17,8 +17,7 @@ the playing field. While no agent runs, the playing field is titled **Map**
 and shows the agent tree (`autobot.agents.tree`) with the protagonist, a
 mini-autobot with the face's own eyes, at its centre: the map slides under
 him as the session moves (`autobot.tui.tree_game`), the box he is at or
-heading for is drawn in the theme's green, and a confirmation's question is
-written under the node it is asked at. While an agent runs the playing
+heading for is drawn in the theme's green. While an agent runs the playing
 field is that agent's running view, titled with its name: the detail it
 lays out. The view stays after the agent ends for the agent's own
 `linger_seconds`, until the session's screen goes home, or until the next
@@ -38,12 +37,11 @@ a reflex's alike, and the Skills panel stays as it is. When she ends, the
 eyes and the map are back.
 
 The skills panel stays while an agent runs. It lists the configured
-reflexes, each marked ` ?` when it asks first, and under `Always` the
+reflexes, and under `Always` the
 Cancel skill, the global action keywords (AG-14); a skill something has
 switched off is drawn dim, with an `x` for its mark. Under them is the
 reflex heard last (edge control plane spec EC-19): its recognition time,
-its open confirmation with the seconds left of its window, and one line
-for each row over its EC-16 budget. A barge-in, a cancel and an aside each
+and one line for each row over its EC-16 budget. A barge-in, a cancel and an aside each
 set a mark over the protagonist's head, beside their line in the summary.
 
 The app's message line and key bar stay below the frame. Up, Down, PgUp,
@@ -82,7 +80,6 @@ from autobot.tui.face_mirror import FaceMirror
 from autobot.tui.face_mother import HEADER, NUMBER_WIDTH, circle, printout
 from autobot.tui.face_reactions import draw_eyes
 from autobot.tui.tree_game import (
-    PHASE_CONFIRMING,
     PHASE_LISTENING,
     PHASE_RUNNING,
     PROTAGONIST_ROWS,
@@ -114,8 +111,6 @@ SKILLS_MAX_WIDTH = 28
 # A disabled skill's mark, and the word its row ends in where it fits.
 SKILL_OFF_MARK = "x"
 SKILL_OFF = "off"
-# What a reflex that asks first has after its phrase (EC-9).
-SKILL_ASKS = " ?"
 # The last row when even the skills do not all fit.
 SKILLS_MORE = "+{count} more"
 # The upper band is a third of the body, and never fewer rows than this.
@@ -147,12 +142,12 @@ def draw_bar(canvas: Canvas, y: int, x: int, meter: Bar) -> None:
 
 
 def skill_row(skill: Skill, bullet: str, width: int) -> str:
-    """A skill's row: its mark, its label, ` ?` when it asks first, `off` at the end.
+    """A skill's row: its mark, its label, and `off` at the end.
 
     `off` is there only where the row has room for it.
     """
     mark = SKILL_OFF_MARK if skill.disabled else bullet
-    text = f"{mark} {skill.label}{SKILL_ASKS if skill.asks_first else ''}"
+    text = f"{mark} {skill.label}"
     if skill.disabled and len(text) + 1 + len(SKILL_OFF) <= width:
         return text.ljust(width - len(SKILL_OFF)) + SKILL_OFF
     return fit(text, width)
@@ -431,9 +426,8 @@ class FaceScreen(View):
         skill whose words said alone are not heard now dim too, the skill of
         the reflex heard in the accent. Under them, in the warning colour,
         why autobot does not hear a word said alone now, then the reflex heard
-        last (EC-19): its recognition time, its open confirmation with the
-        seconds left of its window, and each row over its EC-16 budget, in
-        the warning colour.
+        last (EC-19): its recognition time and each row over its EC-16
+        budget, in the warning colour.
         """
         theme = canvas.theme
         inside = canvas.panel(rect, SKILLS, title_attr=theme.heading)
@@ -551,19 +545,6 @@ class FaceScreen(View):
         mark = game.tier_mark()
         if mark and node is not None:
             put(picture.boxes[node].y - 1, picture.boxes[node].x, mark, theme.accent)
-        # A confirmation's question, under the node it is asked at (AG-13).
-        if position.phase == PHASE_CONFIRMING and node is not None and position.node:
-            question = self.app.config.agent(position.node).confirm_entry_question
-            text = fit(question, inside.width)
-            row = picture.boxes[node].bottom - top
-            if 0 <= row < inside.height:
-                canvas.put_in(
-                    inside,
-                    row,
-                    max(0, (inside.width - len(text)) // 2),
-                    text,
-                    theme.warning,
-                )
         # The protagonist stands over the centre cell, on top of the box.
         eyes = draw_protagonist(self.model.pose(), canvas.glyphs)
         centre_row, centre_col = inside.height // 2, inside.width // 2

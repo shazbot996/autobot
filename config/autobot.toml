@@ -62,6 +62,7 @@ model = ""
 # and recommends one. For "text_match" use 0.5. For "sherpa_kws" 0.5 is
 # sherpa-onnx's own default, and the value does little until it is high.
 threshold = 0.5
+# What a wake does: "ack" plays the open tone of [tones] on the speaker.
 target = "ack"
 
 # Agent routing. The wake phrase only wakes autobot; the face then listens
@@ -70,7 +71,9 @@ target = "ack"
 # back" runs the echo). Rules are tried in this order, and the first that
 # matches wins. A command is heard only through a "text_match" wake phrase's
 # transcripts. The agents: "mother", "echo", "question", "weather", "time",
-# "camera" and "introduce", each defined by an [[agents]] table below. A rule may carry
+# "camera" and "introduce", each defined by an [[agents]] table below. The
+# question agent has no rule, so it is not on the map: what no rule takes
+# goes to Mother, and she hands a hard question to it. A rule may carry
 # a `mode`, a word the agent receives with the command: two rules to one agent
 # are aliases, and the mode is what differs ("forecast" opens the weather
 # agent on the days ahead). A rule may also carry `examples`, phrases that
@@ -81,10 +84,6 @@ target = "ack"
 [[routes]]
 command = "mother"
 agent = "mother"
-
-[[routes]]
-command = "question"
-agent = "question"
 
 [[routes]]
 command = "weather"
@@ -115,9 +114,7 @@ agent = "introduce"
 command = "echo"
 agent = "echo"
 
-# The shared word lists. Any word of `yes` answers a confirmation yes and any
-# word of `no` answers it no; a word that is in neither counts for nothing.
-# `actions` are the global action keywords, heard at every step of a session
+# The shared word lists. `actions` are the global action keywords, heard at every step of a session
 # before the rules: "cancel" leaves whatever runs and goes back one level of
 # the tree. `home` are the home words: said alone, at any step of a session
 # (Mother's included), they end the session and take the screen home to the
@@ -127,19 +124,13 @@ agent = "echo"
 # speech too. A word stands in one list only. The Word lists screen edits
 # these.
 [words]
-yes = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "affirmative", "go ahead", "you bet", "you betcha", "do it", "absolutely", "please do"]
-no = ["no", "nope", "nah", "no way", "negative", "stop", "don't", "never mind"]
 actions = ["cancel"]
 home = ["go back", "go home"]
 
-# The shared timings of a session, in seconds, each above 0 and at most 60.
-# Every confirmation (a reflex's, a route's, an agent's) waits the same
-# `confirm_seconds` for its answer, counted from when its question has been
-# spoken; a change here changes them all at once. `idle_seconds` is how long
-# the session listens for a command before it ends, tuned apart from the
-# confirmation window.
+# The shared timing of a session, in seconds, above 0 and at most 60:
+# `idle_seconds` is how long the session listens for a command before it
+# ends.
 [session]
-confirm_seconds = 5.0
 idle_seconds = 5.0
 
 # The reflexes: the wake phrase followed by a reflex's `phrase`, said alone
@@ -149,48 +140,35 @@ idle_seconds = 5.0
 # actions are built in: "cancel" (end the session and everything in flight),
 # "progress" (say what the session is doing), "quiet" (stop speaking and drop
 # what was queued; the session goes on listening), "repeat" (say the last
-# spoken summary again) and "server" (say the inference server's state). With
-# `confirm` on, the reflex first asks its `confirm_question`, answered by the
-# [words] yes and no words within [session] confirm_seconds. A phrase stands
-# once only and may not be a [[routes]] command.
+# spoken summary again) and "server" (say the inference server's state). A
+# reflex never asks first: it plays the heard tone of [tones] and acts. A
+# phrase stands once only and may not be a [[routes]] command.
 [[reflexes]]
 phrase = "cancel"
 action = "cancel"
-confirm = true
-confirm_question = "Cancel everything?"
 
 [[reflexes]]
 phrase = "check progress"
 action = "progress"
-confirm = true
-confirm_question = "Check progress?"
 
 [[reflexes]]
 phrase = "stop talking"
 action = "quiet"
-confirm = true
-confirm_question = "Stop talking?"
 
 [[reflexes]]
 phrase = "repeat that"
 action = "repeat"
-confirm = true
-confirm_question = "Repeat that?"
 
 [[reflexes]]
 phrase = "server status"
 action = "server"
-confirm = true
-confirm_question = "Check the server?"
 
 # The agents' definitions, one [[agents]] table each. A definition is data:
 # the agent's code is not in it. Every agent has a `linger_seconds`: how long
 # its answer stays on the screen once it has finished, before the screen goes
 # home to the map (0 goes at once). Every agent has a `name`, a `description`,
 # a `prompt` (the words wrapped around the owner's for an agent that calls a
-# language model; the introduce agent's written script), two confirmations,
-# each on or off with its question (`confirm_entry` after the command matches,
-# `confirm_request` before a request goes off the machine), and `listening`,
+# language model; the introduce agent's written script), and `listening`,
 # whether the face listens, and hears "cancel", while the agent runs. An
 # agent may also have a `model` ("none", the default, "local" or "gemini"), a
 # `fallback` (the models to try in order when its own cannot answer, and, last
@@ -203,10 +181,6 @@ confirm_question = "Check the server?"
 [[agents]]
 name = "echo"
 description = "Records five seconds of your voice and plays it back."
-confirm_entry = false
-confirm_entry_question = "Are you sure you want to start this?"
-confirm_request = false
-confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
 linger_seconds = 2.0
 
@@ -225,10 +199,6 @@ at most forty characters each, with the facts the summary leaves out.
 Reply with one JSON object and nothing else, in this shape:
 {"summary": "...", "detail": ["...", "..."]}
 """
-confirm_entry = false
-confirm_entry_question = "Are you sure you want to start this?"
-confirm_request = false
-confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
 linger_seconds = 10.0
 # The model behind the agent: "none" (code only), "local" (the inference
@@ -238,10 +208,6 @@ model = "gemini"
 [[agents]]
 name = "weather"
 description = "Says today's weather for your zip code; the forecast command gives the days ahead."
-confirm_entry = false
-confirm_entry_question = "Are you sure you want to start this?"
-confirm_request = false
-confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
 linger_seconds = 8.0
 # The location: a five-digit zip code. Empty until it is set; the agent
@@ -258,20 +224,12 @@ secret = "autobot-weather-api-key"
 [[agents]]
 name = "time"
 description = "Says the time from this computer's clock."
-confirm_entry = false
-confirm_entry_question = "Are you sure you want to start this?"
-confirm_request = false
-confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
 linger_seconds = 2.0
 
 [[agents]]
 name = "camera"
 description = "Opens the camera application, with the four outside cameras, in Firefox on the NUC."
-confirm_entry = true
-confirm_entry_question = "Are you sure you want to start this?"
-confirm_request = false
-confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
 linger_seconds = 2.0
 # The folder the commands run in, relative to the repository root: the
@@ -295,10 +253,6 @@ I listen and speak right here, so your voice never leaves the house.
 When you ask me a question, only the words I heard go out to a language model.
 Say cancel at any time to go back a step.
 """
-confirm_entry = false
-confirm_entry_question = "Are you sure you want to start this?"
-confirm_request = false
-confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
 linger_seconds = 2.0
 
@@ -323,10 +277,6 @@ Stay level and plain. Use no catchphrases and make no references to films.
 When a question needs more knowledge or reasoning than you have, hand it to
 one of the agents you are given, with the question that agent should get.
 """
-confirm_entry = false
-confirm_entry_question = "Are you sure you want to start this?"
-confirm_request = false
-confirm_request_question = "This may cost a few dollars. Are you sure you want to run this?"
 listening = true
 linger_seconds = 3.0
 # She stays until sent home with a home word, or cancelled. Off, her
@@ -337,13 +287,26 @@ model = "local"
 # When the server is away: Gemini, then this line, said aloud.
 fallback = ["gemini", "the server is away"]
 
-# The acknowledgement, spoken in the `reflex` persona's voice.
-[ack]
-text = "Yes?"
+# The tones: what autobot plays for his own steps, where he used to speak.
+# Each step is a verb, and every verb is the same two notes in its own
+# order: `open` (the wake) plays the first note then the second, `close`
+# (a session ends) the second then the first, and `heard` (a command is
+# handed to an agent, or a reflex acts) the first alone. `sound` is the
+# timbre all of them are played in, like a ring tone, each a brief synthetic
+# blip: "blip", "chirp", "zap", "acid", "fm ping", "8-bit", "crush",
+# "laser", "tick" or "robot". A note is a letter, an optional # or b and an octave from 3 to
+# 7, as "E5" or "F#5". `volume` is the loudest sample, above 0 and at most
+# 1. The tones are made on this machine from numbers, never from a service.
+# The Tones screen (`make launch`, panel 2 Sound) picks these and plays
+# each verb.
+[tones]
+sound = "tick"
+notes = ["E5", "A5"]
+volume = 0.3
 
 # The personas: who speaks, and the piper-tts voice each speaks in. `reflex`
-# is autobot himself: the acknowledgement, every confirmation, the reflexes
-# and every agent whose `voice` is "reflex". `mother` is Mother. Both must
+# is autobot himself: the side tasks' answers, his own lines and every agent
+# whose `voice` is "reflex". `mother` is Mother. Both must
 # be here, and no two personas may share a voice: the change of voice is how
 # the owner hears who is speaking. A voice is named <ll>_<CC>-<name>-<quality>
 # and is fetched by `make fetch-models` before it can speak. Synthesis is
@@ -372,8 +335,8 @@ theme = "sun"
 [server]
 # Whether the NUC looks for the server at all.
 enabled = true
-# Whether what is said inside a session (a command, a question, a yes or a
-# no) is sent to the server to be transcribed by its larger model. Off: every
+# Whether what is said inside a session (a command, a question, a turn of
+# Mother's) is sent to the server to be transcribed by its larger model. Off: every
 # transcript is the NUC's own tiny.en. Turn it on only once CONSTRAINTS.md
 # CN-1 has been amended to allow speech-to-text on GAMEON1; the wake word is
 # never sent either way.

@@ -33,6 +33,7 @@ from autobot.tui.audio import (
     Samples,
     StreamBuffer,
 )
+from autobot.tui.board import position
 from autobot.tui.config_edit import ConfigStore
 from autobot.tui.face import FaceModel
 from autobot.tui.pipewire import PipeWire
@@ -76,8 +77,8 @@ model = ""
 threshold = 0.5
 target = "ack"
 
-[ack]
-text = "Yes?"
+[tones]
+sound = "blip"
 
 [voices]
 reflex = "en_US-joe-medium"
@@ -146,7 +147,9 @@ Settings
          1. Audio/Source  alsa_input.usb-Generic_AIRHUG_21-00.analog-stereo
 """
 
-type Key = int | str | Callable[[], None]
+# A key of a scripted keyboard: a key code, a character, a function to call
+# between two keys, or several keys in a row (as `open_entry` gives).
+type Key = int | str | Callable[[], None] | tuple[Key, ...]
 
 # The time the harness's wall clock always says, and its weather.
 WALL_CLOCK = datetime(2026, 11, 27, 15, 42, 7)
@@ -234,6 +237,12 @@ class FakeScreen:
         if not self.keys:
             raise ScriptExhausted(f"no more keys; the screen shows:\n{self.text()}")
         key = self.keys.pop(0)
+        while isinstance(key, tuple):
+            # Several keys in a row: the first is pressed now, the rest follow.
+            self.keys[0:0] = list(key)
+            if not self.keys:
+                raise ScriptExhausted(f"no more keys; the screen shows:\n{self.text()}")
+            key = self.keys.pop(0)
         if callable(key):
             key()
             return -1
@@ -246,6 +255,22 @@ class FakeScreen:
 
 def typed(text: str) -> list[Key]:
     return list(text)
+
+
+def select_entry(label: str) -> tuple[Key, ...]:
+    """The keys that select the configuration board's entry `label` without opening it."""
+    panel, row = position(label)
+    return (str(panel), *[DOWN] * row)
+
+
+def open_entry(label: str) -> tuple[Key, ...]:
+    """The keys that open the configuration board's entry `label`.
+
+    The panel's digit, the Downs to the entry's row, and Enter, read from
+    the same layout the board is drawn from, so no test counts positions.
+    They are one key of a script: `[open_entry("Audio"), -1, ESC, "q"]`.
+    """
+    return (*select_entry(label), ENTER)
 
 
 class FakeStream:

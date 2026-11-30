@@ -90,6 +90,9 @@ provenance:
   - written: schiele/edge-control-plane-step-3-and-leftovers
     at: 2026-11-28T18:33:53Z
     mode: apply
+  - written: schiele/build-the-configuration-board-plan
+    at: 2026-11-30T01:50:06Z
+    mode: revise
 ---
 
 # Edge Control Plane — Implementation Plan
@@ -228,7 +231,7 @@ Nothing in the spec is built yet. No `reflex*` file exists. The listener opens t
 - `Confirmation` reads its window from `config.session.confirm_seconds`, counted from when the question has been spoken. Router, agent and reflex confirmations all use it.
 - The router's wait for a command uses `config.session.idle_seconds` in place of `LISTEN_SECONDS`.
 - `FaceContext.session_clock()` is the clock less the time spent speaking asides (step 12). The router, `Confirmation` and `Core` measure their windows with it.
-- New settings screen **Reflexes and timing**, on the settings menu:
+- New settings screen **Reflexes and timing**, reached from the **Agents** panel of the configuration board as "Reflexes, timing" (CM-2). *Amended 2026-11-29: this line read "on the settings menu". The screen was built but never put on a menu, and `the-configuration-board-PLAN.md` adds its entry (CM-8).* The screen:
   - It edits `confirm_seconds` and `idle_seconds` through `config_edit`, keeping the file's comments.
   - It lists each reflex's phrase, action and `confirm` read-only.
 

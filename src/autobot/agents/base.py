@@ -65,8 +65,7 @@ class Agent(Protocol):
 
     @property
     def sends_requests(self) -> bool:
-        """Whether it sends a request off the machine, so the before-a-request
-        confirmation is offered (AG-13)."""
+        """Whether it sends a request off the machine."""
 
     @property
     def settings(self) -> tuple[str, ...]:

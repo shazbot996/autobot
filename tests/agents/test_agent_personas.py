@@ -13,10 +13,8 @@ import pytest
 from agents.agent_fakes import FRAME, AgentRig
 from autobot.agents.personas import (
     REFLEX_SPEAKERS,
-    SPEAKER_ACKNOWLEDGEMENT,
     SPEAKER_AGENT,
     SPEAKER_ASIDE,
-    SPEAKER_CONFIRMATION,
     SPEAKER_DID_NOT_CATCH,
     SPEAKERS,
     PersonaError,
@@ -70,14 +68,9 @@ def test_control_is_always_autobots_voice_and_an_answer_is_its_agents(
 ) -> None:
     config = AgentRig(tmp_path).config
     mother, question = config.agent("mother"), config.agent("question")
-    # The acknowledgement, a confirmation, an aside, "did not catch that":
-    # reflex, even inside Mother's session (MO-7, MO-16).
-    for speaker in (
-        SPEAKER_ACKNOWLEDGEMENT,
-        SPEAKER_CONFIRMATION,
-        SPEAKER_ASIDE,
-        SPEAKER_DID_NOT_CATCH,
-    ):
+    # An aside and "did not catch that": reflex, even inside Mother's
+    # session (MO-7, MO-16). The acknowledgement is a tone, not a line.
+    for speaker in (SPEAKER_ASIDE, SPEAKER_DID_NOT_CATCH):
         assert speaker_persona(speaker) == "reflex"
         assert speaker_persona(speaker, mother) == "reflex"
     assert set(REFLEX_SPEAKERS) | {SPEAKER_AGENT} == set(SPEAKERS)
@@ -117,20 +110,6 @@ def test_the_same_line_said_by_mother_and_by_autobot_renders_twice(
     assert rig.face.voice.clip("Good morning.", "mother") is not None
     assert rig.face.voice.clip("Good morning.") is not None
     assert rig.face.voice.clip("Good morning.", "fleet") is None
-
-
-def test_a_confirmation_asked_while_mother_speaks_is_autobots(tmp_path: Path) -> None:
-    rig = AgentRig(tmp_path)
-    speaker = Speaker("Let me ask about that.", persona="mother")
-    speaker.start(rig.face)
-    confirmation = rig.face.confirm("This may cost a few cents. Ask?")
-    for _ in range(40):
-        rig.frames(FRAME)
-        speaker.tick(rig.face)
-        confirmation.tick(rig.face)
-    assert ("Let me ask about that.", LESSAC) in rig.voice.voices
-    assert ("This may cost a few cents. Ask?", JOE) in rig.voice.voices
-    assert ("This may cost a few cents. Ask?", LESSAC) not in rig.voice.voices
 
 
 def test_an_aside_is_autobots_unless_said(tmp_path: Path) -> None:

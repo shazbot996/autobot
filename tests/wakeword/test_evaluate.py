@@ -19,7 +19,6 @@ import numpy.typing as npt
 import pytest
 
 from autobot.config import (
-    AckConfig,
     AudioConfig,
     Config,
     ConfigError,
@@ -597,7 +596,6 @@ CONFIG = Config(
             "autobot", "openwakeword", "ack", "models/wakeword/autobot.onnx", 0.85
         ),
     ),
-    ack=AckConfig(),
 )
 FRAME = CONFIG.audio.frame_samples
 

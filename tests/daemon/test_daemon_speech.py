@@ -217,7 +217,6 @@ QUIET_AT_ONCE = """
 [[reflexes]]
 phrase = "stop talking"
 action = "quiet"
-confirm = false
 """
 
 
@@ -243,16 +242,16 @@ def test_stop_talking_on_a_device_sends_stop_and_the_queued_line_is_never_sent(
     # The `quiet` reflex, heard from the device over autobot's speech (DK-20).
     bench.sessions.feed([reflex("stop talking", "quiet", MAC)])
     bench.frames(0.1)
-    assert page.json[-1]["event"] != "speech"
     # Only the first line was ever sent: the second waited its turn behind it.
-    assert [event["text"] for event in page.events("speech")][-1] == (
-        "A long answer, first part."
-    )
+    # What follows the stop is the heard tone, a line with no words.
+    lines = [event["text"] for event in page.events("speech") if event["text"]]
+    assert lines[-1] == "A long answer, first part."
     assert {"event": "stop"} in [
         {key: value for key, value in event.items() if key != "session"}
         for event in page.json
     ]
-    assert not face.playing
+    # Nothing of the answer plays: only the heard tone, once it is its turn.
+    assert not face.playing or face.chime_pending
     for _ in range(5):
         bench.frames(0.1)
         speaking.tick(face)

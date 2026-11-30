@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from tui_fakes import CONFIG_TEXT, ENTER, ESC, UP, Key, make_harness, typed
+from tui_fakes import CONFIG_TEXT, ENTER, ESC, Key, make_harness, open_entry, typed
 
 from autobot.config import WordsConfig
 from autobot.tui.app import MIN_HEIGHT, MIN_WIDTH
@@ -16,20 +16,19 @@ from autobot.tui.screens.agent_words import (
 )
 
 # Up from the first entry wraps to Quit; then Google Cloud, then Word lists.
-OPEN: list[Key] = [UP, UP, UP, ENTER]
+OPEN = open_entry("Word lists")
 CLEAR = 21  # Ctrl-U empties a prompt's field.
 WORDS = """
 [words]
-# The words that mean yes.
-yes = ["yes", "sure"]
-no = ["no", "nah"]  # the words that mean no
-actions = ["cancel"]
+# The words that leave what runs.
+actions = ["cancel", "stop"]
+home = ["go back"]  # the words that go home
 """
 DEFAULTS = WordsConfig()
 
 
 @pytest.mark.parametrize(("rows", "cols"), [(MIN_HEIGHT, MIN_WIDTH), (40, 120)])
-def test_the_screen_shows_the_four_lists_with_their_defaults(
+def test_the_screen_shows_the_two_lists_with_their_defaults(
     tmp_path: Path, rows: int, cols: int
 ) -> None:
     harness = make_harness(tmp_path, [*OPEN, -1, ESC, "q"], rows=rows, cols=cols)
@@ -38,27 +37,19 @@ def test_the_screen_shows_the_four_lists_with_their_defaults(
     for text in (
         "═ Word lists ",
         "┌─ What each list is for ",
-        "answer a confirmation yes",
-        "answer a confirmation no",
         "act at every level, tried before the rules",
+        "said alone, end the session and go home",
         "stands in one list only",
-        "1  Yes words: yes, yeah, yep, yup, sure, okay, ok,",
-        "2  No words: no, nope, nah, no way, negative, stop, don't, nev",
-        "3  Global action keywords: cancel",
-        "4  Home words: go back, go home",
-        "5  Try a word...",
-        "6  Back",
-        "Home words alone first, then action keywords, no, yes.",
+        "1  Global action keywords: cancel",
+        "2  Home words: go back, go home",
+        "3  Try a word...",
+        "4  Back",
+        "Home words alone first, then the action keywords.",
         "(type a sentence to see which list it hits)",
     ):
         assert screen.saw(text), text
-    # A list longer than the row is cut: the yes words always, the no words
-    # in the narrow terminal.
-    assert screen.saw(
-        "1  Yes words: yes, yeah, yep, yup, sure, okay, ok, affirmative~"
-    ) == (cols == MIN_WIDTH)
-    assert not screen.saw("please do")
-    assert screen.saw("stop, don't, never mind") == (cols == 120)
+    # There are no yes or no words: autobot never asks for a confirmation.
+    assert not screen.saw("Yes words") and not screen.saw("No words")
     assert all(
         len(row) <= cols for frame in screen.frames for row in frame.splitlines()
     )
@@ -67,31 +58,31 @@ def test_the_screen_shows_the_four_lists_with_their_defaults(
 
 
 def test_a_typed_list_is_written_to_the_config_file(tmp_path: Path) -> None:
-    keys = [*OPEN, "1", CLEAR, *typed("yes, yeah, roger"), ENTER, -1, ESC, "q"]
+    keys = [*OPEN, "2", CLEAR, *typed("go back, go home, home"), ENTER, -1, ESC, "q"]
     harness = make_harness(tmp_path, keys, config_text=CONFIG_TEXT + WORDS)
     assert harness.run() == 0
     text = harness.config_text()
-    assert 'yes = ["yes", "yeah", "roger"]' in text
-    # The comments and the other lists survive the write.
-    assert "# The words that mean yes." in text
-    assert 'no = ["no", "nah"]  # the words that mean no' in text
+    assert 'home = ["go back", "go home", "home"]  # the words that go home' in text
+    # The comments and the other list survive the write.
+    assert "# The words that leave what runs." in text
+    assert 'actions = ["cancel", "stop"]' in text
     assert text.startswith(CONFIG_TEXT)
-    assert harness.app.config.words.yes == ("yes", "yeah", "roger")
-    assert harness.screen.saw("1  Yes words: yes, yeah, roger")
+    assert harness.app.config.words.home == ("go back", "go home", "home")
+    assert harness.screen.saw("2  Home words: go back, go home, home")
 
 
 def test_a_file_without_the_table_gets_one(tmp_path: Path) -> None:
-    keys = [*OPEN, "1", CLEAR, *typed("yes, yeah, roger"), ENTER, -1, ESC, "q"]
+    keys = [*OPEN, "2", CLEAR, *typed("go back, home"), ENTER, -1, ESC, "q"]
     harness = make_harness(tmp_path, keys)
     assert harness.run() == 0
     text = harness.config_text()
     assert "[words]" in text
-    assert 'yes = ["yes", "yeah", "roger"]' in text
+    assert 'home = ["go back", "home"]' in text
     assert text.startswith(CONFIG_TEXT)
     words = harness.app.config.words
-    assert words.yes == ("yes", "yeah", "roger")
-    # The lists the file does not give keep their defaults.
-    assert (words.no, words.actions) == (DEFAULTS.no, DEFAULTS.actions)
+    assert words.home == ("go back", "home")
+    # The list the file does not give keeps its default.
+    assert words.actions == DEFAULTS.actions
 
 
 def test_a_typed_list_is_trimmed_lower_cased_and_freed_of_duplicates(
@@ -99,7 +90,7 @@ def test_a_typed_list_is_trimmed_lower_cased_and_freed_of_duplicates(
 ) -> None:
     keys = [
         *OPEN,
-        "3",
+        "1",
         CLEAR,
         *typed(" Cancel ,  Stop  It, cancel,, "),
         ENTER,
@@ -110,15 +101,15 @@ def test_a_typed_list_is_trimmed_lower_cased_and_freed_of_duplicates(
     harness = make_harness(tmp_path, keys)
     assert harness.run() == 0
     assert 'actions = ["cancel", "stop it"]' in harness.config_text()
-    assert harness.screen.saw("3  Global action keywords: cancel, stop it")
+    assert harness.screen.saw("1  Global action keywords: cancel, stop it")
 
 
 def test_a_word_of_another_list_is_refused_in_one_line(tmp_path: Path) -> None:
     keys: list[Key] = [
         *OPEN,
-        "1",
+        "2",
         CLEAR,
-        *typed("yes, cancel"),
+        *typed("go back, cancel"),
         ENTER,
         -1,
         ESC,
@@ -143,18 +134,16 @@ def test_an_empty_list_is_refused(tmp_path: Path) -> None:
 
 def test_a_sentence_is_tried_against_the_lists(tmp_path: Path) -> None:
     keys: list[Key] = [*OPEN]
-    for sentence in ("you betcha", "nah", "please cancel", "Go back.", "maybe"):
-        keys += ["5", CLEAR, *typed(sentence), ENTER, -1]
+    for sentence in ("please cancel", "Go back.", "yes"):
+        keys += ["3", CLEAR, *typed(sentence), ENTER, -1]
     keys += [ESC, "q"]
     harness = make_harness(tmp_path, keys)
     assert harness.run() == 0
     screen = harness.screen
     for sentence, result in (
-        ("you betcha", 'yes word "you betcha": answers yes'),
-        ("nah", 'no word "nah": answers no'),
         ("please cancel", 'global action keyword "cancel": leaves what runs'),
         ("Go back.", 'home word "go back": ends the session and goes home'),
-        ("maybe", NO_MATCH),
+        ("yes", NO_MATCH),
     ):
         assert screen.saw(f'Tried: "{sentence}"'), sentence
         assert screen.saw(result), result
@@ -162,7 +151,7 @@ def test_a_sentence_is_tried_against_the_lists(tmp_path: Path) -> None:
 
 
 def test_back_returns_to_the_main_menu(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [*OPEN, -1, "6", -1, "q"])
+    harness = make_harness(tmp_path, [*OPEN, -1, "4", -1, "q"])
     assert harness.run() == 0
     assert "Word lists: " not in harness.screen.frames[-1]
     assert "What each list is for" not in harness.screen.frames[-1]
@@ -172,41 +161,38 @@ def test_back_returns_to_the_main_menu(tmp_path: Path) -> None:
 
 
 def test_split_words_trims_lowers_and_drops_duplicates() -> None:
-    assert split_words("yes, yeah, roger") == ["yes", "yeah", "roger"]
-    assert split_words("  You   Betcha ,YES,yes,, sure ") == [
-        "you betcha",
-        "yes",
-        "sure",
+    assert split_words("go back, home, quit") == ["go back", "home", "quit"]
+    assert split_words("  Go   Home ,HOME,home,, quit ") == [
+        "go home",
+        "home",
+        "quit",
     ]
     assert split_words(" , ") == []
 
 
 def test_complaint_names_the_list_that_already_has_the_word() -> None:
-    assert complaint("yes", "yes, yeah, roger", DEFAULTS) is None
-    assert complaint("yes", "", DEFAULTS) == EMPTY
+    assert complaint("home", "go back, home", DEFAULTS) is None
+    assert complaint("home", "", DEFAULTS) == EMPTY
     assert (
-        complaint("yes", "yes, Cancel", DEFAULTS)
+        complaint("home", "home, Cancel", DEFAULTS)
         == '"cancel" is already a global action keyword'
     )
-    assert complaint("yes", "nah", DEFAULTS) == '"nah" is already a no word'
-    assert complaint("actions", "cancel, sure", DEFAULTS) == (
-        '"sure" is already a yes word'
+    assert complaint("actions", "cancel, go home", DEFAULTS) == (
+        '"go home" is already a home word'
     )
     # A word of the list being edited is no clash with itself.
-    assert complaint("no", "no, nope", DEFAULTS) is None
-    for line in (complaint("yes", "cancel", DEFAULTS), EMPTY):
+    assert complaint("actions", "cancel, stop", DEFAULTS) is None
+    for line in (complaint("home", "cancel", DEFAULTS), EMPTY):
         assert line is not None and "\n" not in line
 
 
 def test_describe_says_which_list_a_sentence_hits() -> None:
-    assert describe("you betcha", DEFAULTS).startswith('yes word "you betcha"')
-    assert describe("Nah.", DEFAULTS).startswith('no word "nah"')
     assert describe("please cancel that", DEFAULTS).startswith(
         'global action keyword "cancel"'
     )
-    # A no word beats a yes word in the same sentence, as in a confirmation.
-    assert describe("yes, no", DEFAULTS).startswith('no word "no"')
-    assert describe("maybe", DEFAULTS) == NO_MATCH
+    # A yes or a no is in no list: nothing is ever confirmed.
+    assert describe("yes", DEFAULTS) == NO_MATCH
+    assert describe("nah", DEFAULTS) == NO_MATCH
     assert describe("cancellation", DEFAULTS) == NO_MATCH
     # A home word counts said alone, and not inside a sentence.
     assert describe("Go home!", DEFAULTS).startswith('home word "go home"')

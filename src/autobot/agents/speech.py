@@ -19,14 +19,14 @@ never blocks:
 
 Three things hold a line back (edge control plane spec EC-8 to EC-12):
 
+- **A tone.** While one of autobot's tones waits to be played, or is
+  playing (`FaceContext.chime`), a line whose render is ready waits before
+  it holds the listener's ears: the tone comes first.
 - **An aside.** While a side task's answer waits to be spoken, or is being
   spoken (`FaceContext.aside`), a line whose render is ready waits before it
   holds the listener's ears, so the aside plays in the gap. An aside itself
   waits until autobot is silent, and once it plays its length is left out
   of the session's clock (`FaceContext.aside_seconds`).
-- **A reflex's confirmation.** While one is open (`FaceContext.speech_waits`),
-  a line whose render is ready waits before it holds the listener's ears:
-  the line being spoken is finished, and the next ones wait for the answer.
 - **A hush.** A line started before `FaceContext.hush` (the `cancel` and
   `quiet` reflexes) ends unsaid, and without an error, wherever it stood.
 
@@ -37,8 +37,7 @@ line, so the answer is never lost with the voice.
 
 Every line is spoken as a persona (MO-7): `reflex`, autobot's own voice,
 unless the line is an agent's answer and the agent's `voice` names another.
-A confirmation question and a side task's answer are always `reflex`,
-whoever's session it is.
+A side task's answer is always `reflex`, whoever's session it is.
 
 The voices here are the face's local piper voices: Tier 1's voice, and the
 fallback of Mother's. A sentence of hers may instead be spoken by the
@@ -149,14 +148,11 @@ class Speaker:
                 if error:
                     self._fail(face, error)
                 return
-            if face.speech_waits:
-                # A reflex's confirmation is open: the line waits for its answer.
-                return
             if not face.may_play(self):
-                # An aside is due first, or this aside waits for a gap.
+                # A tone or an aside is due first, or this aside waits for a gap.
                 return
             # It is being spoken: off the queue, wherever it stood in it, as
-            # a reflex's question is spoken ahead of the lines that wait.
+            # an aside is spoken ahead of the lines that wait.
             _unqueue(face, self.text)
             self._clip = clip
             self._hold = face.hold(clip.seconds)

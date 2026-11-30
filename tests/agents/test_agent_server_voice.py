@@ -386,20 +386,19 @@ def test_cancel_closes_everything_and_adds_nothing(tmp_path: Path) -> None:
     assert len(voiced.in_flight) == 0 and voiced.transport.open == 0
     assert agent.messages == before
     assert [message.role for message in agent.messages] == ["user"]
+    # Nothing of hers plays: only the close tone of the session's end.
+    assert not rig.face.playing or rig.face.chime_pending
+    rig.frames(2.0)
     assert not rig.face.playing
 
 
 # --- what stays autobot's (MO-16, MV-25) -------------------------------------------------------
 
 
-def test_a_confirmation_in_her_session_is_still_in_autobots_voice(
+def test_a_handoff_in_her_session_is_hers_to_speak_with_nothing_asked_first(
     tmp_path: Path,
 ) -> None:
-    question = "This may cost a few cents. Ask?"
-    extra = (
-        '\n[[agents]]\nname = "question"\nmodel = "gemini"\nconfirm_request = true\n'
-        f'confirm_request_question = "{question}"\n'
-    )
+    extra = '\n[[agents]]\nname = "question"\nmodel = "gemini"\n'
     handoff = {"agent": "question", "query": "how far is the moon"}
     voiced = Voiced(
         tmp_path,
@@ -409,15 +408,8 @@ def test_a_confirmation_in_her_session_is_still_in_autobots_voice(
     )
     voiced.local.replies = [reply("I will ask.", handoff=handoff)]
     agent = voiced.start("how far is the moon")
-    voiced.until("confirming")
-    voiced.rig.frames(1.0)
-    # The question is piper's, in autobot's voice, and never went to the server.
-    assert (question, REFLEX_VOICE) in voiced.piper
-    assert question not in voiced.transport.texts
-    assert voiced.transport.texts == ["I will ask."]
-    # Yes: the handed-off answer is hers to speak, in the server's voice (MV-9).
-    voiced.rig.hear("yes")
     voiced.until("listening")
+    # The handed-off answer is hers to speak, in the server's voice (MV-9).
     assert voiced.transport.texts == ["I will ask.", "It is far."]
     assert [text for text, _voice in voiced.piper if text == "It is far."] == []
     assert agent.voice == SERVER

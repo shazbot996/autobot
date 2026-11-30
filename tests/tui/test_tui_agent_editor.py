@@ -17,6 +17,7 @@ from tui_fakes import (
     Harness,
     Key,
     make_harness,
+    open_entry,
     typed,
 )
 
@@ -29,7 +30,7 @@ RIGHT = curses.KEY_RIGHT
 
 # Up from the first entry wraps to Quit; then Google Cloud, Word lists,
 # Agent routing and the Agent editor, which has no number.
-OPEN: list[Key] = [UP, UP, UP, UP, UP, ENTER]
+OPEN = open_entry("Agent editor")
 # From the tree: Down to the agents' level, then along it.
 QUESTION: list[Key] = [*OPEN, DOWN, ENTER]
 WEATHER: list[Key] = [*OPEN, DOWN, RIGHT, ENTER]
@@ -71,7 +72,6 @@ actions = ["cancel"]
 [[agents]]
 name = "echo"
 description = "Records five seconds of your voice and plays it back."
-confirm_entry = false
 
 [[agents]]
 name = "question"
@@ -81,15 +81,11 @@ prompt = \"\"\"
 You are autobot, a voice assistant.
 Reply with one JSON object and nothing else.
 \"\"\"
-confirm_entry = false
-listening = true
+listening = true  # hears cancel while it runs
 
 [[agents]]
 name = "weather"
 description = "Says today's weather for your zip code."
-confirm_entry = false  # asks before it starts
-confirm_entry_question = "Are you sure you want to start this?"
-listening = true
 # The location: a five-digit zip code. Empty until it is set.
 zip_code = ""
 # The agent's own cap on its lookups.
@@ -251,9 +247,6 @@ def test_down_right_enter_opens_the_weather_agent(
         "Commands                  weather, forecast (forecast)",
         "edited on the Agent routing screen",
         "Language model            no",
-        "Confirm on the way in     off",
-        "Question                  Are you sure you want to start this?",
-        "Confirm before a request  off",
         "Listening                 on",
         "zip_code",
         "daily_limit               100",
@@ -301,35 +294,29 @@ def test_a_limit_is_written_as_a_whole_number(tmp_path: Path) -> None:
     )
 
 
-def test_toggling_the_confirmation_on_the_way_in_writes_it_and_marks_the_tree(
-    tmp_path: Path,
-) -> None:
-    keys: list[Key] = [*WEATHER, *[DOWN] * 8, ENTER, -1, ESC, -1, ESC, "q"]
+def test_toggling_listening_writes_it_and_keeps_its_comment(tmp_path: Path) -> None:
+    keys: list[Key] = [*QUESTION, *[DOWN] * 9, ENTER, -1, *LEAVE]
     harness = harness_with(tmp_path, keys)
     assert harness.run() == 0
     screen = harness.screen
-    assert screen.saw("Enter turns [[agents]] confirm_entry on, written at once")
-    assert screen.saw("Saved: [agents #3] confirm_entry = true")
-    assert screen.saw("► Confirm on the way in     on")
+    assert screen.saw("Saved: [agents #2] listening = false")
+    assert screen.saw("► Listening                 off")
     # The comment beside the value is kept.
     assert harness.config_text() == TEXT.replace(
-        "confirm_entry = false  # asks before it starts",
-        "confirm_entry = true  # asks before it starts",
+        "listening = true  # hears cancel while it runs",
+        "listening = false  # hears cancel while it runs",
     )
-    assert agents_table(harness.config_text(), 3)["confirm_entry"] is True
-    # Back on the tree, the weather agent's box carries the mark (AG-13).
-    assert "?─┐" in screen.frames[-2]
-    assert no_frame_shows(screen.frames[:3], "?─┐")
+    assert agents_table(harness.config_text(), 2)["listening"] is False
 
 
 def test_a_key_absent_from_the_table_is_added_to_it(tmp_path: Path) -> None:
-    # The file's weather table has no `confirm_request`: its toggle adds it.
-    keys: list[Key] = [*WEATHER, *[DOWN] * 10, ENTER, -1, *LEAVE]
+    # The file's weather table has no `listening`: its toggle adds it.
+    keys: list[Key] = [*WEATHER, *[DOWN] * 8, ENTER, -1, *LEAVE]
     harness = harness_with(tmp_path, keys)
     assert harness.run() == 0
-    assert harness.screen.saw("Saved: [agents #3] confirm_request = true")
+    assert harness.screen.saw("Saved: [agents #3] listening = false")
     table = agents_table(harness.config_text(), 3)
-    assert table["confirm_request"] is True
+    assert table["listening"] is False
     assert table["name"] == "weather"
     assert "# Only the secret's name is configuration" in harness.config_text()
 
@@ -438,7 +425,7 @@ def test_an_agent_the_file_does_not_define_is_shown_and_refuses_a_change(
     harness = harness_with(tmp_path, keys, config_text=CONFIG_TEXT)
     assert harness.run() == 0
     screen = harness.screen
-    assert screen.saw("Confirm on the way in     off")
+    assert screen.saw("Listening                 on")
     assert screen.saw("Not saved: no [[agents]] table named weather in the config file")
     assert harness.config_text() == CONFIG_TEXT
 
@@ -458,7 +445,7 @@ def test_enter_on_the_voice_takes_the_next_persona_and_writes_it(
     tmp_path: Path,
 ) -> None:
     """The weather agent's `voice` is a choice among `[voices]` (MO-6)."""
-    keys: list[Key] = [*WEATHER, *[DOWN] * 13, -1, ENTER, -1, *LEAVE]
+    keys: list[Key] = [*WEATHER, *[DOWN] * 9, -1, ENTER, -1, *LEAVE]
     harness = harness_with(tmp_path, keys)
     assert harness.run() == 0
     assert harness.screen.saw("Voice")

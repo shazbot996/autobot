@@ -168,8 +168,7 @@ AGENTS: Mapping[str, Agent] = _by_name(
         "voice. The conversation is kept on this machine, in memory, for the "
         "session only, and is sent whole with each turn, as text. She can hand "
         "a hard question to an agent whose model is gemini, which asks from "
-        "this machine after that agent's own confirmation, and she speaks its "
-        "answer. When the server is away she follows the fallback below.",
+        "this machine at once, and she speaks its answer. When the server is away she follows the fallback below.",
         uses_model=True,
         sends_requests=True,
         factory=_core,

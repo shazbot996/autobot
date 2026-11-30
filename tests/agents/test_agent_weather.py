@@ -10,7 +10,6 @@ from autobot.agents.weather import (
     EMPTY_SECRET,
     NO_CLOUD,
     NO_ZIP_CODE,
-    NOT_CONFIRMED,
     Weather,
     days_response,
     today_response,
@@ -228,43 +227,18 @@ def test_the_limits_are_the_definitions(tmp_path: Path) -> None:
     assert rig.troubles[0].startswith("the weather agent's minute limit of 2 ")
 
 
-def test_with_the_request_confirmation_on_it_asks_first_and_no_skips_the_lookup(
-    tmp_path: Path,
-) -> None:
+def test_the_lookup_goes_at_once_with_nothing_asked_first(tmp_path: Path) -> None:
     lookup = FakeLookup(TODAY)
-    cloud = Cloud()
-    extra = ZIP + 'confirm_request = true\nconfirm_request_question = "Look it up?"\n'
-    rig = rig_with(tmp_path, lookup, cloud, extra=extra)
+    rig = rig_with(tmp_path, lookup, extra=ZIP)
     agent = rig.run(AGENT_WEATHER)
-    rig.frames(2.0)
-    assert rig.voice.said == ["Look it up?"]
-    assert rig.face.confirming and lookup.calls == []
-    rig.hear("nah")
-    rig.finish(agent)
-    assert lookup.calls == []
-    assert rig.summary[-1] == NOT_CONFIRMED
-    assert rig.troubles == []
-    # The key that was read is cleared all the same.
-    assert cloud.cloud.given == [bytearray(len(KEY))]
-    # Nothing was counted against the rate.
-    assert not (tmp_path / CALLS_FILE).exists()
-
-
-def test_a_yes_lets_the_lookup_go(tmp_path: Path) -> None:
-    lookup = FakeLookup(TODAY)
-    extra = ZIP + "confirm_request = true\n"
-    rig = rig_with(tmp_path, lookup, extra=extra)
-    agent = rig.run(AGENT_WEATHER)
-    rig.frames(2.0)
-    rig.hear("go ahead")
     rig.finish(agent)
     assert lookup.calls == [("today", "43215")]
+    assert not any("Are you sure" in line for line in rig.voice.said)
 
 
 def test_cancel_clears_the_key(tmp_path: Path) -> None:
     cloud = Cloud()
-    extra = ZIP + "confirm_request = true\n"
-    rig = rig_with(tmp_path, FakeLookup(TODAY), cloud, extra=extra)
+    rig = rig_with(tmp_path, FakeLookup(TODAY), cloud, extra=ZIP)
     agent = rig.run(AGENT_WEATHER)
     assert isinstance(agent, Weather)
     agent.cancel()

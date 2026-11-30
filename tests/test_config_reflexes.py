@@ -44,39 +44,22 @@ def test_the_committed_config_has_the_five_reflexes_and_the_timings(
         ("repeat that", "repeat"),
         ("server status", "server"),
     ]
-    assert all(reflex.confirm for reflex in config.reflexes)
-    assert all(reflex.confirm_question for reflex in config.reflexes)
-    assert config.session.confirm_seconds == config.session.idle_seconds == 5.0
+    assert config.session.idle_seconds == 5.0
 
 
 def test_a_file_without_the_tables_loads_the_defaults() -> None:
     config = parse_config(data())
     assert config.reflexes == DEFAULT_REFLEXES
-    assert config.session == SessionConfig(confirm_seconds=5.0, idle_seconds=5.0)
+    assert config.session == SessionConfig(idle_seconds=5.0)
     assert {reflex.action for reflex in DEFAULT_REFLEXES} == set(REFLEX_ACTIONS)
-    assert all(reflex.confirm for reflex in DEFAULT_REFLEXES)
-    assert DEFAULT_REFLEXES[0].confirm_question == "Cancel everything?"
     assert config.audio.raw_input_device == ""
 
 
-def test_an_entry_is_read_and_its_question_defaults_by_action() -> None:
+def test_an_entry_is_read() -> None:
     config = parse_config(
-        data(
-            reflexes=[
-                {"phrase": "  Hush   now ", "action": "quiet", "confirm": False},
-                {"phrase": "abort", "action": "cancel", "confirm_question": "Sure?"},
-            ]
-        )
+        data(reflexes=[{"phrase": "  Hush   now ", "action": "quiet"}])
     )
-    assert config.reflexes == (
-        ReflexConfig(
-            phrase="Hush now",
-            action="quiet",
-            confirm=False,
-            confirm_question="Stop talking?",
-        ),
-        ReflexConfig(phrase="abort", action="cancel", confirm_question="Sure?"),
-    )
+    assert config.reflexes == (ReflexConfig(phrase="Hush now", action="quiet"),)
 
 
 def test_a_phrase_that_is_a_route_command_is_refused_naming_the_route() -> None:
@@ -119,9 +102,11 @@ def test_an_unknown_action_or_key_is_refused() -> None:
     assert "unknown key: colour" in refused(
         reflexes=[{"phrase": "cancel", "action": "cancel", "colour": "red"}]
     )
-    assert "confirm must be true or false" in refused(
-        reflexes=[{"phrase": "cancel", "action": "cancel", "confirm": "yes"}]
-    )
+    # A reflex never asks first: its old keys are refused by name.
+    for key, value in (("confirm", True), ("confirm_question", "Sure?")):
+        assert f"[reflexes #1] {key} has gone" in refused(
+            reflexes=[{"phrase": "cancel", "action": "cancel", key: value}]
+        )
 
 
 def test_the_table_must_hold_tables() -> None:
@@ -130,12 +115,15 @@ def test_the_table_must_hold_tables() -> None:
 
 
 def test_the_session_timings_are_read_and_bounded() -> None:
-    session = parse_config(data(session={"confirm_seconds": 3, "idle_seconds": 60}))
-    assert session.session == SessionConfig(confirm_seconds=3.0, idle_seconds=60.0)
+    session = parse_config(data(session={"idle_seconds": 60}))
+    assert session.session == SessionConfig(idle_seconds=60.0)
     for bad in (0, -1, 60.5, True, "5"):
-        assert "confirm_seconds must be a number of seconds above 0" in refused(
-            session={"confirm_seconds": bad}
+        assert "idle_seconds must be a number of seconds above 0" in refused(
+            session={"idle_seconds": bad}
         )
+    assert "[session] confirm_seconds has gone" in refused(
+        session={"confirm_seconds": 5}
+    )
     assert "at most 60" in refused(session={"idle_seconds": 61})
     assert "[session] unknown key: window" in refused(session={"window": 5})
 

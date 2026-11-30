@@ -28,12 +28,12 @@ Defined in `config/autobot.toml`, in TOML, and loaded and validated by `src/auto
 | `[audio]` | `sample_rate` | whole number, default `16000` | Samples per second of the audio the listener reads. |
 | `[audio]` | `frame_ms` | whole number, default `80` | The length of one frame in milliseconds. It must be a whole number of samples at `sample_rate`; the default gives 1280 samples. |
 | `[[wake_phrases]]` | (list) | one or more tables | The wake phrases; see **Wake phrase configuration** below. |
-| `[ack]` | `text` | string, default `Yes?` | What the listener says aloud when it hears a wake phrase whose target is `ack`. |
-| `[ack]` | `voice` | string, default `en_US-joe-medium` | The piper-tts voice that says it, the name of a voice file under `models/piper/`. The default is piper's Joe Medium voice (TS-15). |
+| `[tones]` | `sound` | string, default `blip` | The timbre every tone of autobot's is played in, one of the ten synthetic `SOUNDS` of `src/autobot/tones.py`: `blip`, `chirp`, `zap`, `acid`, `fm ping`, `8-bit`, `crush`, `laser`, `tick`, `robot`. Each note lasts an eighth of a second or less. The table is optional. The **Tones** screen writes it. A file that still has an `[ack]` table is refused: the acknowledgement is no longer spoken. |
+| `[tones]` | `notes` | pair of note names, default `["E5", "A5"]` | The two notes (A, B) every verb plays in its own order: `open` (the wake) A B, `close` (a session ends) B A, `heard` (a command is handed on, a reflex acts) A. A note is a letter, an optional `#` or `b` and an octave from 3 to 7. |
+| `[tones]` | `volume` | number, default `0.3` | The loudest sample of a tone, as a share of full scale. More than 0, at most 1. |
 | `[tui]` | `theme` | `light` \| `dark` \| `sun`, default `light` | The colour theme of the terminal user interface. The table is optional. Pressing `T` in the interface switches to the next theme and writes it here (TS-13). The valid names are `TUI_THEMES` in `src/autobot/config.py`. |
-| `[session]` | `confirm_seconds` | number, default `5.0` | How long every confirmation waits for its answer, counted from when its question has been spoken: the router's, an agent's and a reflex's alike (EC-9). More than 0, at most 60. The table is optional. The **Reflexes and timing** screen writes it. |
-| `[session]` | `idle_seconds` | number, default `5.0` | How long a session listens for a command before it ends. More than 0, at most 60. |
-| `[[reflexes]]` | (list) | tables, optional | The reflexes (EC-6): each has a `phrase` (the words said after the wake phrase), an `action` (`cancel`, `progress`, `quiet`, `repeat` or `server`: `REFLEX_ACTIONS`), `confirm` (default `true`) and `confirm_question`. A phrase stands once and may not be a `[[routes]]` command. Without the table the five reflexes of EC-8 apply, each asking first. |
+| `[session]` | `idle_seconds` | number, default `5.0` | How long a session listens for a command before it ends. More than 0, at most 60. The table is optional. The **Reflexes and timing** screen writes it. `confirm_seconds` is refused by name: nothing is confirmed. |
+| `[[reflexes]]` | (list) | tables, optional | The reflexes (EC-6): each has a `phrase` (the words said after the wake phrase), an `action` (`cancel`, `progress`, `quiet`, `repeat` or `server`: `REFLEX_ACTIONS`). A reflex acts at once, never asking first; `confirm` and `confirm_question` are refused by name. A phrase stands once and may not be a `[[routes]]` command. Without the table the five reflexes of EC-8 apply. |
 | `[[routes]]` | (list) | one or more tables, optional | The agent routing rules, in the order they are tried; see **Rule** below. Without the table, one rule routes `echo` to the echo agent. |
 
 ### Wake phrase configuration
@@ -46,7 +46,7 @@ Defined as one `[[wake_phrases]]` table per phrase in `config/autobot.toml`, loa
 | `kind` | `text_match` \| `openwakeword` \| `sherpa_kws`, required | The detector that implements the phrase. `text_match` tests whether the local transcript of a stretch of speech contains the phrase; `openwakeword` scores the audio with a model file trained for the phrase; `sherpa_kws` is sherpa-onnx's open-vocabulary keyword spotter, which needs no training. |
 | `model` | string, default empty | The path of the model file, relative to the repository root. Required for `openwakeword`, unused by `text_match` and `sherpa_kws`. With none configured, the studio installs to `models/wakeword/<phrase>.onnx`. |
 | `threshold` | number above 0 and at most 1, default `0.5` | The score at which the detector fires. For `sherpa_kws` it is twice sherpa-onnx's own keyword threshold, so `0.5` is that library's default. |
-| `target` | string, required | What the wake is for. `ack`, a spoken acknowledgement, is the only target built; an agent or rule set is the intended target later. |
+| `target` | string, required | What the wake is for. `ack`, the acknowledgement (the `open` tone of `[tones]`), is the only target built; an agent or rule set is the intended target later. |
 
 The valid kinds are listed in `WAKE_PHRASE_KINDS` in `src/autobot/config.py`. A new kind is added there and as a module `src/autobot/listener/engines/<kind>.py`.
 

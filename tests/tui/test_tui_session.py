@@ -21,6 +21,7 @@ from tui_fakes import (
     Harness,
     Key,
     make_harness,
+    open_entry,
     typed,
 )
 
@@ -68,7 +69,7 @@ LONG = Prompt(
     optional=True,
 )
 SCRIPT = [BARE, HARD, ROOM, LONG]
-SESSION = "1"
+SESSION = open_entry("Recording session")
 
 
 def clip(seconds: float = 0.5, value: int = 3000) -> Clip:
@@ -437,11 +438,15 @@ def test_a_whole_short_session(tmp_path: Path) -> None:
     assert all(stream.closed for stream in harness.audio.streams)
     played, index = harness.audio.played[0]
     assert (len(played.samples), index) == (4 * BLOCK, 3)
-    # Back on the main menu the state is no longer *recording*.
+    # Back on the board the state is no longer *recording*. The state cell
+    # holds the dataset and the session in their short forms (CM-3), and the
+    # next step is marked: Train the model (CM-6).
     last = screen.frames[-1]
+    assert "═ Configuration " in last
     assert "UNTRAINED" in last and "RECORDING" not in last
-    assert "Dataset: 1 positives, 1 negatives, 0 min ambient" in last
-    assert "A session is complete (Charles): Train the model is next" in last
+    assert "│ Data 1+ 1- 0m" in last
+    assert "│ A session is complete" in last
+    assert "●Train the model" in last and last.count("●") == 1
     assert harness.config_text() == CONFIG_TEXT
     assert not harness.fixture_dir.exists()
 

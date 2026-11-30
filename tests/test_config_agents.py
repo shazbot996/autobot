@@ -8,8 +8,6 @@ from autobot.config import (
     AGENT_MOTHER,
     CONFIG_ENV_VAR,
     DEFAULT_AGENTS,
-    DEFAULT_ENTRY_QUESTION,
-    DEFAULT_REQUEST_QUESTION,
     MODE_FORECAST,
     MOTHER_PROMPT,
     ROUTE_AGENTS,
@@ -90,7 +88,6 @@ def test_the_committed_definitions_seed_what_the_agents_need(
     config = load_config()
     for agent in config.agents:
         assert agent.description, agent.name
-        assert not agent.confirm_entry and not agent.confirm_request, agent.name
         assert agent.listening, agent.name
     assert config.agent("question").prompt.count("\n") > 2
     assert '"summary"' in config.agent("question").prompt
@@ -101,9 +98,6 @@ def test_the_committed_definitions_seed_what_the_agents_need(
     camera = config.agent("camera")
     assert camera.folder == "assistant"
     assert camera.commands.splitlines() == ["make fourway-server", "make fourway"]
-    assert config.agent("question").confirm_request_question == (
-        "This may cost a few dollars. Are you sure you want to run this?"
-    )
 
 
 def test_a_file_without_agents_or_words_loads_the_defaults() -> None:
@@ -111,8 +105,6 @@ def test_a_file_without_agents_or_words_loads_the_defaults() -> None:
     assert config.agents == DEFAULT_AGENTS
     assert [agent.name for agent in config.agents] == list(ROUTE_AGENTS)
     assert config.words == WordsConfig()
-    assert "you betcha" in config.words.yes
-    assert "no way" in config.words.no
     assert config.words.actions == ("cancel",)
 
 
@@ -151,10 +143,6 @@ def test_every_key_of_a_definition_is_read() -> None:
                 "name": "question",
                 "description": " Asks. ",
                 "prompt": "line one\nline two\n",
-                "confirm_entry": True,
-                "confirm_entry_question": "Ready?",
-                "confirm_request": True,
-                "confirm_request_question": "Spend?",
                 "listening": False,
                 "linger_seconds": 4.5,
                 "model": "local",
@@ -185,10 +173,6 @@ def test_every_key_of_a_definition_is_read() -> None:
         name="question",
         description="Asks.",
         prompt="line one\nline two\n",
-        confirm_entry=True,
-        confirm_entry_question="Ready?",
-        confirm_request=True,
-        confirm_request_question="Spend?",
         listening=False,
         linger_seconds=4.5,
         model="local",
@@ -210,8 +194,6 @@ def test_every_key_of_a_definition_is_read() -> None:
     )
     camera = config.agent("camera")
     assert (camera.folder, camera.commands) == ("elsewhere", "make one\nmake two\n")
-    assert camera.confirm_entry_question == DEFAULT_ENTRY_QUESTION
-    assert camera.confirm_request_question == DEFAULT_REQUEST_QUESTION
 
 
 def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
@@ -279,8 +261,12 @@ def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
             r"\[agents #1\] listening must be true or false",
         ),
         (
-            with_agents({"name": "time", "confirm_entry_question": " "}),
-            r"\[agents #1\] confirm_entry_question must not be empty",
+            with_agents({"name": "camera", "confirm_entry": True}),
+            r"\[agents #1\] confirm_entry has gone: autobot no longer asks",
+        ),
+        (
+            with_agents({"name": "question", "confirm_request_question": "Spend?"}),
+            r"\[agents #1\] confirm_request_question has gone",
         ),
         (
             with_agents({"name": "question", "model": "openai"}),
@@ -411,14 +397,18 @@ def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
         (with_agents("time"), r"\[\[agents\]\] entry #1 must be a table"),
         (data(agents={"name": "time"}), r"\[\[agents\]\] must be one or more tables"),
         (
-            data(words={"yes": ["yes", "cancel"]}),
-            r"\[words\] 'cancel' is in both yes and actions",
+            data(words={"home": ["go back", "cancel"]}),
+            r"\[words\] 'cancel' is in both actions and home",
         ),
         (
-            data(words={"no": ["nope", "Nope"]}),
-            r"\[words\] no lists 'Nope' more than once",
+            data(words={"home": ["go back", "Go back"]}),
+            r"\[words\] home lists 'Go back' more than once",
         ),
-        (data(words={"yes": ["yes", " "]}), r"\[words\] yes must be a list of words"),
+        (
+            data(words={"yes": ["yes"]}),
+            r"\[words\] yes has gone: autobot no longer asks for a confirmation",
+        ),
+        (data(words={"no": ["no"]}), r"\[words\] no has gone"),
         (data(words={"actions": "cancel"}), r"\[words\] actions must be a list"),
         (data(words={"maybe": ["perhaps"]}), r"\[words\] unknown key: maybe"),
     ],
@@ -433,9 +423,9 @@ def test_a_bad_definition_or_word_list_is_one_line(
 
 def test_the_word_lists_are_read_and_tidied() -> None:
     words = parse_config(
-        data(words={"yes": [" go  ahead ", "roger"], "no": ["nope"], "actions": []})
+        data(words={"home": [" go  home ", "back"], "actions": []})
     ).words
-    assert words == WordsConfig(yes=("go ahead", "roger"), no=("nope",), actions=())
+    assert words == WordsConfig(actions=(), home=("go home", "back"))
 
 
 def test_a_fallback_may_end_in_a_spoken_line_or_in_a_model() -> None:

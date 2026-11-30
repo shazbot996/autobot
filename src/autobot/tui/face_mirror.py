@@ -10,7 +10,7 @@ and builds, from those events alone, everything the screen draws:
 - the **eyes**, from `pose`: the pose the daemon's eyes hold, as it changes;
 - the **mouth**, from `mouth`: the level of what autobot is saying;
 - the **summary** and **detail** panels, the **position** on the tree, the
-  **skills**, the reflex heard last and its confirmation (`reflex_status`),
+  **skills**, the reflex heard last (`reflex_status`),
   whether autobot hears a word said alone now (`ears`),
   the **mark**, and Mother's narrative and content;
 - the inference **server**'s state, and whether the listener answers;
@@ -352,7 +352,6 @@ def _skills(value: object) -> list[Skill]:
                 kind=kind,
                 label=str(item.get("label", "")),
                 action=str(item.get("action", key.split(":", 1)[-1])),
-                asks_first=bool(item.get("asks")),
                 disabled=bool(item.get("disabled")),
                 heard=bool(item.get("heard")),
                 ready=item.get("ready") is not False,

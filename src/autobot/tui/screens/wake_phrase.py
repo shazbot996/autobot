@@ -16,6 +16,7 @@ from autobot.tui.config_edit import Change
 from autobot.tui.menu import MenuItem
 from autobot.tui.runner import LISTENER_ACK_MODULE, listener_ack_argv
 from autobot.tui.screens.candidate import CandidateScreen
+from autobot.tui.screens.tones import open_tone
 from autobot.tui.state import candidate_exists
 from autobot.tui.ui import Canvas, Rect, fit
 
@@ -150,7 +151,7 @@ class WakePhraseScreen(MenuView):
             return
         result = app.run_command("Playing the acknowledgement", listener_ack_argv())
         if result.ok:
-            app.say(f"Acknowledgement played ({app.config.ack.text!r}).", "ok")
+            app.say(f"Acknowledgement played ({open_tone(app.config.tones)}).", "ok")
         else:
             app.report_failure("Acknowledgement failed", result)
 
@@ -175,7 +176,7 @@ class WakePhraseScreen(MenuView):
             ("Kind", phrase.kind, "value"),
             ("Model", model, role),
             ("Threshold", f"{phrase.threshold:g}", "value"),
-            ("Acknowledgement", f"{self.app.config.ack.text!r}", "value"),
+            ("Acknowledgement", open_tone(self.app.config.tones), "value"),
             (
                 "Training",
                 f"running (pid {job.pid()})" if job.running() else "not running",
@@ -211,7 +212,7 @@ class WakePhraseScreen(MenuView):
             MenuItem(
                 "Play the acknowledgement",
                 self.play_ack,
-                "Speaks the acknowledgement once on the output device",
+                "Plays the acknowledgement, the open tone, once on the output device",
             ),
         ]
         if len(self.app.config.wake_phrases) > 1:

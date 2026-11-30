@@ -7,8 +7,7 @@ configuration alone, in the order routing depends on them:
 1. the wake phrases;
 2. each routing rule's agent, command and mode, in the rules' order, and
    then the name of any agent no rule names;
-3. the yes words and the no words;
-4. the global action keywords.
+3. the global action keywords and the home words.
 
 A word is listed once, whatever its case. The list is cut where the hints,
 joined as the server joins them (`, `), would pass `[server] hint_chars`:
@@ -37,8 +36,6 @@ def candidate_hints(config: Config) -> Iterable[str]:
         # The example phrases are sentences, not vocabulary: they are left out.
     for agent in config.agents:
         yield agent.name
-    yield from config.words.yes
-    yield from config.words.no
     yield from config.words.actions
     yield from config.words.home
 

@@ -9,8 +9,6 @@ the face's game screen (AG-3) and the Agent editor (AG-9):
 - each rule is an **edge** from the root to its agent, labelled with its
   command, and with its mode in brackets when it carries one (AG-7), so two
   rules to one agent are two edges into one node: aliases;
-- a node carries a mark for each confirmation its definition turns on: `?`
-  for the one on the way in, `$?` for the one before a request (AG-13);
 - the global action keywords, `[words] actions`, are not on the tree: they
   can be said at every level, and the face's Skills panel is where they
   are listed (FS-16, AG-14);
@@ -49,10 +47,6 @@ LEVELS = (LEVEL_ROOT, LEVEL_AGENTS, LEVEL_BOSS)
 BOSS_HEADER = "M O T H E R"
 # Columns of padding inside the boss's frame, each side of her header.
 BOSS_PADDING = 4
-
-# The mark on a node for its confirmation on the way in, and before a request.
-MARK_ENTRY = "?"
-MARK_REQUEST = "$?"
 
 # Columns between two agents' places on their level.
 GAP = 2
@@ -103,19 +97,8 @@ class Node:
     # The wake phrase for the root; the agent's name otherwise.
     name: str
     root: bool = False
-    # The confirmations its definition turns on (AG-13).
-    confirm_entry: bool = False
-    confirm_request: bool = False
     # Whether a language model stands behind the agent, from the registry.
     uses_model: bool = False
-
-    @property
-    def marks(self) -> str:
-        """The confirmation marks drawn on the box's top edge."""
-        marks = [MARK_ENTRY] if self.confirm_entry else []
-        if self.confirm_request:
-            marks.append(MARK_REQUEST)
-        return " ".join(marks)
 
 
 @dataclass(frozen=True)
@@ -182,12 +165,9 @@ def build_tree(config: Config, without: Collection[str] = ()) -> Tree:
             continue
         node = nodes.get(route.agent)
         if node is None:
-            definition = config.agent(route.agent)
             agent = AGENTS.get(route.agent)
             node = nodes[route.agent] = Node(
                 route.agent,
-                confirm_entry=definition.confirm_entry,
-                confirm_request=definition.confirm_request,
                 uses_model=agent.uses_model if agent is not None else False,
             )
         edges.append(Edge(route.command, route.mode, node))
@@ -197,15 +177,12 @@ def build_tree(config: Config, without: Collection[str] = ()) -> Tree:
     boss: Node | None = None
     if core is not None:
         defined = [agent for agent in config.agents if agent.name == AGENT_MOTHER]
-        for definition in defined:
+        for _definition in defined:
             # Mother is taken off the agents' level: she is the boss at
             # the end of the map, reached by the `mother` command's edge
             # and by the default edge (MO-14, MO-23).
             boss = nodes.pop(AGENT_MOTHER, None) or Node(
-                AGENT_MOTHER,
-                confirm_entry=definition.confirm_entry,
-                confirm_request=definition.confirm_request,
-                uses_model=core.uses_model,
+                AGENT_MOTHER, uses_model=core.uses_model
             )
             edges.append(Edge(DEFAULT_COMMAND, "", boss, default=True))
     return Tree(root, tuple(nodes.values()), tuple(edges), boss)
@@ -412,15 +389,8 @@ def _middle(x: int, width: int) -> int:
 
 
 def _box_width(node: Node) -> int:
-    """Its name with a space and a frame each side, wide enough for its marks.
-
-    The marks stand right of the middle of the top edge, where the line
-    comes in, so a box with marks is at least twice their width wide.
-    """
-    width = len(node.name) + 4
-    if node.marks:
-        width = max(width, 2 * len(node.marks) + 5)
-    return width
+    """Its name with a space and a frame each side."""
+    return len(node.name) + 4
 
 
 def _joint(
@@ -461,7 +431,7 @@ def _draw_box(
     above: bool = False,
     below: bool = False,
 ) -> None:
-    """A box framed in the panel's glyphs, with its name centred and its marks."""
+    """A box framed in the panel's glyphs, with its name centred."""
     middle = _middle(box.x, box.width)
     edge = glyphs.rule * (box.width - 2)
     put(box.y, box.x, glyphs.panel_top_left + edge + glyphs.panel_top_right)
@@ -470,8 +440,6 @@ def _draw_box(
         joint(box.y, middle, True, False, True, True)
     if below:
         joint(box.y + 2, middle, False, True, True, True)
-    if node.marks:
-        put(box.y, box.right - 2 - len(node.marks), node.marks)
     inside = box.width - 2
     name = node.name.center(inside)
     put(box.y + 1, box.x, glyphs.panel_vertical + name + glyphs.panel_vertical)

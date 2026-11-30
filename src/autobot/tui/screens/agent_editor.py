@@ -8,8 +8,8 @@ so that the selected box is on the screen. Enter on an agent opens its
 
 `AgentView` shows how one agent is built (AG-10): what its code does, as
 text, then its definition as a list of fields (`autobot.tui.agent_edit`).
-Enter on a field changes it: a line of text is typed into a prompt, a
-confirmation or the listening setting is turned on or off (AG-13, AG-15),
+Enter on a field changes it: a line of text is typed into a prompt, the
+listening setting is turned on or off (AG-15),
 and a prompt, the introduce script or the camera's commands are edited in a
 text area inside the panel, which Esc closes and saves. Every change is
 written at once to the agent's `[[agents]]` table in `config/autobot.toml`.

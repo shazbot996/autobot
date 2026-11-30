@@ -22,6 +22,9 @@ provenance:
   - written: schiele/gameon1-address-by-name
     at: 2026-11-28T22:52:00Z
     mode: revise
+  - written: schiele/build-the-configuration-board-plan
+    at: 2026-11-30T01:50:06Z
+    mode: revise
 ---
 
 # autobot — GPU inference server
@@ -39,6 +42,8 @@ The **inference server** is a second program of autobot. It runs on `GAMEON1`, t
 *Revised 2026-11-27: the owner's answers to the open questions recorded. IS-10, IS-14, IS-17 and IS-26 are amended in place.*
 
 *Revised 2026-11-28: IS-3 is amended in place. The NUC names the server as `gameon1.lan`, not by address, on the owner's decision: `GAMEON1`'s address changed from `192.168.86.53` to `192.168.86.204` before it was reserved, and a name follows such a change where a written address does not. The router now reserves `192.168.86.204` for it.*
+
+*Revised 2026-11-29: IS-23 is amended in place. The configuration board (`autobot-configuration-board-SPEC.md`) shows the server's line in its state cell (CM-3) and gives the inference server a screen of its own in the Connections panel (CM-2). IS-23 records what that screen shows today and leaves the rest undecided, because the screen is not designed yet.*
 
 ## Numbered rules, each with its reason
 
@@ -251,7 +256,8 @@ The **inference server** is a second program of autobot. It runs on `GAMEON1`, t
     - **States.** `unknown`, `up`, `degraded` (some jobs ready) and `down`.
     - **Polling.** The NUC polls `/health` every 5 s while the server is up, and backs off from 5 s to 60 s while it is down. Two failures in a row mark the server down, and one healthy answer marks it up.
     - **Fallback.** Each job falls back on its own (IS-4).
-    - **Display.** The main screen shows the server's state beside the listener's, and the face reacts when the server comes or goes.
+    - **Display.** The main screen shows the server's state beside the listener's, in the state cell of the configuration board (CM-3), and the face reacts when the server comes or goes.
+    - **A screen of its own.** The **Inference server** entry of the configuration board's **Connections** panel (CM-2) opens a read-only screen. Today it shows two things: the watcher's one line, as the main screen shows it, and the address `[server] url` names. It is a placeholder. What more the screen shows, and where that comes from, is for a later revision of this spec to say.
     - **Readiness.** The server reports a job ready only after its model has loaded and answered one warm-up request.
 
     Reason: the owner wants the NUC to "look for the API to come alive", and a model can fail while the process runs.

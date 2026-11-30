@@ -25,6 +25,7 @@ from tui_fakes import (
     Harness,
     Key,
     make_harness,
+    open_entry,
     typed,
 )
 
@@ -57,7 +58,7 @@ from autobot.wakeword.dataset import (
 )
 
 RATE = 16000
-MONITOR = "4"
+MONITOR = open_entry("Live monitor")
 AT = "2026-11-26T17:32:23.561+00:00"
 CONTROL = [sys.executable, "-m", "autobot.listener.control"]
 
@@ -665,9 +666,9 @@ def test_a_listener_that_goes_away_forgets_its_stretches(tmp_path: Path) -> None
 
 def test_with_two_phrases_a_miss_asks_which_one(tmp_path: Path) -> None:
     two = CONFIG_TEXT.replace(
-        "[ack]",
+        "[tones]",
         '[[wake_phrases]]\nphrase = "computer"\nkind = "text_match"\n'
-        'threshold = 0.5\ntarget = "ack"\n\n[ack]',
+        'threshold = 0.5\ntarget = "ack"\n\n[tones]',
     )
     harness = make_harness(tmp_path, [], hostname="nuc", config_text=two)
     answer_snapshots(harness, tmp_path)

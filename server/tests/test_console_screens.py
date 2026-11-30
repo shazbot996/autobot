@@ -962,7 +962,7 @@ def test_the_status_screen_marks_the_chat_job_as_mothers_and_no_other(
 def test_a_file_without_her_says_so_by_her_name(desk: Desk) -> None:
     text = desk.store.path.read_text(encoding="utf-8")
     start = text.index("# Mother is the core agent")
-    end = text.index("# The acknowledgement, spoken in the")
+    end = text.index("# The tones: what autobot plays")
     desk.store.path.write_text(text[:start] + text[end:], encoding="utf-8")
     assert screens.prompts(desk.console)["nuc_error"] == (
         "the config file defines no Mother agent"

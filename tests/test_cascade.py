@@ -207,6 +207,8 @@ def test_tier_3_asks_the_server_with_the_closed_list(tmp_path: Path) -> None:
     names = [agent.name for agent in request.agents]
     # Every agent but the core agent, which is the default and not a route.
     assert "weather" in names and "time" in names and "mother" not in names
+    # An agent with no rule is not on the closed list: Mother hands off to it.
+    assert "question" not in names
     weather = next(agent for agent in request.agents if agent.name == "weather")
     assert weather.commands == ("weather", "forecast")
     assert weather.modes == ("forecast",)
@@ -231,6 +233,10 @@ def test_the_request_of_the_shipped_shape_matches_the_contract_example() -> None
         (
             route_answer("mother"),
             "mother refused: the core agent is the default, not a route",
+        ),
+        (
+            route_answer("question"),
+            "question refused: the question agent has no rule, so it is not a route",
         ),
         (
             route_answer("time", mode="forecast", parameters={"zone": "utc"}),

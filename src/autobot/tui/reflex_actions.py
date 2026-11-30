@@ -4,34 +4,21 @@ The listener publishes a `reflex` line for a stretch that was a wake phrase
 and a `[[reflexes]]` phrase said alone (edge control plane spec EC-5,
 EC-7). `FaceModel.feed` hands it to `Reflexes.take` before anything else
 of the same poll, and drops the turn of that stretch: a reflex utterance is
-never a command, a confirmation's answer or a turn of the core agent.
+never a command or a turn of the core agent.
 
 **The session its own wake began.** A reflex's stretch also woke the
 listener. When the running session was begun by that very wake, nothing
 has been routed in it, since the face never hands a reflex's words on as a
-command, and the reflex ends it at once, before it acts (EC-7).
+command, and the reflex ends it at once, with no tone, before it acts
+(EC-7).
 
-**Asking first** (EC-9). A reflex whose entry has `confirm` on asks its
-`confirm_question` through the shared `Confirmation`, with the shared
-`[session] confirm_seconds` and the `[words]` yes and no words. While it is
-open:
-
-- autobot's speech waits: the sentence being spoken is finished, and the
-  next ones wait (`FaceContext.speech_waits`);
-- the question is asked once that sentence has ended. From then until it
-  is answered the running experience stands still: it is not ticked, and
-  the time is left out of the session's clock (`FaceContext.held_seconds`);
-- the answer is taken from the listener's `transcript` lines of kind
-  `reflex`, its local `tiny.en`, so it is heard with `GAMEON1` off. A
-  transcript that is itself a reflex is not an answer, and the session's
-  turns are dropped meanwhile.
-
-A yes acts. A no, or the window without an answer, is one summary line,
-and the session goes on where it was, its speech with it. A reflex heard
-while another's confirmation is open takes its place.
-
-A reflex tapped on the deck (its line carries `tapped`) is never asked
-first: the touch is as deliberate as a yes, and it acts at once.
+**Never asked first.** A reflex acts the moment it is heard, said or
+tapped on the deck: there is no question, and no yes or no is listened
+for. Its phrases are hard to say by chance, and a question in the middle
+of a session broke its flow. The face plays the `heard` tone
+(`FaceContext.chime`) as it acts, except where the reflex ends a session,
+which the `close` tone says instead, and for the side tasks, whose spoken
+answer says it.
 
 **`cancel`** (EC-10), in this order:
 
@@ -42,7 +29,8 @@ first: the touch is as deliberate as a yes, and it acts at once.
 3. the running experience's `cancel()` drops what it holds: the router's
    stands the session at the root, and a core agent's drops any answer
    still on its way, Gemini's included;
-4. the listener's session is closed;
+4. the listener's session is closed, and the close tone plays; with no
+   session to end, the heard tone plays;
 5. "Cancelled." is shown in the summary, not spoken, and the eyes play
    *done*.
 
@@ -51,7 +39,8 @@ in the router.
 
 **`quiet`** (EC-8). Playback stops, the queued speech is cleared and the
 renders not yet played are discarded, and the running experience's
-`quiet()` drops what it still had to say. The session goes on listening.
+`quiet()` drops what it still had to say. The heard tone plays, and the
+session goes on listening.
 
 **The side tasks** (EC-12) read the session and change none of it: not
 the stage, the conversation, the requests in flight or the experience.
@@ -73,7 +62,7 @@ conversation, and it asks neither the server nor the cloud.
 A reflex whose action the face does not have is one detail line.
 A reflex whose skill is disabled (FS-16), whether on the context or by the
 running experience's `disabled_skills`, is one detail line too: its turn is
-still dropped, and it neither asks nor acts.
+still dropped, and it does not act.
 
 **Timings** (EC-16). Each reflex heard is timed from the last voiced frame
 of its stretch: the face takes the event's `latency_ms` off its own clock
@@ -81,14 +70,12 @@ at the moment the line came. That gives the row *recognised*, then, for
 `cancel` and `quiet`, the row *silent* once the sound is cut, and for
 `cancel` the row *ended* once the session has ended and the requests are
 closed. A side task acted on while autobot was silent gives the row
-*spoken* once its answer starts to play. When the reflex asked first, the
-action's rows run from the moment its answer came, since a `transcript`
-line carries no latency of its own.
+*spoken* once its answer starts to play.
 Each row is kept in `Reflexes.timings` with its budget.
 
-Everything here is local: the answer is the NUC's own transcript, the
-question is spoken in the face's local voice, and a reflex makes no request
-of its own (`CN-1`, `CN-2`, EC-1).
+Everything here is local: the reflex is the NUC's own transcript, its
+tone is made on this machine, and a reflex makes no request of its own
+(`CN-1`, `CN-2`, EC-1).
 """
 
 from __future__ import annotations
@@ -98,10 +85,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from autobot.agents.confirm import Confirmation
 from autobot.config import (
     AGENT_MOTHER,
-    DEFAULT_REFLEX_QUESTIONS,
     REFLEX_CANCEL,
     REFLEX_PROGRESS,
     REFLEX_QUIET,
@@ -109,8 +94,8 @@ from autobot.config import (
     REFLEX_SERVER,
     ReflexConfig,
 )
-from autobot.reflexes import match_reflex
 from autobot.routing import normalise
+from autobot.tones import VERB_HEARD
 from autobot.tui.face import MARK_CANCELLED, FaceContext, FaceModel, reflex_skill
 from autobot.tui.monitor import Event
 from autobot.tui.router import Progress
@@ -121,9 +106,6 @@ if TYPE_CHECKING:
 
 # What the summary shows after a `cancel`: shown, never spoken (EC-10).
 CANCELLED = "Cancelled."
-# A reflex's confirmation that was not answered yes.
-NOT_CONFIRMED = 'Not confirmed: "{phrase}" was not done.'
-NO_ANSWER = 'No answer: "{phrase}" was not done.'
 # The detail line of a reflex whose action the face does not have.
 NOT_BUILT = 'reflex "{phrase}": the {action} action is not built'
 # The detail line of a reflex whose skill is disabled (FS-16).
@@ -140,7 +122,7 @@ STAGE_WORDS: Mapping[str, str] = {
     "closing": "finishing",
 }
 # The stages said as they are named: "is thinking".
-STAGE_VERBS = ("listening", "thinking", "confirming", "running")
+STAGE_VERBS = ("listening", "thinking", "running")
 
 # The rows of EC-16 the face measures, and their budgets in seconds.
 ROW_RECOGNISED = "recognised"
@@ -240,11 +222,7 @@ def reflex_for(heard: Heard, reflexes: Sequence[ReflexConfig]) -> ReflexConfig:
             heard.phrase
         ):
             return reflex
-    return ReflexConfig(
-        phrase=heard.phrase,
-        action=heard.action,
-        confirm_question=DEFAULT_REFLEX_QUESTIONS.get(heard.action, ""),
-    )
+    return ReflexConfig(phrase=heard.phrase, action=heard.action)
 
 
 def _skill_off(model: FaceModel, key: str) -> bool:
@@ -254,37 +232,10 @@ def _skill_off(model: FaceModel, key: str) -> bool:
     return any(skill.key == key and skill.disabled for skill in model.skills())
 
 
-class Pending:
-    """A reflex heard whose confirmation is open."""
-
-    def __init__(
-        self, heard: Heard, reflex: ReflexConfig, confirmation: Confirmation
-    ) -> None:
-        self.heard = heard
-        self.reflex = reflex
-        self.confirmation = confirmation
-        # When the question began to be asked, on the face's clock; None while
-        # the sentence being spoken is finished first.
-        self.asked_at: float | None = None
-        # When the last answer came, on the face's clock.
-        self.answered_at: float | None = None
-
-    @property
-    def listening(self) -> bool:
-        """Whether the question has been spoken and waits for its answer."""
-        confirmation = self.confirmation
-        return (
-            self.asked_at is not None
-            and not confirmation.asking
-            and not confirmation.done
-        )
-
-
 class Reflexes:
-    """The reflexes the face has heard, the confirmation one has open, and their timings."""
+    """The reflexes the face has heard, and their timings."""
 
     def __init__(self) -> None:
-        self.pending: Pending | None = None
         # The last reflex heard, and the measured rows, newest last.
         self.last: Heard | None = None
         self.timings: deque[Timing] = deque(maxlen=TIMINGS)
@@ -304,13 +255,13 @@ class Reflexes:
         return stretch is not None and stretch in self._stretches
 
     def drops(self, stretch: int | None) -> bool:
-        """Whether the turn of `stretch` is dropped: it was a reflex, or one is being confirmed."""
-        return self.pending is not None or self.is_reflex(stretch)
+        """Whether the turn of `stretch` is dropped: it was a reflex."""
+        return self.is_reflex(stretch)
 
     # --- a reflex heard ---------------------------------------------------------
 
     def take(self, model: FaceModel, event: Event) -> None:
-        """A `reflex` line: end the session its wake began, then ask, or act."""
+        """A `reflex` line: end the session its wake began, then act at once."""
         face = model.context
         heard = heard_from(event, face.clock())
         if heard is None:
@@ -325,99 +276,26 @@ class Reflexes:
         self.last = heard
         self._time(heard.action, ROW_RECOGNISED, heard.latency)
         if model.running and model.session_stretch == heard.stretch:
-            # Nothing was routed in it: the reflex ends it before it acts.
-            model.end_session()
+            # Nothing was routed in it: the reflex ends it, silently, before it acts.
+            model.end_session(chime=False)
         if reflex.action not in self._actions:
             face.detail.append(
                 NOT_BUILT.format(phrase=reflex.phrase, action=reflex.action)
             )
             return
-        if self.pending is not None:
-            # The newer reflex takes the place of the one being confirmed.
-            if self.pending.asked_at is not None:
-                face.stop()
-                face.release()
-            self._resume(face)
-        if not reflex.confirm or event.get("tapped") is True:
-            self._act(model, reflex, heard.voiced_at)
-            return
-        self.pending = Pending(
-            heard, reflex, Confirmation(reflex.confirm_question, face.config.words)
-        )
-        face.speech_waits = True
-        face.voice.prepare(reflex.confirm_question)
-
-    def hear(self, model: FaceModel, event: Event) -> None:
-        """A `transcript` line of kind `reflex`: the answer, while one is awaited."""
-        pending = self.pending
-        if pending is None or not pending.listening:
-            return
-        text = " ".join(str(event.get("text", "")).split())
-        if not text:
-            return
-        face = model.context
-        config = face.config
-        wakes = [wake.phrase for wake in config.wake_phrases]
-        if match_reflex(text, wakes, config.reflexes) is not None:
-            # A reflex is never a confirmation's answer (EC-7).
-            return
-        face.heard.append(text)
-        pending.answered_at = face.clock()
+        self._actions[reflex.action](model, heard.voiced_at)
 
     # --- each frame ---------------------------------------------------------------
 
-    def tick(self, model: FaceModel) -> bool:
-        """One frame of the open confirmation; whether the experience stands still in it."""
+    def tick(self, model: FaceModel) -> None:
+        """One frame: the side tasks' answers that have started to play are timed."""
         self._time_spoken()
-        pending = self.pending
-        if pending is None:
-            return False
-        face = model.context
-        if pending.asked_at is None:
-            if face.playing or face.ticker.muted:
-                # The sentence being spoken is finished first.
-                return False
-            pending.asked_at = face.clock()
-        confirmation = pending.confirmation
-        # Only the reflex's own question is spoken while it is open.
-        face.speech_waits = False
-        try:
-            confirmation.tick(face)
-        finally:
-            face.speech_waits = True
-        if not confirmation.done:
-            return True
-        self._resume(face)
-        if confirmation.outcome == "yes":
-            answered = pending.answered_at
-            self._act(
-                model, pending.reflex, face.clock() if answered is None else answered
-            )
-        else:
-            line = NOT_CONFIRMED if confirmation.outcome == "no" else NO_ANSWER
-            face.summary.add(line.format(phrase=pending.reflex.phrase))
-        return False
 
     def drop(self, face: FaceContext) -> None:
-        """The face closes: an open confirmation is dropped unanswered."""
-        self.pending = None
+        """The face closes: nothing more is timed."""
         self._spoken.clear()
-        face.speech_waits = False
-
-    def _resume(self, face: FaceContext) -> None:
-        """The confirmation is over: the speech and the experience go on."""
-        pending = self.pending
-        self.pending = None
-        face.speech_waits = False
-        if pending is not None and pending.asked_at is not None:
-            face.held_seconds += face.clock() - pending.asked_at
-            # The answer is no one else's.
-            face.heard.clear()
 
     # --- the actions --------------------------------------------------------------
-
-    def _act(self, model: FaceModel, reflex: ReflexConfig, since: float) -> None:
-        self._actions[reflex.action](model, since)
 
     def _cancel(self, model: FaceModel, since: float) -> None:
         """End the session and everything in flight (EC-10)."""
@@ -425,7 +303,11 @@ class Reflexes:
         face.hush()
         self._time(REFLEX_CANCEL, ROW_SILENT, face.clock() - since)
         face.in_flight.close_all()
-        model.end_session()
+        if model.running:
+            # The close tone says the session has ended.
+            model.end_session()
+        else:
+            face.chime(VERB_HEARD)
         self._time(REFLEX_CANCEL, ROW_ENDED, face.clock() - since)
         face.summary.add(CANCELLED)
         face.mark(MARK_CANCELLED)
@@ -439,6 +321,7 @@ class Reflexes:
         if callable(quiet):
             quiet()
         self._time(REFLEX_QUIET, ROW_SILENT, face.clock() - since)
+        face.chime(VERB_HEARD)
 
     # --- the side tasks (EC-12) -------------------------------------------------------
 
@@ -469,7 +352,11 @@ class Reflexes:
         self._aside(face, REFLEX_SERVER, line, since)
 
     def _aside(self, face: FaceContext, action: str, line: str, since: float) -> None:
-        """Speak a side task's answer as an aside; time it when autobot was silent."""
+        """Speak a side task's answer as an aside; time it when autobot was silent.
+
+        No tone comes before it: the answer, said at once, is what says the
+        reflex was heard.
+        """
         silent = not face.playing and not face.ticker.muted and not face.aside_pending
         speaker = face.aside(line)
         if silent:

@@ -3,7 +3,7 @@
 A sentence Mother speaks is either rendered whole by the local piper voice
 (`autobot.agents.speech.Speaker`) or sent to the inference server's
 `/v1/tts` and played while it still arrives (`StreamSpeaker`). Piper is
-Tier 1's voice and the fallback: autobot's own lines, the confirmations, the
+Tier 1's voice and the fallback: autobot's own lines, the
 asides and everything said while the server's voice cannot be used are
 piper's, on this machine (MV-25).
 
@@ -21,8 +21,8 @@ buffer:
 2. **Request.** `release_request` sends the scrubbed sentence, on a worker
    thread. The agent releases one at a time, so that only one request is in
    flight (MV-11); the next sentence's is released while this one plays.
-3. **Hold and play.** At the first chunk it waits as every line waits (an
-   aside, a reflex's confirmation, a hush), holds the listener's ears once,
+3. **Hold and play.** At the first chunk it waits as every line waits (a
+   tone, an aside, a hush), holds the listener's ears once,
    for an upper bound of the sentence's length, and plays the buffer on the
    output device as it fills (MV-12, MV-14).
 4. **Done.** When playback has ended the face hears again.
@@ -189,9 +189,6 @@ class StreamSpeaker(Speaker):
             return
         if not self._playing:
             if self._ear is None:
-                if face.speech_waits:
-                    # A reflex's confirmation is open: the line waits for its answer.
-                    return
                 if not face.may_play(self):
                     return
                 _unqueue(face, self.text)

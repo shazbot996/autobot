@@ -40,14 +40,12 @@ from autobot.tui.ui import Glyphs
 PHASE_LISTENING = "listening"
 PHASE_WAKE = "wake"
 PHASE_COMMAND = "command"
-PHASE_CONFIRMING = "confirming"
 PHASE_RUNNING = "running"
 PHASE_DONE = "done"
 PHASES = (
     PHASE_LISTENING,
     PHASE_WAKE,
     PHASE_COMMAND,
-    PHASE_CONFIRMING,
     PHASE_RUNNING,
     PHASE_DONE,
 )

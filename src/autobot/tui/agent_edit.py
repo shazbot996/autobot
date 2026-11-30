@@ -375,41 +375,6 @@ def fields(
     if agent.uses_model or agent.name == AGENT_INTRODUCE:
         label = "Script" if agent.name == AGENT_INTRODUCE else "Prompt"
         rows.append(Field(label, MULTI_LINE, definition.prompt, "prompt", index))
-    rows += [
-        Field(
-            "Confirm on the way in",
-            TOGGLE,
-            definition.confirm_entry,
-            "confirm_entry",
-            index,
-        ),
-        Field(
-            "Question",
-            TEXT,
-            definition.confirm_entry_question,
-            "confirm_entry_question",
-            index,
-            check=empty_complaint,
-        ),
-    ]
-    if agent.sends_requests:
-        rows += [
-            Field(
-                "Confirm before a request",
-                TOGGLE,
-                definition.confirm_request,
-                "confirm_request",
-                index,
-            ),
-            Field(
-                "Question",
-                TEXT,
-                definition.confirm_request_question,
-                "confirm_request_question",
-                index,
-                check=empty_complaint,
-            ),
-        ]
     rows.append(Field("Listening", TOGGLE, definition.listening, "listening", index))
     # The persona the agent speaks as: a choice among `[voices]` (MO-6).
     rows.append(

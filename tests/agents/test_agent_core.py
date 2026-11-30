@@ -28,7 +28,6 @@ from autobot.agents.core import (
     FIRST_WORD,
     HANDOFF_CUE,
     LISTENING,
-    NOT_CONFIRMED,
     OVER_BUDGET,
     REACHED_BY_FALL_THROUGH,
     THINKING,
@@ -478,27 +477,19 @@ def test_a_stream_cut_after_it_began_is_trouble_and_is_not_asked_again(
 # --- the handoff (IS-20) ------------------------------------------------------------
 
 HANDOFF = {"agent": "question", "query": "how far away is the moon"}
-ASK_FIRST = (
-    '[[agents]]\nname = "question"\nmodel = "gemini"\nconfirm_request = true\n'
-    'confirm_request_question = "This may cost a few cents. Ask?"\n'
-)
+GEMINI_QUESTION = '[[agents]]\nname = "question"\nmodel = "gemini"\n'
 
 
-def test_a_handoff_goes_to_the_question_agents_model_after_a_yes(
+def test_a_handoff_goes_to_the_question_agents_model_at_once(
     tmp_path: Path,
 ) -> None:
     local = FakeModel(replies=[reply("Let me ask about that.", handoff=HANDOFF)])
     gemini = FakeModel(answer='{"summary": "About 384,400 km.", "detail": ["far"]}')
-    rig = rig_with(tmp_path, local=local, gemini=gemini, extra=ASK_FIRST)
+    rig = rig_with(tmp_path, local=local, gemini=gemini, extra=GEMINI_QUESTION)
     agent = start(rig, "how far is the moon")
-    until(rig, agent, "confirming")
-    # The cue is shown before anything is asked of anyone.
-    assert HANDOFF_CUE.format(agent="question") in rig.summary
-    assert gemini.calls == []
-    rig.frames(2.0)
-    assert "This may cost a few cents. Ask?" in rig.voice.said
-    rig.hear("yes")
     until(rig, agent, "listening")
+    # The cue is shown, and nothing was asked first.
+    assert HANDOFF_CUE.format(agent="question") in rig.summary
     # The question agent's own prompt, and the query the core agent gave.
     assert gemini.calls == [(QUESTION_PROMPT, "how far away is the moon")]
     assert rig.voice.said[-1] == "About 384,400 km."
@@ -506,19 +497,6 @@ def test_a_handoff_goes_to_the_question_agents_model_after_a_yes(
     assert agent.messages[-1].content == gemini.answer
     # The local model was asked once, and never to call a cloud service.
     assert len(local.chats) == 1 and gemini.chats == []
-
-
-def test_a_no_to_the_handoff_sends_nothing(tmp_path: Path) -> None:
-    local = FakeModel(replies=[reply("Let me ask about that.", handoff=HANDOFF)])
-    gemini = FakeModel()
-    rig = rig_with(tmp_path, local=local, gemini=gemini, extra=ASK_FIRST)
-    agent = start(rig, "how far is the moon")
-    until(rig, agent, "confirming")
-    rig.frames(2.0)
-    rig.hear("no")
-    until(rig, agent, "listening")
-    assert gemini.calls == []
-    assert NOT_CONFIRMED.format(agent="question") in rig.summary
 
 
 def test_a_handoff_without_a_confirmation_is_sent_at_once(tmp_path: Path) -> None:
@@ -853,23 +831,16 @@ def test_her_chains_spoken_line_is_in_her_voice_too(tmp_path: Path) -> None:
     assert rig.voice.voices == [("the server is away", LESSAC)]
 
 
-def test_a_handed_off_answer_is_hers_and_the_confirmation_before_it_is_autobots(
-    tmp_path: Path,
-) -> None:
+def test_a_handed_off_answer_is_hers(tmp_path: Path) -> None:
     local = FakeModel(replies=[reply("Let me ask about that.", handoff=HANDOFF)])
     gemini = FakeModel(answer='{"summary": "About 384,400 km.", "detail": ["far"]}')
-    rig = rig_with(tmp_path, local=local, gemini=gemini, extra=ASK_FIRST)
+    rig = rig_with(tmp_path, local=local, gemini=gemini, extra=GEMINI_QUESTION)
     agent = start(rig, "how far is the moon")
-    until(rig, agent, "confirming")
-    rig.frames(2.0)
-    rig.hear("yes")
     until(rig, agent, "listening")
     spoken = dict(rig.voice.voices)
     # Her line, and the question agent's answer as she speaks it (MO-7).
     assert spoken["Let me ask about that."] == LESSAC
     assert spoken["About 384,400 km."] == LESSAC
-    # The confirmation is control: autobot's own voice, inside her session (MO-16).
-    assert spoken["This may cost a few cents. Ask?"] == JOE
 
 
 def test_the_question_agent_reached_by_its_own_keyword_speaks_as_autobot(

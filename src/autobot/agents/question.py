@@ -24,14 +24,11 @@ top of where the exchange stands: 3, 2, 1, BEEP, ASK, THINK, ANSWER.
    The recording is held in memory only, never written anywhere, and is
    dropped once transcribed (TS-4, TS-5). A transcript that is a global
    action keyword (`cancel`) ends the agent; an empty one says so.
-4. **The confirmation.** With `confirm_request` on, the definition's
-   question is asked first (AG-13): anything but a yes ends the agent with
-   nothing sent.
-5. **Asking.** The definition's prompt and the query go to the language
+4. **Asking.** The definition's prompt and the query go to the language
    model on a thread, with the eyes *working* (`Seams.model`: Gemini,
    through the ADK on Vertex AI, as autobot's service account, in the
    interface). A failure is one *trouble* line.
-6. **The answer.** The model's text is taken apart into the two parts of
+5. **The answer.** The model's text is taken apart into the two parts of
    AG-4 (`response.parse_model_response`): the summary is spoken in the
    local voice and the detail is laid out in the panel.
 
@@ -49,7 +46,6 @@ from typing import Literal
 import numpy as np
 
 from autobot.agents.base import Launch
-from autobot.agents.confirm import Confirmation
 from autobot.agents.hearing import LOCAL_SOURCE, Heard
 from autobot.agents.models import KIND_LINE, Answered, first_answer
 from autobot.agents.response import Response, parse_model_response
@@ -67,7 +63,6 @@ type Stage = Literal[
     "counting",
     "recording",
     "hearing",
-    "confirming",
     "asking",
     "answer",
     "done",
@@ -94,7 +89,6 @@ CANCELLED = "Cancelled: nothing was sent."
 NO_MODEL = "the question agent has no language model here"
 NO_HEARING = "the question agent cannot transcribe a recording here"
 NO_ANSWER = "the language model gave no answer"
-NOT_CONFIRMED = "Not confirmed: nothing was sent."
 NO_AUDIO = "the microphone stopped delivering audio"
 MIC_NOT_OPEN = "the microphone is not open"
 # What the off-NUC refusal names.
@@ -236,7 +230,6 @@ class Question:
         self.source = LOCAL_SOURCE
         self.stage: Stage = "asking"
         self._task: FunctionTask | None = None
-        self._confirmation: Confirmation | None = None
         self._reply: Reply | None = None
         self._done = False
         # The invitation and the countdown.
@@ -285,8 +278,6 @@ class Question:
             self._recording(face)
         elif self.stage == "hearing":
             self._heard(face)
-        elif self.stage == "confirming":
-            self._confirming(face)
         elif self.stage == "asking":
             self._asked(face)
         elif self.stage == "answer":
@@ -482,30 +473,11 @@ class Question:
             capture.take_clip()
         self._capture = None
 
-    # --- the query, the confirmation and the answer --------------------------------
+    # --- the query and the answer ---------------------------------------------------
 
     def _have_query(self, face: FaceContext) -> None:
         for line in self._asked_lines():
             face.detail.append(line)
-        if self._definition.confirm_request:
-            self.stage = "confirming"
-            self._confirmation = face.confirm(self._definition.confirm_request_question)
-            self._confirming(face)
-            return
-        self._ask(face)
-
-    def _confirming(self, face: FaceContext) -> None:
-        confirmation = self._confirmation
-        assert confirmation is not None
-        confirmation.tick(face)
-        if not confirmation.done:
-            return
-        self._confirmation = None
-        if confirmation.outcome != "yes":
-            face.summary.add(NOT_CONFIRMED)
-            face.react("done")
-            self._done = True
-            return
         self._ask(face)
 
     def _ask(self, face: FaceContext) -> None:

@@ -24,6 +24,8 @@ from tui_fakes import (
     Harness,
     Key,
     make_harness,
+    open_entry,
+    select_entry,
     typed,
 )
 
@@ -51,7 +53,7 @@ from autobot.tui.screens.deck import (
 )
 
 # The main menu's ninth entry, under Service.
-OPEN: list[Key] = ["9"]
+OPEN = open_entry("Deck")
 # The Deck screen's entries, by the digit that chooses them.
 START, STOP, STATUS, INSTALL, APPROVE, EDIT, REMOVE = "1", "2", "3", "4", "5", "6", "7"
 CLEAR = 21  # Ctrl-U empties a prompt's field.
@@ -139,18 +141,22 @@ def actions(harness: Harness) -> list[list[str]]:
 # --- the screen ---------------------------------------------------------------
 
 
-def test_the_main_menu_shows_deck_under_service(tmp_path: Path) -> None:
+def test_the_board_has_deck_first_in_the_connections_panel(tmp_path: Path) -> None:
     harness = make_harness(tmp_path, [-1, "q"])
     assert harness.run() == 0
     rows = harness.screen.frames[0].splitlines()
-    service = next(number for number, row in enumerate(rows) if "8  Service" in row)
-    assert "9  Deck" in rows[service + 1]
-    # The menu alone asks the daemon nothing.
+    title = next(number for number, row in enumerate(rows) if "5 Connections" in row)
+    # The inside of the panel starts a column left of the title in its frame.
+    column = rows[title].index("5 Connections") - 1
+    # Under the title: the purpose line, then Deck as the first entry (CM-2).
+    assert rows[title + 1][column:].startswith("Beyond this machine")
+    assert rows[title + 2][column:].startswith("Deck")
+    # The board alone asks the daemon nothing.
     assert harness.runner.calls == []
 
 
 def test_the_hint_says_what_the_screen_is_for(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [*[ord("j")] * 8, -1, "q"])
+    harness = make_harness(tmp_path, [select_entry("Deck"), -1, "q"])
     assert harness.run() == 0
     assert harness.screen.saw(
         "Run the daemon; approve and label the household's devices"

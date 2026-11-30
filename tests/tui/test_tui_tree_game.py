@@ -16,7 +16,6 @@ from autobot.config import load_config
 from autobot.tui.face_reactions import ACROSS, LEVELS, LIDS, Pose
 from autobot.tui.tree_game import (
     PHASE_COMMAND,
-    PHASE_CONFIRMING,
     PHASE_DONE,
     PHASE_LISTENING,
     PHASE_RUNNING,
@@ -37,7 +36,6 @@ ROWS, COLS = 10, 40
 LISTENING = Position(LEVEL_ROOT, "", PHASE_LISTENING)
 WAKE = Position(LEVEL_AGENTS, "", PHASE_WAKE)
 WEATHER = Position(LEVEL_AGENTS, "weather", PHASE_COMMAND)
-CONFIRMING = Position(LEVEL_AGENTS, "weather", PHASE_CONFIRMING)
 RUNNING = Position(LEVEL_AGENTS, "weather", PHASE_RUNNING)
 DONE = Position(LEVEL_ROOT, "", PHASE_DONE)
 
@@ -102,7 +100,7 @@ def test_running_opens_the_level_and_done_returns_him_to_the_root(
 ) -> None:
     game = Game(picture)
     now = START
-    for position in (WAKE, WEATHER, CONFIRMING):
+    for position in (WAKE, WEATHER):
         game.follow(position, now)
         now += TRAVEL_SECONDS
     assert not game.level_view(now)

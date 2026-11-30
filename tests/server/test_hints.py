@@ -26,10 +26,11 @@ def test_the_hints_are_the_wake_phrase_the_routes_and_the_word_lists(
         "introduce",
         "echo",
     )
-    # The yes and no words, the action keywords, and the home words.
-    assert hints[10:13] == ("yes", "yeah", "yep")
+    # The action keywords and the home words; there are no yes or no words.
+    assert hints[10:13] == ("cancel", "go back", "go home")
     assert list(hints).count("mother") == 1
-    assert "never mind" in hints and hints[-3:] == ("cancel", "go back", "go home")
+    assert "yes" not in hints and "never mind" not in hints
+    assert hints[-3:] == ("cancel", "go back", "go home")
     assert len(set(hints)) == len(hints)
 
 

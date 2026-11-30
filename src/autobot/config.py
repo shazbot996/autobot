@@ -21,6 +21,14 @@ from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from autobot.tones import (
+    DEFAULT_NOTES,
+    DEFAULT_SOUND,
+    DEFAULT_VOLUME,
+    SOUNDS,
+    note_complaint,
+)
+
 CONFIG_ENV_VAR = "AUTOBOT_CONFIG"
 DEFAULT_CONFIG_PATH = Path("config/autobot.toml")
 
@@ -147,9 +155,17 @@ class WakePhraseConfig:
 
 
 @dataclass(frozen=True)
-class AckConfig:
-    # Spoken in the `reflex` persona's voice, `[voices] reflex` (MO-5, MO-7).
-    text: str = "Yes?"
+class TonesConfig:
+    """The `[tones]` table: the tones autobot plays for his own steps (`autobot.tones`).
+
+    `sound` is the timbre every tone is played in; `notes` the pair (A, B)
+    that each verb plays in its own order: `open` A B, `close` B A, `heard`
+    A. `volume` is the loudest sample, as a share of full scale.
+    """
+
+    sound: str = DEFAULT_SOUND
+    notes: tuple[str, str] = DEFAULT_NOTES
+    volume: float = DEFAULT_VOLUME
 
 
 # The personas: who speaks (MO-5). autobot himself, Tier 1, is `reflex`;
@@ -193,7 +209,7 @@ class VoicesConfig:
 
     @property
     def reflex(self) -> str:
-        """autobot's own voice: the acknowledgement, the confirmations, the asides."""
+        """autobot's own voice: the side tasks' answers and his own lines."""
         return self.voice(PERSONA_REFLEX)
 
     @property
@@ -264,14 +280,6 @@ REFLEX_ACTIONS = (
     REFLEX_REPEAT,
     REFLEX_SERVER,
 )
-# The question a reflex asks first when its entry gives none (EC-9).
-DEFAULT_REFLEX_QUESTIONS: Mapping[str, str] = {
-    REFLEX_CANCEL: "Cancel everything?",
-    REFLEX_PROGRESS: "Check progress?",
-    REFLEX_QUIET: "Stop talking?",
-    REFLEX_REPEAT: "Repeat that?",
-    REFLEX_SERVER: "Check the server?",
-}
 
 
 @dataclass(frozen=True)
@@ -282,39 +290,16 @@ class ReflexConfig:
     phrase: str
     # One of `REFLEX_ACTIONS`.
     action: str
-    # Whether the reflex asks `confirm_question` before it acts (EC-9).
-    confirm: bool = True
-    confirm_question: str = ""
 
 
-# The reflexes when the file has no `[[reflexes]]`: the five of EC-8, each
-# asking first.
+# The reflexes when the file has no `[[reflexes]]`: the five of EC-8. Each
+# acts at once: a reflex never asks first.
 DEFAULT_REFLEXES = (
-    ReflexConfig(
-        phrase="cancel",
-        action=REFLEX_CANCEL,
-        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_CANCEL],
-    ),
-    ReflexConfig(
-        phrase="check progress",
-        action=REFLEX_PROGRESS,
-        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_PROGRESS],
-    ),
-    ReflexConfig(
-        phrase="stop talking",
-        action=REFLEX_QUIET,
-        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_QUIET],
-    ),
-    ReflexConfig(
-        phrase="repeat that",
-        action=REFLEX_REPEAT,
-        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_REPEAT],
-    ),
-    ReflexConfig(
-        phrase="server status",
-        action=REFLEX_SERVER,
-        confirm_question=DEFAULT_REFLEX_QUESTIONS[REFLEX_SERVER],
-    ),
+    ReflexConfig(phrase="cancel", action=REFLEX_CANCEL),
+    ReflexConfig(phrase="check progress", action=REFLEX_PROGRESS),
+    ReflexConfig(phrase="stop talking", action=REFLEX_QUIET),
+    ReflexConfig(phrase="repeat that", action=REFLEX_REPEAT),
+    ReflexConfig(phrase="server status", action=REFLEX_SERVER),
 )
 
 # The most seconds a session timing may be set to (EC-9).
@@ -325,18 +310,10 @@ SESSION_SECONDS_MAX = 60.0
 class SessionConfig:
     """The shared timings of a session: the `[session]` table (EC-9)."""
 
-    # How long every confirmation waits for its answer, counted from when the
-    # question has been spoken.
-    confirm_seconds: float = 5.0
     # How long the session listens for a command before it ends.
     idle_seconds: float = 5.0
 
 
-# The question each confirmation asks when the definition gives none (AG-13).
-DEFAULT_ENTRY_QUESTION = "Are you sure you want to start this?"
-DEFAULT_REQUEST_QUESTION = (
-    "This may cost a few dollars. Are you sure you want to run this?"
-)
 # The weather agent's API key, as a secret in Secret Manager (GC-9).
 DEFAULT_WEATHER_SECRET = "autobot-weather-api-key"
 
@@ -356,10 +333,6 @@ _AGENT_KEYS = (
     "name",
     "description",
     "prompt",
-    "confirm_entry",
-    "confirm_entry_question",
-    "confirm_request",
-    "confirm_request_question",
     "listening",
     "voice",
     "model",
@@ -415,12 +388,6 @@ class AgentConfig:
     # The prompt wrapped around the owner's words, for an agent that calls a
     # language model; the written script of the `introduce` agent.
     prompt: str = ""
-    # The confirmation after the command matches, before the agent starts.
-    confirm_entry: bool = False
-    confirm_entry_question: str = DEFAULT_ENTRY_QUESTION
-    # The confirmation before the agent sends a request off the machine.
-    confirm_request: bool = False
-    confirm_request_question: str = DEFAULT_REQUEST_QUESTION
     # Whether the face listens while the agent's running view is shown (AG-15).
     listening: bool = True
     # The persona the agent speaks as: a key of `[voices]` (MO-6).
@@ -571,39 +538,11 @@ DEFAULT_AGENTS = (
 
 @dataclass(frozen=True)
 class WordsConfig:
-    """The shared word lists of the `[words]` table (AG-13, AG-14).
+    """The shared word lists of the `[words]` table (AG-14).
 
     A word stands in one list only.
     """
 
-    # The words that answer a confirmation yes.
-    yes: tuple[str, ...] = (
-        "yes",
-        "yeah",
-        "yep",
-        "yup",
-        "sure",
-        "okay",
-        "ok",
-        "affirmative",
-        "go ahead",
-        "you bet",
-        "you betcha",
-        "do it",
-        "absolutely",
-        "please do",
-    )
-    # The words that answer it no.
-    no: tuple[str, ...] = (
-        "no",
-        "nope",
-        "nah",
-        "no way",
-        "negative",
-        "stop",
-        "don't",
-        "never mind",
-    )
     # The global action keywords, checked before the rules.
     actions: tuple[str, ...] = ("cancel",)
     # The home words: said alone in a session, at any step, they end it and
@@ -796,7 +735,8 @@ class Config:
     host: HostConfig
     audio: AudioConfig
     wake_phrases: tuple[WakePhraseConfig, ...]
-    ack: AckConfig
+    # The tones autobot plays for his own steps (`autobot.tones`).
+    tones: TonesConfig = TonesConfig()
     # The personas and their voices (MO-5).
     voices: VoicesConfig = VoicesConfig()
     timing: TimingConfig = TimingConfig()
@@ -889,6 +829,7 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
             "audio",
             "wake_phrases",
             "ack",
+            "tones",
             "tui",
             "routes",
             "gcp",
@@ -939,14 +880,13 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
 
     wake_phrases = _wake_phrases(data)
 
-    ack_table = _table(data, "ack", required=False)
-    if "voice" in ack_table:
-        # One value in one place: the acknowledgement speaks as `reflex` (MO-5).
-        raise ConfigError("[ack] voice has moved: put its value in [voices] reflex")
-    _reject_unknown(ack_table, "ack", ("text",))
-    ack = AckConfig(
-        text=_str(ack_table, "ack", "text", default=AckConfig.text, non_empty=True),
-    )
+    if "ack" in data:
+        # The acknowledgement is no longer spoken: it is the `open` tone.
+        raise ConfigError(
+            "[ack] has gone: the acknowledgement is now the open tone of [tones]; "
+            "remove the [ack] table"
+        )
+    tones = _tones(data)
     voices = _voices(data)
 
     tui_table = _table(data, "tui", required=False)
@@ -963,7 +903,7 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
         host=host,
         audio=audio,
         wake_phrases=wake_phrases,
-        ack=ack,
+        tones=tones,
         voices=voices,
         timing=_timing(data),
         tui=TuiConfig(theme=theme),
@@ -1355,6 +1295,7 @@ def _agents(
             raise ConfigError(
                 f"[{where}] {foreign[0]} is not a setting of the {name} agent"
             )
+        _reject_removed(item, where, _CONFIRMATION_AGENT_KEYS)
         _reject_unknown(item, where, (*_AGENT_KEYS, *owned))
         default = defaults[name]
         zip_code = _str(item, where, "zip_code", default=default.zip_code).strip()
@@ -1386,26 +1327,6 @@ def _agents(
                     item, where, "description", default=default.description
                 ).strip(),
                 prompt=_str(item, where, "prompt", default=default.prompt),
-                confirm_entry=_bool(
-                    item, where, "confirm_entry", default=default.confirm_entry
-                ),
-                confirm_entry_question=_str(
-                    item,
-                    where,
-                    "confirm_entry_question",
-                    default=default.confirm_entry_question,
-                    non_empty=True,
-                ).strip(),
-                confirm_request=_bool(
-                    item, where, "confirm_request", default=default.confirm_request
-                ),
-                confirm_request_question=_str(
-                    item,
-                    where,
-                    "confirm_request_question",
-                    default=default.confirm_request_question,
-                    non_empty=True,
-                ).strip(),
                 listening=_bool(item, where, "listening", default=default.listening),
                 voice=voice,
                 model=model,
@@ -1735,7 +1656,8 @@ def url_complaint(text: str) -> str | None:
 def _words(data: Mapping[str, object]) -> WordsConfig:
     """The `[words]` table; each list its default when absent."""
     table = _table(data, "words", required=False)
-    keys = ("yes", "no", "actions", "home")
+    keys = ("actions", "home")
+    _reject_removed(table, "words", _CONFIRMATION_WORDS)
     _reject_unknown(table, "words", keys)
     defaults = WordsConfig()
     lists: dict[str, tuple[str, ...]] = {}
@@ -1759,8 +1681,6 @@ def _words(data: Mapping[str, object]) -> WordsConfig:
             seen[folded] = key
         lists[key] = words
     return WordsConfig(
-        yes=lists["yes"],
-        no=lists["no"],
         actions=lists["actions"],
         home=lists["home"],
     )
@@ -1792,9 +1712,8 @@ def _reflexes(
         where = f"reflexes #{number}"
         if not isinstance(item, dict):
             raise ConfigError(f"[[reflexes]] entry #{number} must be a table")
-        _reject_unknown(
-            item, where, ("phrase", "action", "confirm", "confirm_question")
-        )
+        _reject_removed(item, where, _CONFIRMATION_REFLEX_KEYS)
+        _reject_unknown(item, where, ("phrase", "action"))
         phrase = " ".join(_str(item, where, "phrase", non_empty=True).split())
         key = _phrase_key(phrase)
         if not key:
@@ -1816,29 +1735,15 @@ def _reflexes(
             raise ConfigError(
                 f"[{where}] action = {action!r} is not one of: {', '.join(REFLEX_ACTIONS)}"
             )
-        entries.append(
-            ReflexConfig(
-                phrase=phrase,
-                action=action,
-                confirm=_bool(item, where, "confirm", default=True),
-                confirm_question=" ".join(
-                    _str(
-                        item,
-                        where,
-                        "confirm_question",
-                        default=DEFAULT_REFLEX_QUESTIONS[action],
-                        non_empty=True,
-                    ).split()
-                ),
-            )
-        )
+        entries.append(ReflexConfig(phrase=phrase, action=action))
     return tuple(entries)
 
 
 def _session(data: Mapping[str, object]) -> SessionConfig:
     """The `[session]` table (EC-9); each timing its default when absent."""
     table = _table(data, "session", required=False)
-    keys = ("confirm_seconds", "idle_seconds")
+    keys = ("idle_seconds",)
+    _reject_removed(table, "session", ("confirm_seconds",))
     _reject_unknown(table, "session", keys)
     defaults = SessionConfig()
     seconds: dict[str, float] = {}
@@ -1854,10 +1759,41 @@ def _session(data: Mapping[str, object]) -> SessionConfig:
                 f"{SESSION_SECONDS_MAX:g}"
             )
         seconds[key] = float(value)
-    return SessionConfig(
-        confirm_seconds=seconds["confirm_seconds"],
-        idle_seconds=seconds["idle_seconds"],
-    )
+    return SessionConfig(idle_seconds=seconds["idle_seconds"])
+
+
+def _tones(data: Mapping[str, object]) -> TonesConfig:
+    """The `[tones]` table; each key its default when absent."""
+    table = _table(data, "tones", required=False)
+    _reject_unknown(table, "tones", ("sound", "notes", "volume"))
+    sound = _str(table, "tones", "sound", default=DEFAULT_SOUND).strip()
+    if sound not in SOUNDS:
+        raise ConfigError(
+            f"[tones] sound = {sound!r} is not one of: {', '.join(SOUNDS)}"
+        )
+    raw = table.get("notes", list(DEFAULT_NOTES))
+    if (
+        not isinstance(raw, list)
+        or len(raw) != 2
+        or not all(isinstance(note, str) for note in raw)
+    ):
+        raise ConfigError(
+            '[tones] notes must be a pair of notes, as ["E5", "A5"]: the open '
+            "tone plays them in order and the close tone the other way round"
+        )
+    notes = (str(raw[0]).strip(), str(raw[1]).strip())
+    for note in notes:
+        complaint = note_complaint(note)
+        if complaint is not None:
+            raise ConfigError(f"[tones] notes: {complaint}")
+    volume = table.get("volume", DEFAULT_VOLUME)
+    if (
+        isinstance(volume, bool)
+        or not isinstance(volume, int | float)
+        or not 0 < volume <= 1
+    ):
+        raise ConfigError("[tones] volume must be a number above 0 and at most 1")
+    return TonesConfig(sound=sound, notes=notes, volume=float(volume))
 
 
 def _wake_phrases(data: Mapping[str, object]) -> tuple[WakePhraseConfig, ...]:
@@ -1903,6 +1839,30 @@ def _wake_phrases(data: Mapping[str, object]) -> tuple[WakePhraseConfig, ...]:
                 f"[[wake_phrases]] phrase {phrase!r} is configured more than once"
             )
     return tuple(entries)
+
+
+# The keys confirmations had, which are refused by name now that autobot
+# never asks first: a reflex acts at once and an agent starts at once.
+_CONFIRMATION_REFLEX_KEYS = ("confirm", "confirm_question")
+_CONFIRMATION_AGENT_KEYS = (
+    "confirm_entry",
+    "confirm_entry_question",
+    "confirm_request",
+    "confirm_request_question",
+)
+_CONFIRMATION_WORDS = ("yes", "no")
+
+
+def _reject_removed(
+    table: Mapping[str, object], where: str, removed: tuple[str, ...]
+) -> None:
+    """Refuse a key of a confirmation, by name: confirmations have been taken out."""
+    for key in removed:
+        if key in table:
+            raise ConfigError(
+                f"[{where}] {key} has gone: autobot no longer asks for a "
+                "confirmation; remove the key"
+            )
 
 
 def _reject_unknown(

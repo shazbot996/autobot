@@ -37,6 +37,8 @@ from autobot.tui.runner import FunctionTask
 from server.server_fakes import FakeWatch
 
 MAC = "aabbccddeeff"
+# Long enough for the open tone of a device's wake to have played, and its hold to end.
+OPEN_TONE_SECONDS = 1.5
 OTHER_MAC = "112233445566"
 AT = "2026-11-29T12:00:00.000+00:00"
 NOON = datetime(2026, 11, 29, 12, 0, 0)
@@ -240,9 +242,9 @@ class Bench:
             self.sessions.tick()
 
     def wake(self, page: FakePage, mac: str = MAC) -> None:
-        """The device is woken by the wake phrase, and has played autobot's acknowledgement."""
+        """The device is woken by the wake phrase, and has played the open tone."""
         self.sessions.feed(woke(mac))
-        self.settle(page)
+        self.settle(page, OPEN_TONE_SECONDS)
 
     def settle(self, page: FakePage, seconds: float = 0.6) -> None:
         """Run frames, with the page playing each line it is sent as a browser would."""

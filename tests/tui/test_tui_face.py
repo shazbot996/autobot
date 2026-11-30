@@ -17,6 +17,7 @@ from tui_fakes import (
 
 from autobot.audio_check import resolve_device
 from autobot.config import Config, VoicesConfig, WordsConfig, parse_config
+from autobot.tones import SAMPLE_RATE
 from autobot.tui.face import (
     SKILL_CANCEL,
     SKILL_HOME,
@@ -512,32 +513,35 @@ def test_a_reflex_is_taken_first_and_while_the_face_holds_the_listener(
 ) -> None:
     rig = Rig(tmp_path)
     rig.model.feed(heard("hey autobot", 1))
+    assert rig.model.running
     rig.model.context.hold(2.0)
     rig.model.feed([reflex(2)])
-    pending = rig.model.reflexes.pending
-    assert pending is not None and pending.reflex.action == "cancel"
-    assert rig.model.context.speech_waits
-    # Its question is already being rendered.
-    assert ("Cancel everything?", "en_US-joe-medium", rig.models_root) in (
-        rig.voice.calls
-    )
+    # It acts at once: nothing is asked, and the session ends with the close tone.
+    last = rig.model.reflexes.last
+    assert last is not None and last.action == "cancel"
+    assert not rig.model.running
+    assert [chime.verb for chime in rig.model.context.chimes] == ["close"]
+    assert not any("Cancel everything?" in call[0] for call in rig.voice.calls)
 
 
-def test_a_line_waits_while_a_reflexs_confirmation_is_open(tmp_path: Path) -> None:
+def test_a_line_waits_while_a_tone_is_pending(tmp_path: Path) -> None:
     from autobot.agents.speech import Speaker
 
     rig = Rig(tmp_path)
     face = rig.model.context
-    face.speech_waits = True
+    face.chime("heard")
     speaker = Speaker("Go ahead.")
     speaker.start(face)
-    rig.frames(1.0)
     speaker.tick(face)
-    assert rig.runner.calls == [] and not face.playing and not speaker.done
-    assert list(face.speech) == ["Go ahead."]
-    face.speech_waits = False
+    # The tone comes first: the line is rendered and waits.
+    assert not speaker.done and list(face.speech) == ["Go ahead."]
+    rig.frames(2.0)
+    assert not face.chimes and len(rig.audio.played) == 1
+    assert rig.audio.played[0][0].sample_rate == SAMPLE_RATE
     speaker.tick(face)
-    assert rig.runner.calls == [listener_hold_argv(fixture_clip(VOICE_FIXTURE).seconds)]
+    assert rig.runner.calls[-1] == listener_hold_argv(
+        fixture_clip(VOICE_FIXTURE).seconds
+    )
     assert face.playing and not face.speech
 
 
@@ -549,13 +553,13 @@ def test_a_hush_ends_a_line_unsaid_and_without_an_error(tmp_path: Path) -> None:
     speaker = Speaker("Go ahead.")
     speaker.start(face)
     assert face.playing and rig.model.ticker.muted
-    # A line rendered and waiting, not yet played.
-    face.speech_waits = True
+    # A line rendered and waiting behind a tone, neither yet played.
+    face.chime("heard")
     waiting = Speaker("Then this.")
     waiting.start(face)
-    face.speech_waits = False
     face.hush()
     assert not face.playing and not rig.model.ticker.muted and not face.speech
+    assert not face.chimes
     speaker.tick(face)
     waiting.tick(face)
     assert speaker.done and waiting.done
@@ -601,14 +605,10 @@ def test_the_skills_are_the_reflexes_in_order_then_cancel_then_go_back(
         "cancel",
         "go back / go home",
     ]
-    assert all(skill.kind == "reflex" and skill.asks_first for skill in skills[:-2])
+    assert all(skill.kind == "reflex" for skill in skills[:-2])
     cancel, home = skills[-2:]
-    assert (cancel.kind, cancel.action, cancel.asks_first) == (
-        "cancel",
-        "cancel",
-        False,
-    )
-    assert (home.kind, home.action, home.asks_first) == ("home", "home", False)
+    assert (cancel.kind, cancel.action) == ("cancel", "cancel")
+    assert (home.kind, home.action) == ("home", "home")
     assert not any(skill.disabled or skill.heard for skill in skills)
     assert reflex_skill("quiet") == "reflex:quiet"
 
@@ -766,16 +766,6 @@ def test_the_ears_are_on_in_a_session_and_off_while_autobot_speaks(
     }
     rig.model.context.release()
     assert rig.model.ears().on
-
-
-def test_the_ears_are_off_while_a_reflexs_question_waits(tmp_path: Path) -> None:
-    rig = Rig(tmp_path)
-    rig.model.feed(heard("hey autobot", 1))
-    rig.model.feed([reflex(2, "stop talking", "quiet")])
-    ears = rig.model.ears()
-    assert not ears.on and ears.why.startswith(
-        "Not hearing commands while a reflex's question waits"
-    )
 
 
 def test_cancel_is_not_heard_while_the_running_agent_does_not_listen(

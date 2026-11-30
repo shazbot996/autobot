@@ -2,8 +2,8 @@
 
 Main loop: load the configuration, build one detector per `[[wake_phrases]]`
 entry, take the microphone's frames from the fan-out, gate them through the
-VAD, feed the detectors, publish every `WakeEvent`, and speak the
-acknowledgement.
+VAD, feed the detectors, publish every `WakeEvent`, and play the
+acknowledgement, the open tone of `[tones]`.
 
 **One capture, fanned out.** The microphone is opened once, here
 (`autobot.listener.fanout`). A capture thread reads it and offers every frame
@@ -67,7 +67,7 @@ listener run, and one `ScoreEvent` per detector (`autobot.listener.events`
 gives the line and what `score` is). A stretch is scored when it ends, or
 just before the first wake event inside it, whichever comes first, so its
 score events are always published before a wake it causes. A wake whose
-acknowledgement is spoken ends its stretch there: the audio captured while
+acknowledgement is played ends its stretch there: the audio captured while
 the speaking gate is closed reaches no detector, and speech that goes on
 afterwards is a new stretch. A stretch the reflex listener ends while the
 gate is closed takes the next identifier for itself, so that no stretch of
@@ -960,7 +960,7 @@ class Listening:
             log(f"ack failed: {error}")
             self.speaking.extend(0.0)
         else:
-            log("ack spoken")
+            log("ack played")
             self.speaking.close_until(ends_at)
 
 
@@ -1311,15 +1311,7 @@ def run(
     run_dir = resolve_repo_path(SNAPSHOT_REQUEST).parent
     needs_ack = any(phrase.target == TARGET_ACK for phrase in config.wake_phrases)
     ack = (
-        Acknowledgement(
-            render(
-                config.ack,
-                config.voices.reflex,
-                wake_phrases=[phrase.phrase for phrase in config.wake_phrases],
-                reflexes=config.reflexes,
-            ),
-            config.audio.output_device,
-        )
+        Acknowledgement(render(config.tones), config.audio.output_device)
         if needs_ack
         else None
     )

@@ -18,8 +18,8 @@ A tier only proposes. `admit` is the rules layer's one check of every
 proposal, whichever tier made it, so that no query reaches an agent without
 a rule deciding it may (RR-1):
 
-- the agent exists, and is not the core agent, which is the default and
-  never a route;
+- the agent exists, has a rule, and is not the core agent, which is the
+  default and never a route;
 - the mode is one of the agent's modes, or empty;
 - the parameters validate against the agent's definition: each is one of
   its slots, of the slot's type and among its values, and every required
@@ -152,8 +152,18 @@ def agent_modes(config: Config, agent: str) -> tuple[str, ...]:
 
 
 def routable_agents(config: Config) -> tuple[AgentConfig, ...]:
-    """The agents a tier may route to: every one defined but the core agent."""
-    return tuple(agent for agent in config.agents if agent.name != AGENT_MOTHER)
+    """The agents a tier may route to: every one with a rule, but the core agent.
+
+    An agent with no rule is not on the map and is not routed to: what is
+    said for it goes to the core agent, which may hand off to it (the
+    question agent, MO-14).
+    """
+    routed = {route.agent for route in config.routes}
+    return tuple(
+        agent
+        for agent in config.agents
+        if agent.name != AGENT_MOTHER and agent.name in routed
+    )
 
 
 def route_request(transcript: str, config: Config) -> RouteRequest:
@@ -215,6 +225,8 @@ def refusal(decision: Decision, config: Config) -> str:
         definition = config.agent(decision.agent)
     except KeyError:
         return f"{decision.agent} is not an agent"
+    if all(route.agent != decision.agent for route in config.routes):
+        return f"the {decision.agent} agent has no rule, so it is not a route"
     if decision.mode and decision.mode not in agent_modes(config, decision.agent):
         return f"{decision.mode} is not a mode of the {decision.agent} agent"
     slots = {slot.name: slot for slot in definition.parameters}

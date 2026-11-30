@@ -18,6 +18,7 @@ from tui_fakes import (
 )
 
 from autobot.agents.question import COUNT_WORDS, INVITE
+from autobot.tones import SAMPLE_RATE
 from autobot.tui.app import FRAME_MS, MIN_HEIGHT, MIN_WIDTH
 from autobot.tui.echo import FINISHED, HEARD, PLAYING_BACK, RECORD_SECONDS, SPEECH_LINE
 from autobot.tui.face_ticker import DOWN_TEXT
@@ -348,16 +349,6 @@ command = "time"
 agent = "time"
 """
 )
-QUESTION = "Shall I look it up?"
-CONFIRMING = (
-    TREE
-    + f"""
-[[agents]]
-name = "weather"
-confirm_entry = true
-confirm_entry_question = "{QUESTION}"
-"""
-)
 
 
 def panel_rows(frame: str, title: str) -> list[str]:
@@ -423,7 +414,7 @@ def test_the_protagonist_walks_the_tree_as_the_session_moves(
         hostname="nuc",
         rows=rows,
         cols=cols,
-        config_text=CONFIRMING,
+        config_text=TREE,
         theme="light",
     )
     clock = FakeClock()
@@ -448,9 +439,6 @@ def test_the_protagonist_walks_the_tree_as_the_session_moves(
         lambda: harness.events.feed(*woke(1)),
         *[frame] * 8,
         look("agents"),
-        lambda: harness.events.feed(turn("weather", 2)),
-        *[frame] * 8,
-        look("weather"),
         ESC,
         "q",
     ]
@@ -478,11 +466,6 @@ def test_the_protagonist_walks_the_tree_as_the_session_moves(
     assert any("╭─╮╭─╮" in line for line in agents)
     assert "say [cancel] to go back" not in agents[0]
     assert "autobot" not in green["agents"]
-    # After the command the weather box is green, and its question is under it.
-    weather = "\n".join(map_rows(seen["weather"]))
-    assert "weather" in green["weather"]
-    assert "time" not in green["weather"]
-    assert QUESTION in weather
     assert all(
         len(row) <= cols
         for frame in harness.screen.frames
@@ -549,7 +532,7 @@ def test_a_wake_ends_the_lingering_view_at_once(tmp_path: Path) -> None:
         -1,
         lambda: harness.events.feed(turn("time", 2)),
         # The answer has been spoken, and its view lingers.
-        *[frame] * 45,
+        *[frame] * 60,
         lambda: shots.append(harness.screen.text()),
         lambda: harness.events.feed(*woke(3)),
         frame,
@@ -605,10 +588,14 @@ def test_on_the_nuc_a_wake_and_echo_run_the_echo_on_the_screen(
     ):
         assert screen.saw(line), line
     assert not screen.saw("not see this")
-    spoken, recorded = (clip for clip, _ in audio.played)
+    # The heard tone, the spoken line, the recording played back, the close tone.
+    heard_tone, spoken, recorded, close_tone = (clip for clip, _ in audio.played)
+    assert heard_tone.sample_rate == close_tone.sample_rate == SAMPLE_RATE
     assert [call for call in harness.runner.calls] == [
+        listener_hold_argv(heard_tone.seconds),
         listener_hold_argv(spoken.seconds),
         listener_hold_argv(RECORD_SECONDS),
+        listener_hold_argv(close_tone.seconds),
     ]
     assert recorded.seconds == RECORD_SECONDS
     assert screen.saw("recorded 5.0 s of 5.0 s")
@@ -618,19 +605,17 @@ def test_on_the_nuc_a_wake_and_echo_run_the_echo_on_the_screen(
 
 # --- the control plane on the game screen (edge control plane spec EC-19) ------
 
-# Cancel and the server's state act at once; `stop talking` asks first.
+# Three reflexes, each acting at once.
 QUICK_REFLEXES = (
     TREE
     + """
 [[reflexes]]
 phrase = "cancel"
 action = "cancel"
-confirm = false
 
 [[reflexes]]
 phrase = "server status"
 action = "server"
-confirm = false
 
 [[reflexes]]
 phrase = "stop talking"
@@ -667,7 +652,7 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
         shots.append(harness.screen.text())
 
     def look() -> None:
-        lit.append(harness.screen.attr_at(*skill_cell(harness, "cancel ?")))
+        lit.append(harness.screen.attr_at(*skill_cell(harness, "cancel")))
 
     harness.screen.keys = [
         FACE,
@@ -675,7 +660,7 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
         lambda: shots.append(harness.screen.text()),
         look,
         lambda: harness.events.feed(reflex(1)),
-        # The question is spoken, then its window of 5 s runs.
+        # It acts at once, and its line stays.
         *[frame] * 70,
         look,
         # A second cancel, heard slower than its budget.
@@ -685,8 +670,8 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
         "q",
     ]
     assert harness.run() == 0
-    # The five configured reflexes, under their heading, each asking first,
-    # and Cancel and Go back under `Always`, in the Skills panel and not on
+    # The five configured reflexes, under their heading, none marked as
+    # asking first, and Cancel and Go back under `Always`, in the Skills panel and not on
     # the map.
     listed = skills_text(shots[0])
     assert listed.startswith("Reflexes ")
@@ -697,22 +682,15 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
         "repeat that",
         "server status",
     ):
-        assert f"● {phrase} ?" in listed, phrase
+        assert f"● {phrase}" in listed, phrase
+    assert "?" not in listed
     assert listed.endswith("Always ● cancel ● go back / go home")
-    # The reflex heard, lit, with its recognition time and its window
-    # counting down.
+    # The reflex heard, lit, with its recognition time, and no window.
     theme = harness.app.canvas.theme
     assert lit == [theme.normal, theme.accent]
     heard = 'reflex "cancel" (cancel): recognised in 0.3 s'
     assert any(heard in skills_text(shot) for shot in shots[1:])
-    windows = [
-        left
-        for shot in shots
-        for left in range(6)
-        if f'"Cancel everything?" yes or no: {left} s left' in skills_text(shot)
-    ]
-    assert windows and windows[0] == 5 and windows[-1] < 5
-    assert windows == sorted(windows, reverse=True)
+    assert not any("yes or no" in skills_text(shot) for shot in shots)
     # A row over its budget is one line.
     over = "cancel: recognised after 1.3 s (budget 0.9 s)"
     assert over in skills_text(shots[-1])
@@ -720,7 +698,7 @@ def test_the_game_screen_shows_the_reflexes_and_the_one_heard(tmp_path: Path) ->
     # The map holds none of it.
     for shot in shots:
         mapped = "\n".join(map_rows(shot))
-        for text in ("cancel ?", "check progress", "recognised", "yes or no"):
+        for text in ("check progress", "recognised"):
             assert text not in mapped, text
     assert all(
         len(row) <= 120 for frame in harness.screen.frames for row in frame.splitlines()
@@ -818,10 +796,10 @@ def test_the_skills_panel_stays_while_an_agent_runs(
     assert "┌─ Map " not in running
     top = next(line for line in running.splitlines() if "┌─ time " in line)
     assert top.index("┌─ Skills ") < top.index("┌─ time ")
-    assert "● stop talking ?" in skills_text(running)
+    assert "● stop talking" in skills_text(running)
     # The agent's panel holds its own lines and none of the skills.
     agent = "\n".join(panel_rows(running, "time"))
-    for text in ("Reflexes", "Always", "stop talking", "check progress", "cancel ?"):
+    for text in ("Reflexes", "Always", "stop talking", "check progress"):
         assert text not in agent, text
     assert all(
         len(row) <= cols
@@ -866,11 +844,11 @@ def test_a_disabled_skill_is_shown_disabled(tmp_path: Path) -> None:
     theme = harness.app.canvas.theme
     assert theme.dim != theme.normal
     before, disabled, enabled = drawn
-    assert before == ("●", theme.normal, "● stop talking ?")
+    assert before == ("●", theme.normal, "● stop talking")
     # Disabled: dim, with an `x` for its mark, and `off` at the row's end.
     mark, attr, text = disabled
     assert (mark, attr) == ("x", theme.dim)
-    assert text.startswith("x stop talking ?") and text.endswith(" off")
+    assert text.startswith("x stop talking") and text.endswith(" off")
     assert enabled == before
 
 

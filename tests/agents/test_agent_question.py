@@ -18,7 +18,6 @@ from autobot.agents.question import (
     NO_HEARING,
     NO_MODEL,
     NO_QUESTION,
-    NOT_CONFIRMED,
     THINKING,
     Question,
     beep,
@@ -310,31 +309,16 @@ def test_the_beep_is_a_short_faded_tone() -> None:
     assert tone.peak > 5000
 
 
-def test_with_the_request_confirmation_on_a_no_sends_nothing(tmp_path: Path) -> None:
+def test_the_question_is_sent_at_once_with_nothing_asked_first(
+    tmp_path: Path,
+) -> None:
     model = FakeModel()
-    extra = '[[agents]]\nname = "question"\nconfirm_request = true\n'
-    rig = rig_with(tmp_path, model, extra)
+    rig = rig_with(tmp_path, model)
     agent = rig.run(AGENT_QUESTION, ASKED)
-    rig.frames(2.0)
-    question = "This may cost a few dollars. Are you sure you want to run this?"
-    assert rig.voice.said == [question]
-    assert model.calls == []
-    rig.hear("no way")
-    rig.finish(agent)
-    assert model.calls == []
-    assert rig.summary[-1] == NOT_CONFIRMED
-
-
-def test_a_yes_sends_the_question(tmp_path: Path) -> None:
-    model = FakeModel()
-    extra = '[[agents]]\nname = "question"\nconfirm_request = true\n'
-    rig = rig_with(tmp_path, model, extra)
-    agent = rig.run(AGENT_QUESTION, ASKED)
-    rig.frames(2.0)
-    rig.hear("absolutely")
     rig.finish(agent)
     assert len(model.calls) == 1
     assert rig.summary[-1] == "It is far."
+    assert not any("Are you sure" in line for line in rig.voice.said)
 
 
 def test_without_a_model_it_says_so(tmp_path: Path) -> None:

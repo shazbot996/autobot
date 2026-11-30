@@ -22,12 +22,11 @@ from autobot.agents.core import LISTENING, Core
 from autobot.agents.gemini import ChatAnswer
 from autobot.config import parse_config
 from autobot.server.contract import Message
+from autobot.tones import SAMPLE_RATE
 from autobot.tui.face import FaceModel, Seams, reflex_skill
 from autobot.tui.reflex_actions import (
     CANCELLED,
-    NO_ANSWER,
     NOT_BUILT,
-    NOT_CONFIRMED,
     NOTHING_RUNNING,
     NOTHING_TO_REPEAT,
     ROW_ENDED,
@@ -48,44 +47,38 @@ AT = "2026-11-28T17:30:00.000+00:00"
 FRAME = 0.1
 SAID = "tell me a joke"
 ANSWER = "It is three. Anything else?"
-# The fake voice's clip is 3.7 s long: a sentence, then the question, spoken.
+# Long enough for the fake voice's clips to be spoken.
 SPOKEN = 10.0
-NO_CONFIRM = """
+REFLEXES = """
 [[reflexes]]
 phrase = "cancel"
 action = "cancel"
-confirm = false
 
 [[reflexes]]
 phrase = "stop talking"
 action = "quiet"
-confirm = false
 
 [[reflexes]]
 phrase = "server status"
 action = "server"
 """
-# The side tasks, none asking first.
+# The side tasks.
 SIDE_TASKS = """
 [[reflexes]]
 phrase = "cancel"
 action = "cancel"
-confirm = false
 
 [[reflexes]]
 phrase = "check progress"
 action = "progress"
-confirm = false
 
 [[reflexes]]
 phrase = "repeat that"
 action = "repeat"
-confirm = false
 
 [[reflexes]]
 phrase = "server status"
 action = "server"
-confirm = false
 """
 
 
@@ -232,9 +225,9 @@ class Rig:
         self.face.in_flight.begin().opened(connection)
         return connection
 
-    def answer(self, text: str) -> None:
-        """What the reflex listener transcribed of the owner's answer."""
-        self.feed(transcript(text, self.next_stretch(), kind="reflex"))
+    def chimes(self) -> list[str]:
+        """The verbs of the tones waiting to be played, or playing."""
+        return [chime.verb for chime in self.face.chimes]
 
     def rows(self) -> list[tuple[str, str]]:
         return [(timing.action, timing.row) for timing in self.model.reflexes.timings]
@@ -243,53 +236,28 @@ class Rig:
 # --- cancel -------------------------------------------------------------------------
 
 
-def test_cancel_confirmed_during_a_core_turn_ends_everything(tmp_path: Path) -> None:
-    rig = Rig(tmp_path)
+def test_cancel_during_a_core_turn_ends_everything_at_once(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, REFLEXES)
     core = rig.core_turn()
     connection = rig.in_flight()
-    rig.feed(reflex("cancel", "cancel", rig.next_stretch()))
-    rig.frames(SPOKEN)
-    # The sentence being spoken was finished, the question asked; the next waits.
-    assert [text for text, _, _ in rig.voice.calls][:2] == [
-        "It is three.",
-        "Cancel everything?",
-    ]
-    assert len(rig.audio.played) == 2
-    assert list(rig.face.speech) == ["Anything else?"]
-    assert rig.model.running and not connection.shut
     stops = rig.audio.stops
-    rig.answer("Yes.")
-    # Playback stopped, the request was closed, and the session is at the root.
+    rig.feed(reflex("cancel", "cancel", rig.next_stretch(), latency_ms=450))
+    # Nothing is asked: playback stopped, the request was closed, the session
+    # is at the root, and the close tone says it has ended.
     assert rig.audio.stops == stops + 1
-    assert connection.shut and len(rig.face.in_flight) == 0
+    assert connection.shut and len(rig.face.in_flight) == 0 and not rig.model.running
     assert rig.router.position == Position("root", "", PHASE_DONE)
-    assert rig.router.done and not rig.model.running
-    assert rig.model.position == Position()
     assert rig.runner.sessions[-1] == listener_session_close_argv()
-    # Shown, not spoken, and nothing is left to say or kept of the answer.
+    assert rig.chimes() == ["close"]
+    # Shown, not spoken, and nothing is left to say.
     assert rig.summary[-1] == CANCELLED
     assert CANCELLED not in [text for text, _, _ in rig.voice.calls]
     assert not rig.face.speech
     assert core.done and core.messages == [Message(role="user", content=SAID)]
     assert rig.model.eyes.name == "done"
     rig.frames(5.0)
-    assert len(rig.audio.played) == 2
-    assert rig.rows() == [
-        ("cancel", ROW_RECOGNISED),
-        ("cancel", ROW_SILENT),
-        ("cancel", ROW_ENDED),
-    ]
-
-
-def test_cancel_without_a_confirmation_acts_at_once(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, NO_CONFIRM)
-    rig.core_turn()
-    connection = rig.in_flight()
-    stops = rig.audio.stops
-    rig.feed(reflex("cancel", "cancel", rig.next_stretch(), latency_ms=450))
-    assert rig.audio.stops == stops + 1 and not rig.face.playing
-    assert connection.shut and not rig.model.running
-    assert rig.summary[-1] == CANCELLED
+    # The sentence that was cut, then the close tone: nothing more of hers.
+    assert len(rig.audio.played) == 2 and not rig.face.chimes
     timings = list(rig.model.reflexes.timings)
     # Each row is timed from the stretch's last voiced frame.
     assert [(timing.row, timing.budget) for timing in timings] == [
@@ -302,96 +270,30 @@ def test_cancel_without_a_confirmation_acts_at_once(tmp_path: Path) -> None:
 
 
 def test_a_reflex_over_its_budget_is_marked(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, NO_CONFIRM)
+    rig = Rig(tmp_path, REFLEXES)
     rig.core_turn()
     rig.feed(reflex("cancel", "cancel", rig.next_stretch(), latency_ms=1300))
     over = [timing.row for timing in rig.model.reflexes.timings if timing.over]
     assert over == [ROW_RECOGNISED, ROW_SILENT, ROW_ENDED]
 
 
-def test_a_no_leaves_the_session_where_it_was(tmp_path: Path) -> None:
-    rig = Rig(tmp_path)
-    core = rig.core_turn()
-    rig.feed(reflex("cancel", "cancel", rig.next_stretch()))
-    rig.frames(SPOKEN)
-    rig.answer("No.")
-    assert rig.summary[-1] == NOT_CONFIRMED.format(phrase="cancel")
-    assert rig.model.running and not core.done
-    # The speech goes on: the sentence that waited is spoken.
-    rig.frames(FRAME)
-    assert len(rig.audio.played) == 3
-    rig.frames(5.0)
-    assert core.stage == "listening"
-    assert core.messages[-1].role == "assistant"
-
-
-def test_no_answer_in_the_window_leaves_the_session_too(tmp_path: Path) -> None:
-    rig = Rig(tmp_path)
-    core = rig.core_turn()
-    rig.feed(reflex("cancel", "cancel", rig.next_stretch()))
-    rig.frames(SPOKEN)
-    rig.frames(rig.face.config.session.confirm_seconds)
-    assert NO_ANSWER.format(phrase="cancel") in rig.summary
-    assert rig.model.running and not core.done
-
-
-def test_the_session_stands_still_while_the_reflex_is_confirmed(tmp_path: Path) -> None:
-    rig = Rig(tmp_path)
-    rig.wake()
-    rig.feed(reflex("cancel", "cancel", rig.next_stretch()))
-    idle = rig.face.config.session.idle_seconds
-    # The question is spoken and answered no well after the router's idle wait.
-    rig.frames(idle + 2.0)
-    rig.answer("No.")
-    assert rig.model.running
-    assert rig.face.held_seconds > idle
-    rig.frames(idle - 1.0)
-    assert rig.model.running
-
-
-def test_a_reflex_is_not_an_answer_and_a_turn_is_not_either(tmp_path: Path) -> None:
-    rig = Rig(tmp_path)
-    rig.core_turn()
-    rig.feed(reflex("cancel", "cancel", rig.next_stretch()))
-    rig.frames(SPOKEN)
-    rig.answer("autobot server status")
-    rig.feed(turn("yes", rig.next_stretch()))
-    assert rig.model.running and rig.model.reflexes.pending is not None
-    assert not rig.face.heard
-
-
 # --- quiet -----------------------------------------------------------------------------
 
 
-def test_quiet_stops_the_speech_and_leaves_the_core_agent_listening(
+def test_quiet_cuts_the_sentence_being_spoken_and_plays_the_heard_tone(
     tmp_path: Path,
 ) -> None:
-    rig = Rig(tmp_path)
+    rig = Rig(tmp_path, REFLEXES)
     core = rig.core_turn()
     rig.feed(reflex("stop talking", "quiet", rig.next_stretch()))
-    rig.frames(SPOKEN)
-    stops = rig.audio.stops
-    rig.answer("yes")
-    assert rig.audio.stops == stops + 1
     assert not rig.face.speech
+    assert rig.chimes() == ["heard"]
     rig.frames(2.0)
-    # The rest of the answer was never spoken, and the session listens on.
-    assert len(rig.audio.played) == 2
+    # The rest of the answer was never spoken: only the heard tone played.
+    assert len(rig.audio.played) == 2 and not rig.face.chimes
     assert core.stage == "listening" and not core.done
     assert rig.model.running and rig.summary[-1] == LISTENING
     assert rig.rows() == [("quiet", ROW_RECOGNISED), ("quiet", ROW_SILENT)]
-
-
-def test_quiet_without_a_confirmation_cuts_the_sentence_being_spoken(
-    tmp_path: Path,
-) -> None:
-    rig = Rig(tmp_path, NO_CONFIRM)
-    core = rig.core_turn()
-    rig.feed(reflex("stop talking", "quiet", rig.next_stretch()))
-    assert not rig.face.playing and not rig.model.ticker.muted
-    rig.frames(2.0)
-    assert len(rig.audio.played) == 1
-    assert core.stage == "listening"
 
 
 # --- the session a reflex's own wake began ------------------------------------------
@@ -404,10 +306,9 @@ def test_a_reflex_that_woke_the_listener_begins_no_session(tmp_path: Path) -> No
     assert rig.routers == [] and not rig.model.running
     assert rig.runner.sessions == [listener_session_close_argv()]
     rig.feed(reflex("cancel", "cancel", stretch))
-    # Nothing was being spoken: the question is asked at once.
-    rig.frames(5.0)
-    rig.answer("yes")
+    # It acts at once; with no session to end, the heard tone says it was taken.
     assert rig.summary[-1] == CANCELLED
+    assert rig.chimes() == ["heard"]
 
 
 def test_a_reflex_ends_the_session_its_wake_began_before_any_command(
@@ -426,15 +327,17 @@ def test_a_reflex_ends_the_session_its_wake_began_before_any_command(
     assert not rig.model.running
     assert router.done and router.agent is None and router.decision is None
     assert rig.runner.sessions[-1] == listener_session_close_argv()
+    # The session its own wake began ends with no close tone of its own.
+    assert rig.chimes() == ["heard"]
 
 
 def test_the_turn_of_a_reflex_stretch_is_dropped(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, NO_CONFIRM)
+    rig = Rig(tmp_path, REFLEXES)
     rig.wake()
     stretch = rig.next_stretch()
     rig.feed(turn("weather", stretch), reflex("server status", "server", stretch))
     assert rig.router.agent is None and rig.router.decision is None
-    assert rig.model.reflexes.pending is not None
+    assert rig.summary[-1] == "server: up (stt, route, chat)"
 
 
 def test_a_reflex_whose_action_the_face_lacks_is_one_detail_line(
@@ -446,14 +349,14 @@ def test_a_reflex_whose_action_the_face_lacks_is_one_detail_line(
     assert rig.model.detail.lines[-1] == NOT_BUILT.format(
         phrase="dance", action="dance"
     )
-    assert rig.model.reflexes.pending is None and rig.model.running
+    assert rig.model.running
 
 
 # --- a disabled skill (FS-16) -----------------------------------------------------
 
 
 def test_a_reflex_whose_skill_is_disabled_does_not_act(tmp_path: Path) -> None:
-    rig = Rig(tmp_path, NO_CONFIRM)
+    rig = Rig(tmp_path, REFLEXES)
     rig.wake()
     rig.face.disable_skill(reflex_skill("cancel"))
     stops = rig.audio.stops
@@ -463,9 +366,9 @@ def test_a_reflex_whose_skill_is_disabled_does_not_act(tmp_path: Path) -> None:
     # The session runs on, and its stretch's turn was dropped.
     assert rig.model.running and not rig.router.done
     assert rig.router.agent is None and rig.router.decision is None
-    # Nothing else: no confirmation, no hush, no line in the summary.
+    # Nothing else: no hush, no tone, no line in the summary.
     assert CANCELLED not in rig.summary
-    assert rig.model.reflexes.pending is None
+    assert rig.chimes() == []
     assert rig.audio.stops == stops and rig.rows() == []
     # Enabled again, the same reflex acts.
     rig.face.enable_skill(reflex_skill("cancel"))
@@ -473,13 +376,13 @@ def test_a_reflex_whose_skill_is_disabled_does_not_act(tmp_path: Path) -> None:
     assert rig.summary[-1] == CANCELLED and not rig.model.running
 
 
-def test_a_reflex_its_experience_disables_does_not_ask_either(tmp_path: Path) -> None:
+def test_a_reflex_its_experience_disables_does_not_act_either(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     rig.wake()
     rig.router.disabled_skills = {reflex_skill("quiet")}  # type: ignore[attr-defined]
     rig.feed(reflex("stop talking", "quiet", rig.next_stretch()))
     assert rig.model.detail.lines[-1] == SKILL_OFF.format(phrase="stop talking")
-    assert rig.model.reflexes.pending is None and rig.model.running
+    assert rig.chimes() == [] and rig.model.running
 
 
 def test_a_reflex_line_without_a_stretch_is_not_taken() -> None:
@@ -579,16 +482,6 @@ def test_check_progress_at_the_agents_level(tmp_path: Path) -> None:
     assert router.position == position and rig.model.running
 
 
-def test_check_progress_after_asking_first(tmp_path: Path) -> None:
-    rig = Rig(tmp_path)
-    rig.feed(reflex("check progress", "progress", rig.next_stretch()))
-    rig.frames(5.0)
-    assert spoken(rig) == ["Check progress?"]
-    rig.answer("yes")
-    assert rig.summary[-1] == NOTHING_RUNNING
-    assert spoken(rig) == ["Check progress?", NOTHING_RUNNING]
-
-
 def test_repeat_says_the_last_summary_again(tmp_path: Path) -> None:
     rig = Rig(tmp_path, SIDE_TASKS)
     core = rig.core_turn()
@@ -631,7 +524,9 @@ def test_a_cancel_drops_an_aside_not_yet_spoken(tmp_path: Path) -> None:
     rig.feed(reflex("server status", "server", rig.next_stretch()))
     rig.feed(reflex("cancel", "cancel", rig.next_stretch()))
     rig.frames(SPOKEN)
-    assert len(rig.audio.played) == 1
+    # The cut sentence, then the close tone, and no aside.
+    assert len(rig.audio.played) == 2
+    assert rig.audio.played[1][0].sample_rate == SAMPLE_RATE
     assert not rig.face.asides and not rig.face.aside_pending
     assert rig.face.aside_seconds == 0.0
 

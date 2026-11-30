@@ -21,7 +21,7 @@ from autobot.config import (
     DEFAULT_REFLEXES,
     REFLEX_CANCEL,
     REFLEX_QUIET,
-    AckConfig,
+    TonesConfig,
     resolve_repo_path,
 )
 from autobot.listener import ack, control, service
@@ -35,7 +35,6 @@ from autobot.listener.events import (
     ScoreEvent,
     TranscriptEvent,
 )
-from autobot.listener.models import ModelMissingError
 from autobot.listener.reflex import KIND_REFLEX, ReflexListener
 from autobot.listener.service import (
     ACK_TAIL_SECONDS,
@@ -155,23 +154,28 @@ def test_the_ack_command_refuses_to_run_off_the_nuc(
     config.write_text(CONFIG_TEXT)
     monkeypatch.setenv(CONFIG_ENV_VAR, str(config))
     monkeypatch.setattr(socket, "gethostname", lambda: "wsl-box")
-    assert ack.main() == 1
+    assert ack.main([]) == 1
     assert "runs on the NUC only" in capsys.readouterr().err
 
 
-def test_the_acknowledgement_renders_once_to_memory(ack_voice: str) -> None:
-    clip = ack.render(AckConfig(text="Yes?"), ack_voice)
+def test_the_acknowledgement_is_the_open_tone_rendered_to_memory() -> None:
+    clip = ack.render(TonesConfig())
     assert clip.samples.dtype == np.int16
     assert clip.samples.ndim == 1
-    assert 0.2 < clip.seconds < 3.0
+    # A brief blip: the whole open tone is a quarter of a second at most.
+    assert 0.05 < clip.seconds <= 0.25
     assert int(np.abs(clip.samples).max()) > 1000
+    # The open tone, from no voice model: nothing is spoken.
+    assert clip.samples.tolist() == ack.render(TonesConfig(), "open").samples.tolist()
 
 
-def test_a_missing_voice_is_one_clear_line() -> None:
-    with pytest.raises(ModelMissingError) as error:
-        ack.render(AckConfig(text="Yes?"), "en_XX-nobody-medium")
-    assert "piper voice 'en_XX-nobody-medium' model file is missing" in str(error.value)
-    assert "\n" not in str(error.value)
+def test_the_ack_command_refuses_a_verb_it_does_not_know(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert ack.main(["ding"]) == 2
+    assert "usage: python -m autobot.listener.ack [open|close|heard]" in (
+        capsys.readouterr().out
+    )
 
 
 def test_the_unit_is_rendered_from_the_template() -> None:

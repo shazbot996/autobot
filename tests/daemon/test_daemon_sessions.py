@@ -6,11 +6,11 @@ from pathlib import Path
 
 from daemon_fakes import (
     MAC,
+    OPEN_TONE_SECONDS,
     OTHER_MAC,
     Bench,
     FakePage,
     Message,
-    event,
     reflex,
     turn,
     woke,
@@ -26,6 +26,7 @@ from autobot.daemon.sessions import (
     device_agents,
     device_config,
 )
+from autobot.tones import SAMPLE_RATE
 from autobot.tui.router import Router
 from autobot.tui.runner import (
     listener_hold_argv,
@@ -55,7 +56,7 @@ def test_a_wake_on_a_device_and_one_in_the_room_are_two_sessions_at_once(
     bench = Bench(tmp_path)
     device, page = bench.open()
     bench.sessions.feed([*woke(MAC), *woke(ROOM)])
-    bench.settle(page)
+    bench.settle(page, OPEN_TONE_SECONDS)
     # Both stand at the agents' level, each listening for its own command.
     for session in (device, bench.room):
         assert session.model.running
@@ -124,7 +125,7 @@ def test_the_launch_names_the_device_and_the_person(tmp_path: Path) -> None:
     device.model._make = lambda: Router({"time": Spy()})  # type: ignore[dict-item]
     bench.room.model._make = lambda: Router({"time": Spy()})  # type: ignore[dict-item]
     bench.sessions.feed([*woke(MAC), *woke(ROOM)])
-    bench.settle(_page)
+    bench.settle(_page, OPEN_TONE_SECONDS)
     bench.sessions.feed([turn("time", MAC), turn("time", ROOM)])
     bench.frames(0.1)
     by_device = {launch.device: launch for launch in launches}
@@ -150,24 +151,11 @@ def test_a_reflex_on_a_device_cancels_that_devices_session_only(tmp_path: Path) 
     bench = Bench(tmp_path)
     device, page = bench.open()
     bench.sessions.feed([*woke(MAC), *woke(ROOM)])
-    bench.settle(page)
+    bench.settle(page, OPEN_TONE_SECONDS)
     bench.services.runner.calls.clear()
     bench.sessions.feed([reflex("cancel", "cancel", MAC)])
-    bench.settle(page)
-    # `cancel` asks first: the device's session answers yes.
-    assert device.model.state_name() == "confirming"
-    bench.sessions.feed(
-        [
-            event(
-                "transcript",
-                MAC,
-                phrase="autobot",
-                kind="reflex",
-                text="yes",
-                stretch=4,
-            )
-        ]
-    )
+    # `cancel` acts at once: nothing is asked first.
+    assert not device.model.running
     bench.settle(page, 2.0)
     assert not device.model.running
     assert bench.room.model.running
@@ -336,7 +324,7 @@ def test_a_tapped_skill_is_put_to_the_session_as_the_word_said_would_be(
     bench = Bench(tmp_path)
     device, page = bench.open()
     page.says("tap")
-    bench.settle(page)
+    bench.settle(page, OPEN_TONE_SECONDS)
     # A command word is a turn: it meets the cascade.
     page.says("say", text="time")
     bench.frames(0.1)
@@ -346,8 +334,8 @@ def test_a_tapped_skill_is_put_to_the_session_as_the_word_said_would_be(
     bench.frames(0.1)
     assert device.model.reflexes.last is not None
     assert device.model.reflexes.last.action == "quiet"
-    # Tapped, it does not ask first: the touch is its yes.
-    assert device.model.reflexes.pending is None
+    # Tapped, it acts at once, as a spoken one does: the heard tone plays.
+    assert "heard" in [chime.verb for chime in device.model.context.chimes]
     # Rubbish from a page changes nothing and breaks nothing.
     page.incoming.append(Message("text", "not json"))
     page.says("say", text="   ")
@@ -361,7 +349,7 @@ def test_a_tapped_reflex_acts_at_once_and_the_cancel_skill_is_the_keyword(
     bench = Bench(tmp_path)
     device, page = bench.open()
     page.says("tap")
-    bench.settle(page)
+    bench.settle(page, OPEN_TONE_SECONDS)
     page.says("say", text="time")
     bench.frames(0.1)
     assert device.model.position.node == "time"
@@ -374,7 +362,7 @@ def test_a_tapped_reflex_acts_at_once_and_the_cancel_skill_is_the_keyword(
     # The cancel reflex's skill ends the session at once, without asking.
     page.says("say", text="cancel", key="reflex:cancel")
     bench.frames(0.1)
-    assert not device.model.running and device.model.reflexes.pending is None
+    assert not device.model.running
 
 
 def test_home_ends_whatever_runs_and_goes_home_at_once(tmp_path: Path) -> None:
@@ -507,19 +495,21 @@ def test_a_device_removed_from_the_list_loses_its_session(tmp_path: Path) -> Non
 def test_a_device_is_acknowledged_by_the_daemon_on_the_device_and_the_room_is_not(
     tmp_path: Path,
 ) -> None:
-    """The listener's own acknowledgement plays on the NUC's speaker, the room's (WW-8)."""
+    """The listener's own open tone plays on the NUC's speaker, the room's (WW-8)."""
     bench = Bench(tmp_path)
     device, page = bench.open()
     bench.sessions.feed([*woke(MAC), *woke(ROOM)])
     bench.frames(0.2)
+    # The device's open tone: a line with no words, and its audio.
     speech = page.last("speech")
-    assert (speech["text"], speech["persona"]) == ("Yes?", "reflex")
-    assert page.binary, "the acknowledgement's audio was sent to the page"
+    assert (speech["text"], speech["persona"]) == ("", "")
+    assert speech["sample_rate"] == SAMPLE_RATE
+    assert page.binary, "the open tone's audio was sent to the page"
     # The device's source is held while it plays, and the room's is not.
     holds = [command for command in bench.commands() if command[0] == "hold"]
     assert holds and all(command[-2:] == ["--source", MAC] for command in holds)
     # Nothing was played on the NUC's speaker for either wake by the daemon.
     assert bench.services.room_audio().played == []  # type: ignore[attr-defined]
     assert device.model.state_name() == "speaking"
-    bench.settle(page)
+    bench.settle(page, OPEN_TONE_SECONDS)
     assert device.model.state_name() == "listening"

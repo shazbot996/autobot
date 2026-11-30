@@ -20,27 +20,25 @@ a `Position` each frame, which the game screen follows (AG-3):
    when the server's chat is ready; otherwise the summary says "I didn't
    catch that." and the router keeps listening.
 2. **Command.** The decision is named in the detail panel with the tier
-   that made it and its mode, and the session stands on the agent's node. When the
-   agent's definition asks for a confirmation on the way in (AG-13), its
-   question is asked there: a yes goes on; a no, or `[session]
-   confirm_seconds` without an answer, returns to the agents' level,
-   listening again.
+   that made it and its mode, and the session stands on the agent's node.
+   Nothing is asked first: the face plays the `heard` tone
+   (`FaceContext.chime`) and the agent starts at once. Mother gets no tone:
+   her own voice is the signal (MO-10), and a tone would delay it.
 3. **Running.** The agent is handed a `Launch` (its definition, the
    decision's mode, the transcript and the parameters a tier filled) and
    makes its experience, which gets every frame
    from then on, with its reactions. While the agent's `listening` is on,
    each transcript is first tried for a global action keyword: `cancel`
    ends the experience and returns to the agents' level. While it is off
-   (AG-15), what is heard is dropped unread, except while the agent asks a
-   confirmation of its own (`FaceContext.confirm`), which is always heard.
+   (AG-15), what is heard is dropped unread.
 4. **Done.** The agent's experience ends: the session returns to the root
    and ends. Its answer stays on the screen for the definition's
    `linger_seconds` (`linger_seconds` here, which the face reads), and the
    screen then goes home to the map.
 5. **Nothing heard.** When no command came within `[session] idle_seconds`,
    the summary says so and the session ends. The wait is measured on the
-   session's clock (`FaceContext.session_clock`), as every confirmation's
-   is (edge control plane spec EC-9).
+   session's clock (`FaceContext.session_clock`) (edge control plane spec
+   EC-9).
 6. **Going home.** A home word (`[words] home`, "go back") said alone, at
    any step and whatever the agent's `listening`, ends the session at
    once: the agent's work is dropped, the sound is cut, the requests in
@@ -68,9 +66,10 @@ nothing (EC-12): the agent running, its stage (the agent's own `stage`, or
 the router's phase before one runs), how long it has been at it, and what
 it waits on.
 
-It makes no sound of its own except a confirmation's question, in the
-face's local voice: the listener's acknowledgement ("Yes?") is the reply to
-the wake. What it reads is the listener's text: a turn transcribed by the
+Its only sounds are the `heard` tone when it hands a command on, and "I
+didn't catch that." in the face's local voice: the listener's open tone is
+the reply to the wake, and the face plays the close tone when the session
+ends. What it reads is the listener's text: a turn transcribed by the
 inference server on the house LAN or by the NUC's own `tiny.en` (`CN-1`).
 Only that text, never audio, is what tier 3 sends to the server.
 """
@@ -80,7 +79,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from autobot.agents import confirm
 from autobot.agents.base import Agent, Launch
 from autobot.agents.personas import SPEAKER_DID_NOT_CATCH, speaker_persona
 from autobot.agents.registry import AGENTS
@@ -98,6 +96,7 @@ from autobot.cascade import (
 )
 from autobot.config import AGENT_MOTHER
 from autobot.routing import Match, commands_text
+from autobot.tones import VERB_HEARD
 from autobot.tui.face import (
     ENDED_LINGER_SECONDS,
     SKILL_CANCEL,
@@ -108,7 +107,6 @@ from autobot.tui.face_reactions import ReactionSet
 from autobot.tui.runner import FunctionTask, Task
 from autobot.tui.tree_game import (
     PHASE_COMMAND,
-    PHASE_CONFIRMING,
     PHASE_DONE,
     PHASE_RUNNING,
     PHASE_WAKE,
@@ -129,9 +127,6 @@ CANCELLED = "Cancelled."
 KEEP_SECONDS = 10.0
 # The detail line of a session keep the listener did not take.
 KEEP_FAILED = "the listener's session was not renewed: {reason}"
-# A confirmation on the way in that was not answered yes.
-NOT_CONFIRMED = "Not confirmed: the {agent} agent was not started."
-NO_ANSWER = "No answer: the {agent} agent was not started."
 KEYWORD = 'heard "{text}": the keyword {keyword}'
 HOME_HEARD = 'heard "{text}": the home word {word}'
 GOING_HOME = "Going home."
@@ -147,11 +142,9 @@ NOT_DECIDED = "the cascade failed: {reason}"
 # without a stage of its own.
 STAGE_LISTENING = "listening"
 STAGE_THINKING = "thinking"
-STAGE_CONFIRMING = "confirming"
 STAGE_RUNNING = "running"
 # What a stage waits on, as `check progress` says it (EC-12).
 WAITING_OWNER = "you"
-WAITING_ANSWER = "your answer"
 WAITING_HOME = "the home model"
 WAITING_GEMINI = "Gemini"
 WAITING_TOOL = "a tool"
@@ -163,7 +156,7 @@ class Progress:
 
     # The agent running; empty before one runs.
     agent: str
-    # `listening`, `thinking`, `confirming`, `tools`, `handoff`, or the
+    # `listening`, `thinking`, `tools`, `handoff`, or the
     # agent's own stage.
     stage: str
     # How long the session has been at that stage, in seconds.
@@ -198,8 +191,6 @@ class Router:
         self._deciding: tuple[FunctionTask, str, Notes] | None = None
         # autobot's own line being said: "I didn't catch that." (MO-7).
         self._saying: Speaker | None = None
-        # The confirmation on the way in, while it is asked.
-        self._confirmation: confirm.Confirmation | None = None
         # The listener's session: when it was last renewed and with which
         # word on `stt`, the last keep sent, whether one failed, and whether
         # the close has been sent.
@@ -265,7 +256,6 @@ class Router:
         self.agent = None
         self.decision = None
         self._deciding = None
-        self._confirmation = None
         self.position = Position(LEVEL_ROOT, "", PHASE_DONE)
         self._done = True
         self._closed = True
@@ -295,9 +285,7 @@ class Router:
             self._saying.tick(face)
             if self._saying.done:
                 self._saying = None
-        if self._confirmation is not None:
-            self._confirming(face)
-        elif self.agent is not None:
+        if self.agent is not None:
             self._running(face)
         else:
             self._listen(face)
@@ -312,8 +300,6 @@ class Router:
     def _stage_now(self, face: FaceContext) -> tuple[str, str, str]:
         """The agent, its stage and what it waits on, as they stand."""
         name = self.decision.agent if self.decision is not None else ""
-        if self._confirmation is not None:
-            return name, STAGE_CONFIRMING, WAITING_ANSWER
         agent = self.agent
         if agent is not None:
             stage = getattr(agent, "stage", None)
@@ -346,7 +332,6 @@ class Router:
         """Stand on the agents' level and listen for a command, the idle wait anew."""
         self.decision = None
         self.agent = None
-        self._confirmation = None
         self._deciding = None
         self._since = face.session_clock()
         self.position = Position(LEVEL_AGENTS, "", PHASE_WAKE)
@@ -381,7 +366,7 @@ class Router:
 
     @property
     def _listening_for_a_command(self) -> bool:
-        return self.agent is None and self._confirmation is None and not self._done
+        return self.agent is None and not self._done
 
     # --- tiers 2 and 3, off the frame ----------------------------------------------
 
@@ -444,7 +429,7 @@ class Router:
         )
         self._saying.start(face)
 
-    # --- the command, and the confirmation on the way in --------------------------
+    # --- the command ----------------------------------------------------------------
 
     def _route(self, face: FaceContext, decision: Decision) -> None:
         name = decision.agent
@@ -469,31 +454,11 @@ class Router:
         said = TO_CORE if name == AGENT_MOTHER and not tier else decision.describe()
         face.detail.append(f'{said}, heard "{decision.transcript}"')
         face.heard.clear()
-        definition = face.config.agent(name)
-        if definition.confirm_entry:
-            self.position = Position(LEVEL_AGENTS, name, PHASE_CONFIRMING, tier)
-            self._confirmation = confirm.Confirmation(
-                definition.confirm_entry_question, face.config.words
-            )
-            self._confirming(face)
-            return
+        if name != AGENT_MOTHER:
+            # Taken: the heard tone says so, and the agent starts at once.
+            # Mother's own voice is her signal (MO-10): no tone delays it.
+            face.chime(VERB_HEARD)
         self._start_agent(face)
-
-    def _confirming(self, face: FaceContext) -> None:
-        confirmation = self._confirmation
-        assert confirmation is not None and self.decision is not None
-        confirmation.tick(face)
-        if not confirmation.done:
-            return
-        self._confirmation = None
-        if confirmation.outcome == "yes":
-            self._start_agent(face)
-            return
-        name = self.decision.agent
-        said_no = confirmation.outcome == "no"
-        face.summary.add((NOT_CONFIRMED if said_no else NO_ANSWER).format(agent=name))
-        face.heard.clear()
-        self._agents_level(face)
 
     def _start_agent(self, face: FaceContext) -> None:
         assert self.decision is not None
@@ -527,14 +492,11 @@ class Router:
 
     def _running(self, face: FaceContext) -> None:
         assert self.agent is not None and self.decision is not None
-        if not face.confirming:
-            # A confirmation the agent asks hears its own answer, and takes
-            # `cancel` for a no. Otherwise the listening setting decides.
-            if face.config.agent(self.decision.agent).listening:
-                if self._cancelled(face):
-                    return
-            else:
-                face.heard.clear()
+        if face.config.agent(self.decision.agent).listening:
+            if self._cancelled(face):
+                return
+        else:
+            face.heard.clear()
         self.agent.tick(face)
         self._finish_if_done(face)
 
@@ -595,7 +557,6 @@ class Router:
         self.agent = None
         self.decision = None
         self._deciding = None
-        self._confirmation = None
         self._saying = None
         self.position = Position(LEVEL_ROOT, "", PHASE_DONE)
         self._linger = 0.0

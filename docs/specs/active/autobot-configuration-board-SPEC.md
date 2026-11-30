@@ -5,8 +5,11 @@ authority: prescriptive
 status: active
 describes:
   - src/autobot/tui/menu.py
+  - src/autobot/tui/board.py
   - src/autobot/tui/screens/main.py
+  - src/autobot/tui/screens/server.py
   - tests/tui/test_tui_menu.py
+  - tests/tui/test_tui_board.py
   - tests/tui/test_tui_main.py
 provenance:
   - run: schiele/0275
@@ -14,6 +17,9 @@ provenance:
     mode: revise
   - run: schiele/0277
     at: 2026-11-30T01:29:39.435Z
+    mode: revise
+  - written: schiele/build-the-configuration-board-plan
+    at: 2026-11-30T01:50:06Z
     mode: revise
 ---
 

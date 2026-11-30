@@ -3,14 +3,14 @@
 from pathlib import Path
 
 import pytest
-from tui_fakes import CONFIG_TEXT, ENTER, ESC, UP, Key, make_harness, typed
+from tui_fakes import CONFIG_TEXT, ENTER, ESC, Key, make_harness, open_entry, typed
 
 from autobot.tui.app import MIN_HEIGHT, MIN_WIDTH
 from autobot.tui.screens.routing import split_examples
 
 # Up from the first entry wraps to Quit; then Google Cloud, Word lists and
 # Agent routing.
-OPEN: list[Key] = [UP, UP, UP, UP, ENTER]
+OPEN = open_entry("Agent routing")
 CLEAR = 21  # Ctrl-U empties a prompt's field.
 ROUTES = """
 [[routes]]

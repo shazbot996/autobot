@@ -13,6 +13,7 @@ from autobot.config import (
     Config,
     ConfigError,
     RouteConfig,
+    TonesConfig,
     TuiConfig,
     config_path,
     load_config,
@@ -38,8 +39,8 @@ model = ""
 threshold = 0.5
 target = "ack"
 
-[ack]
-text = "Yes?"
+[tones]
+sound = "blip"
 
 [voices]
 reflex = "en_US-joe-medium"
@@ -55,7 +56,7 @@ def valid_data() -> dict[str, Any]:
         "host": {"nuc_hostname": "nuc"},
         "audio": {"input_device": "pipewire", "output_device": "pipewire"},
         "wake_phrases": [{"phrase": "autobot", "kind": "text_match", "target": "ack"}],
-        "ack": {"text": "Yes?"},
+        "tones": {"sound": "blip", "notes": ["E5", "A5"]},
         "voices": {"reflex": "en_US-joe-medium", "mother": "en_US-lessac-medium"},
         "tui": {"theme": "sun"},
     }
@@ -98,7 +99,7 @@ def test_the_committed_config_loads(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.audio.frame_ms == 80
     assert [phrase.phrase for phrase in config.wake_phrases] == ["autobot"]
     assert config.wake_phrases[0].target == "ack"
-    assert config.ack.text == "Yes?"
+    assert config.tones == TonesConfig(sound="blip")
 
 
 def test_the_committed_config_is_a_fresh_install(
@@ -169,7 +170,7 @@ def test_validation_errors_name_the_file(tmp_path: Path) -> None:
 def test_defaults_apply_to_optional_keys() -> None:
     data = valid_data()
     del data["host"]
-    del data["ack"]
+    del data["tones"]
     del data["tui"]
     config = parse_config(data)
     assert config.voices.reflex == "en_US-joe-medium"
@@ -178,7 +179,7 @@ def test_defaults_apply_to_optional_keys() -> None:
     assert config.audio.sample_rate == 16000
     assert config.audio.frame_ms == 80
     assert config.wake_phrases[0].threshold == 0.5
-    assert config.ack.text == "Yes?"
+    assert config.tones == TonesConfig()
     assert config.path is None
 
 
@@ -251,8 +252,7 @@ def set_key(table: str, key: str, value: object) -> dict[str, Any]:
         (set_key("wake_phrases", "threshold", 1.5), "threshold = 1.5 must be above 0"),
         (set_key("wake_phrases", "threshold", "high"), "threshold must be a number"),
         (set_key("wake_phrases", "target", ""), "target must not be empty"),
-        (set_key("ack", "text", ""), "text must not be empty"),
-        (set_key("ack", "voice", "en_US-joe-medium"), r"\[ack\] voice has moved"),
+        (set_key("tones", "sound", ""), r"\[tones\] sound = .. is not one of"),
         (set_key("tui", "theme", "neon"), r"\[tui\] theme = 'neon' is not one of"),
         (set_key("tui", "theme", 3), r"\[tui\] theme must be a string"),
         (set_key("tui", "colour", "red"), r"\[tui\] unknown key: colour"),
@@ -335,7 +335,11 @@ def test_the_committed_config_routes_the_default_rules(
 ) -> None:
     monkeypatch.delenv(CONFIG_ENV_VAR, raising=False)
     routes = load_config().routes
-    assert routes == DEFAULT_ROUTES
+    # All but the question agent's: it is not on the map, and Mother hands
+    # off to it.
+    assert routes == tuple(
+        route for route in DEFAULT_ROUTES if route.agent != "question"
+    )
     assert RouteConfig("forecast", "weather", "forecast") in routes
     assert RouteConfig("echo", "echo") in routes
 
@@ -462,14 +466,41 @@ def test_a_bad_voices_table_is_refused_in_one_line(
     assert "\n" not in str(refused.value)
 
 
-def test_the_acknowledgements_own_voice_key_is_refused_with_where_it_went() -> None:
+def test_the_spoken_acknowledgement_is_refused_with_where_it_went() -> None:
     data = valid_data()
-    data["ack"] = {"text": "Yes?", "voice": "en_US-joe-medium"}
+    data["ack"] = {"text": "Yes?"}
     with pytest.raises(ConfigError) as refused:
         parse_config(data)
-    assert (
-        str(refused.value) == "[ack] voice has moved: put its value in [voices] reflex"
+    assert str(refused.value) == (
+        "[ack] has gone: the acknowledgement is now the open tone of [tones]; "
+        "remove the [ack] table"
     )
+
+
+def test_the_tones_are_read() -> None:
+    data = valid_data()
+    data["tones"] = {"sound": "chirp", "notes": [" C5 ", "F#5"], "volume": 1}
+    assert parse_config(data).tones == TonesConfig("chirp", ("C5", "F#5"), 1.0)
+
+
+@pytest.mark.parametrize(
+    ("tones", "message"),
+    [
+        ({"sound": "kazoo"}, r"\[tones\] sound = 'kazoo' is not one of: blip, chirp"),
+        ({"notes": ["E5"]}, r"\[tones\] notes must be a pair of notes"),
+        ({"notes": ["E5", "H5"]}, r"\[tones\] notes: 'H5' is not a note"),
+        ({"notes": ["E5", "A9"]}, r"\[tones\] notes: 'A9' is out of range"),
+        ({"volume": 0}, r"\[tones\] volume must be a number above 0 and at most 1"),
+        ({"volume": True}, r"\[tones\] volume must be a number"),
+        ({"ring": "bell"}, r"\[tones\] unknown key: ring"),
+    ],
+)
+def test_a_bad_tone_is_one_line(tones: dict[str, object], message: str) -> None:
+    data = valid_data()
+    data["tones"] = tones
+    with pytest.raises(ConfigError, match=message) as refused:
+        parse_config(data)
+    assert "\n" not in str(refused.value)
 
 
 def test_an_agents_voice_is_a_persona_and_defaults_to_reflex() -> None:

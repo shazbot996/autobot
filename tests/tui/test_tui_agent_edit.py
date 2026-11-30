@@ -143,10 +143,6 @@ def test_the_weather_agents_fields_end_in_its_own_settings() -> None:
         "Fallback",
         "Parameters",
         "Tools",
-        "Confirm on the way in",
-        "Question",
-        "Confirm before a request",
-        "Question",
         "Listening",
         "Voice",
         "Linger seconds",
@@ -167,11 +163,10 @@ def test_only_an_agent_with_a_model_has_a_prompt_and_introduce_has_a_script() ->
     assert field("introduce", "Language model").value == "no"
 
 
-def test_the_request_confirmation_is_offered_only_to_an_agent_that_sends_requests() -> (
-    None
-):
-    assert "Confirm before a request" in labels("question")
-    assert "Confirm before a request" not in labels("time")
+def test_no_agent_offers_a_confirmation() -> None:
+    for name in ("question", "time", "weather", "camera", "mother"):
+        assert not any(label.startswith("Confirm") for label in labels(name)), name
+        assert "Question" not in labels(name), name
     assert labels("time") == [
         "Name",
         "Description",
@@ -181,8 +176,6 @@ def test_the_request_confirmation_is_offered_only_to_an_agent_that_sends_request
         "Fallback",
         "Parameters",
         "Tools",
-        "Confirm on the way in",
-        "Question",
         "Listening",
         "Voice",
         "Linger seconds",
@@ -242,9 +235,6 @@ def test_each_field_knows_its_change_to_the_agents_table() -> None:
         "agents", "description", "Says the weather.", 2
     )
     # A toggle flips what the definition holds.
-    assert field("weather", "Confirm on the way in", 2).change() == Change(
-        "agents", "confirm_entry", True, 2
-    )
     assert field("weather", "Listening", 2).change() == Change(
         "agents", "listening", False, 2
     )
@@ -267,17 +257,13 @@ def test_a_bad_value_gets_a_one_line_complaint() -> None:
     for bad in ("", "0", "-3", "ten", "1.5"):
         assert limit.complaint(bad) == "a limit is a positive whole number"
     assert limit_complaint(" 12 ") is None
-    question = next(row for row in fields_of("time") if row.label == "Question")
-    assert question.complaint("  ") == "it must not be empty"
-    assert question.complaint("Sure?") is None
     assert field("camera", "folder").complaint("") == "it must not be empty"
     assert field("weather", "Description").complaint("") is None
 
 
 def test_a_field_is_shown_on_one_line_with_a_hint_of_what_enter_does() -> None:
-    toggle = field("weather", "Confirm on the way in")
-    assert (toggle.kind, toggle.shown) == (TOGGLE, "off")
-    assert toggle.hint == "Enter turns [[agents]] confirm_entry on, written at once"
+    toggle = field("weather", "Listening")
+    assert (toggle.kind, toggle.shown) == (TOGGLE, "on")
     assert field("weather", "Listening").hint == (
         "Enter turns [[agents]] listening off, written at once"
     )

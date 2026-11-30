@@ -87,10 +87,11 @@ def core_tools(core: NucAgent) -> tuple[Tool, ...]:
 
 
 def route_agents(config: NucConfig) -> tuple[RouteAgent, ...]:
-    """The closed list of a routing request: every agent but Mother (IS-9).
+    """The closed list of a routing request: every agent with a rule, but Mother (IS-9).
 
     Mother is asked for by her command, at cascade tier 1, or is where what
-    nothing takes goes: no model routes to her (MO-14).
+    nothing takes goes: no model routes to her (MO-14). An agent with no
+    rule is not routed to either: Mother hands off to it.
     """
     return tuple(
         RouteAgent(
@@ -101,7 +102,7 @@ def route_agents(config: NucConfig) -> tuple[RouteAgent, ...]:
             parameters=agent.parameters,
         )
         for agent in config.agents
-        if agent.name != AGENT_MOTHER
+        if agent.name != AGENT_MOTHER and config.commands(agent.name)
     )
 
 

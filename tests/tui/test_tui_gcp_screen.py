@@ -14,6 +14,7 @@ from tui_fakes import (
     UP,
     Key,
     make_harness,
+    open_entry,
     typed,
 )
 
@@ -81,8 +82,8 @@ def test_the_bytes_of_a_pasted_character_outside_ascii_are_kept(tmp_path: Path) 
 
 # --- the screen ---------------------------------------------------------------
 
-# Up from the first entry wraps to Quit; once more is Google Cloud.
-OPEN: list[Key] = [UP, UP, ENTER]
+# Google Cloud is the second entry of the board's Connections panel (CM-2).
+OPEN = open_entry("Google Cloud")
 LEAVE: list[Key] = [ESC, "q"]
 SECRET = "autobot-weather-api-key"
 KEY_FILE = "secrets/service-account-autobot-agent.json"
@@ -129,7 +130,11 @@ def test_the_menu_reaches_the_screen_and_the_eight_steps_are_drawn_in_order(
     harness = make_harness(tmp_path, [*OPEN, -1, *LEAVE], rows=rows, cols=cols)
     assert harness.run() == 0
     screen = harness.screen
-    assert screen.saw("   Google Cloud")
+    # On the board it stands in the Connections panel, under Deck.
+    board = screen.frames[0].splitlines()
+    deck = next(number for number, row in enumerate(board) if "│ Deck" in row)
+    column = board[deck].index("│ Deck")
+    assert board[deck + 1][column:].startswith("│ Google Cloud")
     assert screen.saw("═ Google Cloud ")
     frame = next(frame for frame in screen.frames if "1  Project" in frame)
     labels = [

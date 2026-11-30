@@ -37,6 +37,9 @@ provenance:
   - run: schiele/0280
     at: 2026-11-30T01:38:07.800Z
     mode: revise
+  - run: schiele/0281
+    at: 2026-11-30T01:41:53.174Z
+    mode: revise
 ---
 
 # The Configuration Board — Implementation Plan
@@ -96,7 +99,7 @@ This plan builds on what is there now. `MainMenu` in `src/autobot/tui/screens/ma
   - the watcher's line, `server_state.describe(app.server)`;
   - the address the `[server]` table of the configuration names.
 
-  It has no keys of its own beyond Esc. It is a placeholder until the GPU inference server spec says what the screen shows (see Open Questions).
+  It has no keys of its own beyond Esc. It is a placeholder until the GPU inference server spec says what the screen shows.
 - Remove the Quit entry.
 - Set the title to "Configuration" and `TAGLINE` to "configuration".
 
@@ -158,6 +161,7 @@ This plan builds on what is there now. `MainMenu` in `src/autobot/tui/screens/ma
 
 - On every draw, take `next_step(...)` from `config.host.nuc_hostname`, `app.state()` and `self.complete`. Draw `glyphs.bullet` in `theme.ok`, in the gutter column between the frame and the label of the marked entry.
 - On `enter`, select the marked entry, or Recording session when nothing is marked. Until the first key is pressed, the selection follows the marker on each tick, because the listener's state arrives a poll after the board opens. After a key, the selection is the owner's alone.
+- In the *daemon down* state nothing is marked, as CM-6 reads, and the board opens on Recording session.
 - The board's `View` instance stays on the stack while a screen is open, so closing that screen returns to the entry it was opened from.
 
 **Done when:** harness tests show each of these:
@@ -205,6 +209,8 @@ This plan builds on what is there now. `MainMenu` in `src/autobot/tui/screens/ma
 5. **The header is 5 rows: the banner box with the facts beside it.** It is drawn only when the inside has those 5 rows spare beyond the grid's 15.
 6. **The selection follows the marker until the first key.** The listener's state is not known when the board opens.
 7. **The state cell is framed and titled "State"**, so that the sixth cell reads as part of the grid without being selectable.
+8. **The Inference server screen is the minimal read-only screen of step 2.** CM-2 needs the entry to open a screen of its own and CM-8 forbids an entry that leads nowhere.
+9. **No marker in the *daemon down* state.** CM-6 does not mention it, and marking Deck would add a rule the spec does not have.
 
 ## 9. Out of scope
 
@@ -212,16 +218,8 @@ This plan builds on what is there now. `MainMenu` in `src/autobot/tui/screens/ma
 - Any change to the screens the board opens, to `MenuView`, or to the top status line (CM-10).
 - A layout for a sixth panel (CM-8).
 - Any change to the face or its Tab behaviour.
-
-## Settled without asking
-
-- **Derived (CM-10).** `MenuView`, `Menu` and the top status line are left untouched, and Esc from any opened screen returns to the board through the existing `App.dispatch`.
-- **Derived (CM-8).** The board raises on a sixth entry rather than scrolling, and a test checks the 72×22 fit.
-- **Default.** The board's model tests go in a new `tests/tui/test_tui_board.py`, because `test_tui_menu.py` tests the `Menu` that stays.
-- **Default.** Tests open board entries through a `tui_fakes.open_entry` helper built from the same panel table, so that a future reshuffle changes one place.
-- **Default.** The "Reflexes, timing" hint is taken from what `screens/reflexes.py` says the screen holds.
+- A marker for the *daemon down* state.
 
 ## Open Questions
 
-- **Inference server screen content.** No spec says yet what the Inference server screen shows, and CM-2 leaves that to the GPU inference server spec. Recommended: build the minimal read-only screen of step 2 (the watcher's line and the `[server]` address) now, because CM-2 needs the entry to open a screen of its own and CM-8 forbids an entry that leads nowhere.
-- **Marker in the *daemon down* state.** `State.DAEMON_DOWN` exists, but CM-6's list does not mention it, so as written nothing is marked and the board opens on Recording session. Recommended: no marker, as CM-6 reads, because marking Deck would add a rule the spec does not have. A later revision can add one.
+None.

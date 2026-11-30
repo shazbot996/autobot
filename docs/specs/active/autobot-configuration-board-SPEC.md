@@ -12,6 +12,9 @@ provenance:
   - run: schiele/0275
     at: 2026-11-30T01:26:46.248Z
     mode: revise
+  - run: schiele/0277
+    at: 2026-11-30T01:29:39.435Z
+    mode: revise
 ---
 
 # autobot — The Configuration Board
@@ -61,7 +64,7 @@ The main menu of the terminal user interface began as the wake-word training stu
 
 7. **CM-7. An entry may carry a short state word.** Beside its label, on the right of its panel, an entry may show one word of state the board already holds, in the colour of that state: **Candidate** shows *ready* in the *candidate ready* state; **Service** shows *down* in the *listener down* state. A label and its word fit in 19 characters, which is why **Recording session** shows none: its *recording* state is already on the top status line. No other entry shows a word yet, and no entry asks for anything new to show one. Reason: the old menu relabelled Candidate as "Candidate (ready)". A word on the right does the same job for any entry without changing its label, and keeps the labels short enough for CM-3. Words drawn only from state the board already polls add no new checks to a screen that ticks while it is on top.
 
-8. **CM-8. Every screen of the configuration mode is on the board, a panel holds at most five entries, and the board never scrolls.** Each screen the configuration mode opens from the main menu is an entry of exactly one panel. A spec that adds a screen names the panel it goes in. A panel holds at most five entries, because that is what a row of the grid fits at the minimum size. A screen that would be a sixth entry, or a group that would be a sixth panel, is a revision of this spec. The board has no **Quit** entry, because F10, `q` and Escape quit and the key bar says so. The whole board always fits on one screen at the minimum terminal size: it does not scroll, and the revision that adds a sixth panel rearranges the grid, into three rows of two if that is what fits, rather than letting the board scroll. Reason: Reflexes and timing was built and tested but never reached from the menu, because no rule said where a new screen goes. Naming the panel in the spec that adds a screen keeps that from happening again. Five entries keeps the grid inside 72 by 22. A Quit entry repeated a key the key bar already shows and took a row from the panels. The owner finds scrolling bad: a board that has to be scrolled hides entries, which is the problem the board was made to solve.
+8. **CM-8. Every screen of the configuration mode is on the board, a panel holds at most five entries, and the board never scrolls.** Each screen the configuration mode opens from the main menu is an entry of exactly one panel. A spec that adds a screen names the panel it goes in. A panel holds at most five entries, because that is what a row of the grid fits at the minimum size. A screen that would be a sixth entry, or a group that would be a sixth panel, is a revision of this spec. The board has no **Quit** entry, because F10, `q` and Escape quit and the key bar says so. The whole board always fits on one screen at the minimum terminal size: it does not scroll, and the revision that adds a sixth panel rearranges the grid, into three rows of two if that is what fits, rather than letting the board scroll. That revision also decides where the state cell goes and whether the minimum terminal size or the panel height changes; this spec does not decide it ahead of the need. Reason: Reflexes and timing was built and tested but never reached from the menu, because no rule said where a new screen goes. Naming the panel in the spec that adds a screen keeps that from happening again. Five entries keeps the grid inside 72 by 22. A Quit entry repeated a key the key bar already shows and took a row from the panels. The owner finds scrolling bad: a board that has to be scrolled hides entries, which is the problem the board was made to solve.
 
 9. **CM-9. The board's logic does no drawing.** The panels, their entries, the movement of CM-4, the marker of CM-6 and the state words of CM-7 live in modules that do no drawing, beside the single-column `Menu` of `src/autobot/tui/menu.py`, which other screens keep using. They are tested without a terminal, as TS-10 requires. Reason: TS-10 already asks this of the studio's logic. The two-dimensional movement is where the board can go wrong, and it is cheapest to test as a model.
 
@@ -92,4 +95,4 @@ The main menu of the terminal user interface began as the wake-word training stu
 
 ## Open Questions
 
-- With a sixth panel the grid becomes three rows of two, which has no spare cell for the state cell, and three rows of panels of five entries do not fit the 17 rows the frame leaves at 72 by 22. Where does the state cell go then, and does the minimum terminal size or the panel height change so that everything still fits without scrolling?
+None.

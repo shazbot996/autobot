@@ -17,6 +17,9 @@ provenance:
   - run: schiele/0299
     at: 2026-12-08T17:35:01.968Z
     mode: revise
+  - run: schiele/0301
+    at: 2026-12-08T17:39:43.371Z
+    mode: revise
 ---
 
 # The kitchen store: household, recipes, pantry and the week, on the NUC
@@ -105,7 +108,7 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 
    Reason: "restrictions are hard; preferences are soft" is the draft's second principle, and the two kinds of tag are kept in two fields so that no code can confuse them. Tying a person to `[[devices]]` by name is what lets a write from a phone carry its person (DK-10) without a second list of people in the configuration file.
 
-9. **KS-9. `Ingredient`.** `canonical_name` (stands once, compared without regard to case), `aliases` (other names it is called by: "granulated garlic" for "garlic powder"), `category` (one of `produce`, `protein`, `dairy`, `pantry`, `spice`, `frozen`, `bakery`, `other`), and `is_produce` (whether it goes on the produce list, KS-14). The draft's `product_mapping` is dropped. Reason: one canonical ingredient per thing is what makes a shopping list add up and a pantry query find the jar; the aliases are how a spoken name reaches it (KS-20). Product mapping is Kroger's concern and waits for its own spec and decision.
+9. **KS-9. `Ingredient`.** `canonical_name` (stands once, compared without regard to case), `aliases` (other names it is called by: "granulated garlic" for "garlic powder"), `category` (one of `produce`, `protein`, `dairy`, `pantry`, `spice`, `frozen`, `bakery`, `household`, `other`), and `is_produce` (whether it goes on the produce list, KS-14). The draft's `product_mapping` is dropped. Reason: one canonical ingredient per thing is what makes a shopping list add up and a pantry query find the jar; the aliases are how a spoken name reaches it (KS-20). `household` is for what is bought elsewhere than the grocer, such as at Target, so that the one list tells those items apart by category (KS-14). Product mapping is Kroger's concern and waits for its own spec and decision.
 
 10. **KS-10. `Recipe`.**
 
@@ -145,7 +148,7 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 14. **KS-14. `attendance(week, date)` and `shopping_list(week)`.**
     - **`attendance(week, date)`** is the set of people eating on that date. For each person, the first of these that applies decides: an override in the week for that person and date; an `away_range` rule that covers the date (away); a `recurring` rule, under which the person is home in weeks whose start is an even number of weeks from `anchor_date` and away otherwise; a `default_home` rule; and, with no rule at all, home.
     - **`shopping_list(week)`** is: the ingredients of every `cook` slot's recipe, each quantity scaled by `servings / servings_base`, summed by canonical ingredient, **minus** what is on hand, **plus** every pantry item below target, **plus** the week's `extra_items`. An ingredient is on hand when it has a pantry item whose newest observation is neither `low` nor `out` and, for `count` tracking, not zero; an ingredient with no pantry item is never on hand. A pantry item is below target when its newest observation is below `target`, and `low` and `out` are below every target, so an observation of `low` or `out` puts the item on the next list (KS-21). An `optional` ingredient is left off. The list is split into the **delivery list** (ingredients with `is_produce` false, and extra items marked so) and the **produce list** (the rest), each sorted by category then name.
-    - **One list.** The household has one shopping list, not several. What the lists skill calls "shopping" (TK-7) is this list: "add parchment paper to the list" and "add X to the shopping list" both add an extra item of the current week. The list is shown by category, so an item bought elsewhere, such as at Target, is told apart by its category and not by being on another list.
+    - **One list.** The household has one shopping list, not several. What the lists skill calls "shopping" (TK-7) is this list: "add parchment paper to the list" and "add X to the shopping list" both add an extra item of the current week. The list is shown by category, so an item bought elsewhere, such as at Target, is told apart by its category (`household`) and not by being on another list.
 
     Reason: the draft's definitions, made exact enough to test. The attendance order puts the explicit over the recurring over the default, which is what "tap to override a night" means. The pantry is tracked in coarse levels, so "on hand" is a yes or no, not a quantity subtracted; a recipe that needs cumin lists it unless the pantry says there is some. One list is how the household lives, and two lists called "shopping" would drift apart (TK-4's reasoning).
 
@@ -225,6 +228,7 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 
 - **Resolved.** The shopping list and the week's `extra_items` are one thing: the lists skill's "shopping" list reads and writes the current week's `extra_items`, and the list is shown by category (KS-12, KS-14).
 - **Resolved.** `extra_items` gain an optional `category`, as KS-9's, defaulting to `other`, so that "shown by category" holds for items that are not ingredients (KS-12).
+- **Resolved.** The category set gains `household`, for what is bought elsewhere than the grocer, such as at Target, so the one list tells those items apart by category (KS-9, KS-14).
 - **Resolved.** No lock file; the version check and atomic rename stand, and a writer outside the daemon is refused while the daemon runs (KS-6).
 - **Resolved.** Trigger tags are curated in the seed first, and the planner may edit them once the kitchen pages exist (KS-10, KS-19).
 
@@ -240,4 +244,4 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 
 ## Open Questions
 
-- **Category for things bought elsewhere.** The list is shown by category, and KS-9's categories are all grocery ones. Should the category set gain a value such as `household` for what is bought at Target and the like? Recommended: yes, add `household` to the set, because the household's one list should tell those items apart without a second list.
+None.

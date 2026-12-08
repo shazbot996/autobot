@@ -52,13 +52,16 @@ provenance:
   - run: schiele/0326
     at: 2026-12-08T18:46:07.438Z
     mode: revise
+  - run: schiele/0327
+    at: 2026-12-08T18:48:10.704Z
+    mode: revise
 ---
 
 # Tools and skills — Implementation Plan
 
 Implements the Tools and skills: how Mother reaches services from the NUC spec (`docs/specs/active/tools-and-skills-how-mother-reaches-services-from-the-nuc-SPEC.md`).
 
-This is an initial plan. The tool loop is already built: `Core._run_tools` and `[server] tool_rounds = 3`. The plan adds everything that fills it: the catalogue, the registry, the lists skill and its two doors, the Google Cloud parts, the Tool editor and the evaluation set. No ADR records that the owner's documents may live in Cloud Storage yet (`docs/decisions/` ends at 0006). TK-9 says the bucket takes effect only once that ADR exists. So the Cloud Storage store is built and tested on fakes, but it ships with no bucket configured until the ADR is written (step 4, Open Questions).
+This is an initial plan. The tool loop is already built: `Core._run_tools` and `[server] tool_rounds = 3`. The plan adds everything that fills it: the catalogue, the registry, the lists skill and its two doors, the Google Cloud parts, the Tool editor and the evaluation set. No ADR records that the owner's documents may live in Cloud Storage yet (`docs/decisions/` ends at 0006). TK-9 says the bucket takes effect only once that ADR exists. So the Cloud Storage store is built and tested on fakes, but it ships with no bucket configured until the ADR is written (step 4).
 
 ## 0. The delta
 
@@ -143,7 +146,7 @@ This is an initial plan. The tool loop is already built: `Core._run_tools` and `
   - `create` writes with generation 0.
   - Error lines never contain a URL, a token or a key; a test checks this against the fake's recorded URLs.
 - The skill gets its `GcsListStore` from `gcp.client.connect` (GC-4) when the store is first used, not when the face starts.
-- Bucket gate: while the `lists` skill's `bucket` is empty, every non-shopping operation answers `error: no lists bucket is set; only the shopping list works`. The shopping list keeps working. `config/autobot.toml` ships with `bucket = ""` until the ADR is recorded.
+- Bucket gate: while the `lists` skill's `bucket` is empty, every non-shopping operation answers `error: no lists bucket is set; only the shopping list works`. The shopping list keeps working. No local store stands in for the bucket: non-shopping lists live only in Cloud Storage (TK-9), so until the ADR is recorded they refuse with this one line. `config/autobot.toml` ships with `bucket = ""` until the ADR is recorded.
 
 **Done when:** `test_lists_gcs.py`, run against the fake in `tests/gcp/gcp_fakes.py`, shows four things:
 - a write that loses one generation race succeeds on its retry;
@@ -245,6 +248,7 @@ This is an initial plan. The tool loop is already built: `Core._run_tools` and `
 5. **The current week is made on first add.** `read_list` never writes.
 6. **The `list` and `lists` routes stand before `echo`.** The new rules then win over the catch-all ones, and "lists" is never shadowed.
 7. **`RateControl` is reused as it is** with its own file. It is not copied.
+8. **Before the ADR, non-shopping lists refuse with one line.** They do not live temporarily in a local store under `data/`. TK-9 keeps every non-shopping list in the bucket with no local copy beside it, and a temporary local store would need migrating later.
 
 ## 13. Out of scope
 
@@ -262,7 +266,7 @@ This is an initial plan. The tool loop is already built: `Core._run_tools` and `
 - **Derived (KS-4, `kitchen.models.SOURCES`).** A keyword-door write is journaled as `voice` and a tool write as `agent`.
 - **Derived (TK-9, GC-12, GC-13).** The skill's bucket must stand in `[gcp] buckets`. Listing it is what admits `storage.googleapis.com` to the host allow-list.
 - **Derived (TK-3).** The "entry with no code" refusal runs after loading, in the application, because `config.py` must not import tool code.
-- **Default.** The bucket ships empty, and until it is set the non-shopping lists answer one line, because TK-9 takes effect only with the ADR. This is also the recommended answer to the open question below.
+- **Default.** The bucket ships empty, and until it is set the non-shopping lists answer one line, because TK-9 takes effect only with the ADR.
 - **Default.** `read_list` on "shopping" gives the week's `extra_items` only, not the whole derived list, as TK-7 says literally.
 
 ## Changes needed elsewhere
@@ -274,4 +278,4 @@ This is an initial plan. The tool loop is already built: `Core._run_tools` and `
 
 ## Open Questions
 
-- **The lists before the ADR.** The spec's revision note says the lists skill "may adopt the same local store before the decision", but TK-9's rule keeps every non-shopping list in the bucket, with no local copy. Until the ADR is written, should non-shopping lists refuse with one line, or live temporarily in a local store under `data/`? Recommended: refuse with one line, because TK-9 forbids a local copy beside the bucket, and a temporary local store would need migrating later.
+None.

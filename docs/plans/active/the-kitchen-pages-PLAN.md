@@ -33,6 +33,9 @@ provenance:
   - run: schiele/0320
     at: 2026-12-08T18:32:52.021Z
     mode: revise
+  - run: schiele/0321
+    at: 2026-12-08T18:35:44.657Z
+    mode: revise
 ---
 
 # The Kitchen Pages — Implementation Plan
@@ -214,6 +217,8 @@ This step stands on the kitchen skill, which is not built. It builds the daemon'
 8. **The alternatives route answers `501` until the kitchen skill exists**, so the page's Swap is built and tested now and gains its candidates when `planning.py` lands.
 9. **A body over 64 KiB that the handler never reads stays `413` at the socket.** `tls.py` refuses before `handle` can see the body; `handle` answers `400` to one it is given over the limit, as KW-3 says.
 10. **The `kitchen-version` line is published under the session `room`.** It carries versions only; whose write it was is the journal's, not the socket's.
+11. **This plan is built before the kitchen skill.** The alternatives route, the planning turn and the `slot` events cannot work until KA-6 and the kitchen tools exist, but everything else stands on KS-16, which does. The store, the API, the stream and both faces are usable at once through the direct editor (KW-16), and step 6's seam gives the skill plan one named thing to call; the end-to-end test stays skipped until the skill lands.
+12. **The 64 KiB cap holds for the page's seed import.** KW-3 caps every body at 64 KiB as the spec says, and a seed larger than that goes in through `make kitchen-import`, which already exists. The page's import is the first-run convenience. If the owner's seed turns out to need more, the cap is raised in a spec revision, not here.
 
 ## 12. Out of scope
 
@@ -240,7 +245,7 @@ This step stands on the kitchen skill, which is not built. It builds the daemon'
 - **Default.** The deck's link to `/kitchen/` sits in the projection header beside HOME, in the deck's look.
 - **Default.** The thumbs prompt's "gone for the night" is kept in `sessionStorage` by date, because `localStorage` holds only the timers and the produce marks (KW-19, KW-22).
 - **Default.** The faces are committed woff2 files obtained by the developer, as the deck's three were; nothing downloads them at run time.
-- **Default.** Choices 1 to 10 above.
+- **Default.** Choices 1 to 12 above.
 
 ## Changes needed elsewhere
 
@@ -251,5 +256,4 @@ This step stands on the kitchen skill, which is not built. It builds the daemon'
 
 ## Open Questions
 
-- **Build before the kitchen skill?** The alternatives route, the planning turn and the `slot` events cannot work until KA-6 and the kitchen tools exist; everything else of the spec stands on KS-16, which does. Recommended: build this plan now with step 6's seam and the skipped end-to-end test, because the store, the API, the stream and both faces are usable at once through the direct editor (KW-16), and the seam gives the skill plan one named thing to call.
-- **A seed over 64 KiB.** KW-3 caps every body at 64 KiB, and a household's hand-written seed with a full recipe library may pass it. Recommended: keep the cap as the spec says and let `make kitchen-import` carry a larger seed, because the page's import is the first-run convenience and the command line already exists; raise it in a spec revision if the owner's seed turns out to need it.
+None.

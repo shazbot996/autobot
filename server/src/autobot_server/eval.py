@@ -31,7 +31,8 @@ It measures:
 - **Tool calls** (TK-16), on the committed, labelled set of typed
   conversations in `server/eval/tool_calls.jsonl`. Each is a conversation
   with the tools offered, labelled with the tool call that should follow, or
-  with `none`. A tool's result, where a conversation has one, is written into
+  with `none`. A label's `also` lists other calls that count as right too,
+  where a second answer does no harm. A tool's result, where a conversation has one, is written into
   the set: the server runs no tool, here either (IS-21). Each goes through
   `autobot_server.chat` as a request does, under `TOOL_CALL_SYSTEM`, and the
   report's `tool_calls` part holds how often the right tool was called, or
@@ -273,6 +274,15 @@ class ToolCase:
     # The tool that should be called next, or `NO_TOOL`.
     tool: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    # Other calls that also count as right: each a tool, or `NO_TOOL`, and its
+    # arguments. A case has them where a second answer does no harm, as when
+    # the model acts on the named list without looking the lists up first.
+    also: tuple[tuple[str, dict[str, Any]], ...] = ()
+
+    @property
+    def accepted(self) -> tuple[tuple[str, dict[str, Any]], ...]:
+        """Every call that counts as right: the labelled one first."""
+        return ((self.tool, self.arguments), *self.also)
 
     @property
     def text(self) -> str:
@@ -476,22 +486,41 @@ def load_tool_cases(path: Path) -> list[ToolCase]:
             offered = tuple(Tool.from_json(tool) for tool in tools)
         except ContractError as error:
             raise EvalError(f"{where}: {error}") from None
-        if not isinstance(expect, dict) or not set(expect) <= {"tool", "arguments"}:
+        if not isinstance(expect, dict) or not set(expect) <= {
+            "tool",
+            "arguments",
+            "also",
+        }:
             raise EvalError(f"{where}: expect must hold a tool, and its arguments")
-        name, arguments = expect.get("tool"), expect.get("arguments", {})
-        if not isinstance(arguments, dict):
-            raise EvalError(f"{where}: arguments is not an object")
+        others = expect.get("also", [])
+        if not isinstance(others, list):
+            raise EvalError(f"{where}: also is not a list of calls")
         by_name = {tool.name: tool for tool in offered}
-        if name == NO_TOOL:
-            if arguments:
-                raise EvalError(f"{where} expects no tool, and arguments for it")
-        elif not isinstance(name, str) or name not in by_name:
-            raise EvalError(f"{where} expects {name!r}, which is not a tool it offers")
-        else:
-            wrong = argument_error(by_name[name], arguments)
-            if wrong:
-                raise EvalError(f"{where}: {wrong}")
-        cases.append(ToolCase(turns, offered, name, arguments))
+        labels: list[tuple[str, dict[str, Any]]] = []
+        for label in (expect, *others):
+            if label is not expect and (
+                not isinstance(label, dict) or not set(label) <= {"tool", "arguments"}
+            ):
+                raise EvalError(
+                    f"{where}: also must hold calls, each a tool and its arguments"
+                )
+            name, arguments = label.get("tool"), label.get("arguments", {})
+            if not isinstance(arguments, dict):
+                raise EvalError(f"{where}: arguments is not an object")
+            if name == NO_TOOL:
+                if arguments:
+                    raise EvalError(f"{where} expects no tool, and arguments for it")
+            elif not isinstance(name, str) or name not in by_name:
+                raise EvalError(
+                    f"{where} expects {name!r}, which is not a tool it offers"
+                )
+            else:
+                wrong = argument_error(by_name[name], arguments)
+                if wrong:
+                    raise EvalError(f"{where}: {wrong}")
+            labels.append((str(name), arguments))
+        (name, arguments), also = labels[0], tuple(labels[1:])
+        cases.append(ToolCase(turns, offered, name, arguments, also))
     if not cases:
         raise EvalError(f"{path} holds no cases")
     return cases
@@ -573,7 +602,12 @@ def score_tool_call(
             if name in offered
             else f"{name} is not a tool that was offered"
         )
-    tool_right = name == case.tool
+    # The labelled call, or one the case says also counts.
+    tool_right = any(name == tool for tool, _ in case.accepted)
+    arguments_right = any(
+        name == tool and same_arguments(wanted, arguments)
+        for tool, wanted in case.accepted
+    )
     return ToolCallResult(
         text=case.text,
         expected=case.tool,
@@ -581,7 +615,7 @@ def score_tool_call(
         tool=name,
         arguments=arguments,
         tool_right=tool_right,
-        arguments_right=tool_right and same_arguments(case.arguments, arguments),
+        arguments_right=arguments_right,
         called=first is not None,
         valid=first is not None and not wrong,
         seconds=seconds,

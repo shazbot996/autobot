@@ -60,7 +60,7 @@ provenance:
     mode: apply
 steps:
   total: 11
-  completed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]
+  completed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
   status:
     1: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
     2: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
@@ -71,6 +71,7 @@ steps:
     7: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
     8: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
     9: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    10: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:19:00Z" }
     11: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
 ---
 

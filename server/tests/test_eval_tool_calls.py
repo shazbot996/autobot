@@ -317,6 +317,52 @@ def test_a_tool_called_where_none_should_be_is_wrong() -> None:
     assert (result.tool, result.tool_right, result.called) == (NO_TOOL, False, False)
 
 
+def test_a_call_the_case_says_also_counts_is_right() -> None:
+    # The label is to look the lists up first; acting on the named list does no harm.
+    direct = ("add_item", {"list": "hardware", "item": "batteries"})
+    loose = ToolCase(
+        (Message(role=ROLE_USER, content="add batteries to the hardware list"),),
+        LIST_TOOLS,
+        "list_lists",
+        {},
+        (direct, (NO_TOOL, {})),
+    )
+    for answer in (
+        calls("list_lists"),
+        calls("add_item", list="the Hardware list", item="batteries"),
+        Answer(content="Which list?"),
+    ):
+        result = score_tool_call(FakeRuntime(answer), loose, FakeClock())
+        assert (result.tool_right, result.right) == (True, True), answer
+        assert result.expected == "list_lists"
+    # Another list is the right tool by name, and not the right call.
+    result = score_tool_call(
+        FakeRuntime(calls("add_item", list="garden", item="batteries")),
+        loose,
+        FakeClock(),
+    )
+    assert (result.tool_right, result.right) == (True, False)
+    # A tool the case does not name stays wrong.
+    result = score_tool_call(
+        FakeRuntime(calls("create_list", name="hardware")), loose, FakeClock()
+    )
+    assert (result.tool_right, result.right) == (False, False)
+
+
+def test_the_cases_that_also_count_are_read_from_the_set(tmp_path: Path) -> None:
+    path = tmp_path / "tool_calls.jsonl"
+    path.write_text(
+        '{"messages": ' + TURN + ', "tools": ' + TOOLS_JSON + ', "expect": '
+        '{"tool": "list_lists", "also": [{"tool": "read_list", "arguments": '
+        '{"list": "packing"}}, {"tool": "none"}]}}\n',
+        encoding="utf-8",
+    )
+    (read,) = load_tool_cases(path)
+    assert (read.tool, read.arguments) == ("list_lists", {})
+    assert read.also == (("read_list", {"list": "packing"}), (NO_TOOL, {}))
+    assert read.accepted[0] == ("list_lists", {})
+
+
 def test_only_the_first_tool_call_is_scored() -> None:
     answer = Answer(
         content="",
@@ -541,6 +587,30 @@ TURN = '[{"role": "user", "content": "x"}]'
             + TOOLS_JSON
             + ', "expect": {"tool": "read_list", "arguments": []}}',
             "arguments is not an object",
+        ),
+        (
+            '{"messages": '
+            + TURN
+            + ', "tools": '
+            + TOOLS_JSON
+            + ', "expect": {"tool": "list_lists", "also": {"tool": "none"}}}',
+            "also is not a list of calls",
+        ),
+        (
+            '{"messages": '
+            + TURN
+            + ', "tools": '
+            + TOOLS_JSON
+            + ', "expect": {"tool": "list_lists", "also": [{"tool": "read_list"}]}}',
+            "read_list is missing list",
+        ),
+        (
+            '{"messages": '
+            + TURN
+            + ', "tools": '
+            + TOOLS_JSON
+            + ', "expect": {"tool": "list_lists", "also": [{"tool": "none", "also": []}]}}',
+            "also must hold calls, each a tool and its arguments",
         ),
     ],
 )

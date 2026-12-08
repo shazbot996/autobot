@@ -28,6 +28,9 @@ provenance:
   - run: schiele/0304
     at: 2026-12-08T17:42:50.763Z
     mode: revise
+  - run: schiele/0305
+    at: 2026-12-08T17:47:43.149Z
+    mode: revise
 ---
 
 # The Kitchen Store — Implementation Plan
@@ -61,7 +64,7 @@ This is an initial plan. `src/autobot/kitchen/`, `tests/kitchen/` and `tests/fix
 | KS-19 `add_experiment_recipe` | Nothing | `upsert_recipe` with `source = "experiment"`, refusing a name that exists (step 4) |
 | KS-20 Resolution with a confidence | Nothing | `resolve_ingredient` uses `difflib` with a 0.85 threshold and returns three candidates below it (step 4) |
 | KS-21 `low` or `out` puts the item on the list | Nothing | `observe_pantry` creates the item lazily with a `half` target (step 4) |
-| KS-22 Accepting freezes the week | Nothing | `accept_week`, and frozen-week refusals in the five planning operations (step 4) |
+| KS-22 Accepting freezes the week | Nothing | `accept_week` re-checks every slot against current attendance, and frozen-week refusals in the five planning operations (step 4) |
 | KS-23 One-step undo per session | Nothing | `undo(device)` replays the journal's `replaced` (step 4) |
 | KS-24 `python -m autobot.kitchen` import, export, status | Nothing | `__main__.py` with `--dir`, the NUC check, the daemon check and the git-ignore check (steps 5 and 6) |
 | KS-25 `make kitchen-*` targets | The `Makefile` has no kitchen target | Three targets, each with a `## ` comment (step 7) |
@@ -145,7 +148,8 @@ For `pantry_status` it covers an age crossing midnight in `America/Chicago` that
   - appends one clause per dislike clash of an attendee to the rationale. The clash is checked against `cuisine_tags`, `trigger_tags` and ingredient names;
   - defaults `servings` to `len(attendance)`.
 - `swap_slots` refuses an accepted week and a locked slot, and runs the KS-17 restriction check for each recipe on its new date.
-- `set_goals`, `set_override` and `lock_slot` refuse an accepted week (KS-22).
+- `set_goals` and `lock_slot` refuse an accepted week (KS-22).
+- `set_override` refuses an accepted week. It also refuses an override that would seat a person at a planned dinner whose recipe's `trigger_tags` meet that person's restrictions, with one line naming the slot's date, its recipe, the person and the tag.
 - `add_experiment_recipe` is `upsert_recipe` with `source = "experiment"`, and refuses a name that already exists.
 - `resolve_ingredient`:
   - normalises the text by lower-casing it and collapsing spaces;
@@ -160,7 +164,7 @@ For `pantry_status` it covers an age crossing midnight in `America/Chicago` that
 
   It applies to an accepted week.
 - `add_rating` appends a rating to the recipe and applies to an accepted week.
-- `accept_week` sets `status = "accepted"`.
+- `accept_week` re-checks all seven slots against current attendance before it sets anything. A presence edit, or an edit to a recipe's `trigger_tags`, can seat a person at a planned dinner that meets their restrictions without passing through `set_slot` or `set_override`. On any clash it refuses with one line naming the slot's date, its recipe, the person and the tag, and writes nothing. Otherwise it sets `status = "accepted"`.
 - `undo(device)` finds the newest journal line that matches all of these:
   - its `device` is the session's;
   - its operation is not `undo`;
@@ -173,6 +177,8 @@ For `pantry_status` it covers an age crossing midnight in `America/Chicago` that
 - "garlic powdr" resolving at or above 0.85, while "garlic s" returns candidates and `observe_pantry` refuses;
 - `observe_pantry(..., "low")` putting the item on `shopping_list`;
 - extra items and ratings accepted on an accepted week;
+- `set_override` refusing, with one line and no write, an override that seats a person with the `reflux` restriction at a night whose planned recipe is tagged `reflux`, and accepting the same override on a night with another recipe;
+- `accept_week` refusing, with one line and no write, a draft week whose attendance was changed by a presence edit, or whose recipe gained a `trigger_tags` entry, after the slot was planned, and accepting it once the clash is gone;
 - `undo` reverting only the asking session's newest write, never undoing an `undo`, and saying so when there is nothing left;
 - each successful operation adding exactly one journal line.
 
@@ -261,6 +267,7 @@ For `pantry_status` it covers an age crossing midnight in `America/Chicago` that
 - **Derived (KS-27).** The daemon check runs `autobot.daemon.control` as a subprocess instead of importing it.
 - **Derived (KS-8, "never planned for a night they eat").** `swap_slots` runs the same restriction check as `set_slot` on both dates.
 - **Derived (KS-22).** `set_goals`, `set_override`, `set_slot`, `swap_slots` and `lock_slot` refuse an accepted week, and `add_extra_item`, `add_rating`, `observe_pantry` and `undo` do not.
+- **Derived (KS-8, "never planned for a night they eat").** An attendance change after a dinner is planned is refused at `set_override`, and `accept_week` re-checks all seven slots against current attendance and refuses on a clash. The week is what the household shops from, so a clash that got past an edit to presence or to a recipe's `trigger_tags` is caught before the week freezes.
 - **Derived (KS-20).** `add_extra_item` takes an optional `ingredient` beyond the table's three arguments, because KS-20 names "`add_extra_item` with an `ingredient`" as an operation that refuses when resolution is uncertain.
 - **Default.** The NUC check uses the daemon control's wording, "runs on the NUC only; this host is …", because every NUC-only path already uses it.
 - **Default.** A seed carries no weeks, and `import` leaves existing weeks in place, because the seed's contents in KS-24 list no weeks.
@@ -274,4 +281,4 @@ For `pantry_status` it covers an age crossing midnight in `America/Chicago` that
 
 ## Open Questions
 
-- **Attendance changes after a dinner is planned.** A `set_override` or a presence edit can seat a person with a restriction at a dinner already planned that meets it, and an edit to a recipe's `trigger_tags` can do the same. Should the store refuse such a change, or record it and catch the clash later? Recommended: `set_override` refuses with one line naming the slot's recipe, and `accept_week` re-checks all seven slots against current attendance and refuses on a clash. The reason is that KS-8 says such a recipe is "never planned for a night they eat", and the week is what the household shops from.
+None at present.

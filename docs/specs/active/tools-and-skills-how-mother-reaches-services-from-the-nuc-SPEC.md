@@ -19,11 +19,19 @@ provenance:
   - run: schiele/0290
     at: 2026-11-30T03:52:28.486Z
     mode: revise
+  - written: schiele/build-the-kitchen-store-plan
+    at: 2026-12-08T18:10:59Z
+    mode: revise
+  - run: schiele/0323
+    at: 2026-12-08T18:42:37.302Z
+    mode: revise
 ---
 
 # Tools and skills: how Mother reaches services from the NUC
 
 Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. Her conversation, her decisions and her hands (`Core` in `src/autobot/agents/core.py`) all run there, in the face's process, next to the service account's key. This spec says how she gets her hands. The inference server stays tool-blind and stateless (IS-5, IS-7, IS-21). Every tool runs on the NUC and reaches Google Cloud only through `autobot.gcp.client.connect`, as the service account (GC-4). No API server and no MCP server is added to the NUC, and calls go only one way: NUC → `GAMEON1` and NUC → Google. A **tool** is one named function that Mother's model may call. A **skill** is the code behind a group of tools, written once. The same skill may also be offered as a keyword agent, so that the common case is handled in Tier 1. The **lists skill** is the first instance. Rules TK-1 to TK-17 govern this. They build on AG-1, AG-6, AG-10, AG-11, AG-12, GC-4, GC-5, GC-6, GC-8, GC-10, GC-12, GC-13, IS-4, IS-5, IS-7, IS-17, IS-18, IS-21, IS-26, MO-7, MO-12, MO-14, CM-2, CM-8, `CN-1` and `CN-2`. Three of them depend on a new decision about the owner's documents, listed under "Changes needed elsewhere": TK-9, TK-10 and TK-11.
+
+*Revised 2026-12-08: the kitchen store spec (`the-kitchen-store-household-recipes-pantry-and-the-week-on-the-nuc-SPEC.md`, KS-1 to KS-27) keeps its store on the NUC, and it asks two records of this spec. TK-9 records that the kitchen store is local and that the lists skill may adopt the same local store before the decision on the owner's documents is written. TK-7 records that the lists skill's "shopping" list is the kitchen store's one shopping list (KS-14). The open question "Where the lists live" cites that spec.*
 
 ## Numbered rules, each with its reason
 
@@ -63,12 +71,14 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
      - a `name`, unique in the catalogue;
      - a `description`, which is sent to the model as the tool's description;
      - `[[tools.parameters]]` in the existing `Parameter` shape (`name`, `type` of `string`, `integer`, `number` or `boolean`, allowed `values`, `required`);
+     - a `skill`, the name of the skill the tool belongs to, when it belongs to one;
      - the tool's own settings.
+   - A skill's shared settings are stored once, in a top-level `[[skills]]` table, and not repeated on each of its tools. For the lists skill these are the bucket, the prefix and the two rate limits (TK-11). The `lists` agent names the same skill (TK-12). The loader refuses a `skill` that `[[skills]]` does not hold.
    - An agent's definition has `tools`, a list of names from the catalogue. The loader refuses a name the catalogue does not hold.
    - `core.tools_of` builds the chat request's tool schemas from the catalogue entries that the definition names.
    - `[[agents.tools]]` is no longer read. A file that still has it is refused with one line saying the tool moves to `[[tools]]`.
 
-   Reason: one tool is carried by more than one agent. The lists tools are carried by Mother, and their skill is shared with the `lists` agent (TK-5). A tool declared inside one agent could not be shared, and two copies would drift apart. Naming catalogue entries from an agent is how `[[routes]]` already names agents. `CONVENTIONS.md` keeps all configuration in this one file.
+   Reason: one tool is carried by more than one agent. The lists tools are carried by Mother, and their skill is shared with the `lists` agent (TK-5). A tool declared inside one agent could not be shared, and two copies would drift apart. Settings repeated across five tool entries would drift apart the same way, so they live once in `[[skills]]`. Naming catalogue entries from an agent is how `[[routes]]` already names agents. `CONVENTIONS.md` keeps all configuration in this one file.
 
 5. **TK-5. One skill, two doors.** A skill's code is written once, behind a seam: a protocol with a real implementation and a fake. It may be offered through two doors, and both call the same code:
    - **As tools Mother calls.** This door serves the conversational case, where she asks questions back and the owner answers across turns.
@@ -81,8 +91,9 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
    - A failure is one line beginning `error:`, as `Core._run_tools` already writes it, and it never contains a credential, a token or a request's URL.
    - Mother phrases what a tool returned in her own voice (MO-7). A tool has no voice.
    - Each result is one detail line on the face (`tool <name>: <result>`), as it is today.
+   - A turn with a tool round keeps MO-12's 2.0 s first-word budget. A turn that runs over it is one detail line, not an error, as MO-12 already allows. No budget of its own is set for tool rounds, and she says nothing before the tool runs, until `make server-eval` (TK-16) measures how long a tool round takes.
 
-   Reason: the model reads the result, and the owner hears only Mother. `CONVENTIONS.md` makes every failure one line, and the weather lookup already keeps its key out of every error (AG-6).
+   Reason: the model reads the result, and the owner hears only Mother. `CONVENTIONS.md` makes every failure one line, and the weather lookup already keeps its key out of every error (AG-6). A tool round costs two model passes and a Cloud Storage round trip, and a budget cannot be set sensibly before it is measured.
 
 ### The lists skill
 
@@ -97,6 +108,8 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
    | `read_list` | `list` | gives the list's items, in the order they were added |
 
    No tool deletes a list. The tools themselves enforce the rule "existing → manage, new → create": `create_list` cannot duplicate a list, and `add_item` cannot invent one. Reason: these are the five the owner named. Putting the refusals in the code rather than in the prompt means a confused model cannot make two lists with one name, or write into a list that was never made.
+
+   The "shopping" list is not a list of this skill's own. It is the kitchen store's one shopping list (KS-14): `add_item` and `remove_item` on it write the current week's `extra_items`, through the kitchen store's operations (KS-16), and `read_list` reads them. "Add parchment paper to the list" and "add X to the shopping list" both add an extra item of the current week. Reason: the household has one shopping list, and two lists called "shopping" would drift apart (TK-4's reasoning).
 
 8. **TK-8. List names are compared as they are spoken.**
    - Two names are the same list when they match after these steps:
@@ -118,8 +131,11 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
      - It refuses any host but `storage.googleapis.com` and Google's sign-in host (GC-13).
    - **A fake implementation**, in memory, serves the tests (TK-17).
    - The object's shape is defined in `SCHEMA.md`.
+   - **The bucket is the source of truth.** It is the only copy of the lists the skill owns. No local file is kept beside it, and no change is written to a second place.
 
-   Reason: the owner wants the lists kept in Cloud Storage, and keeping the store behind a protocol is what TK-5 asks for. Two doors and the deck can write the same list close together. A write conditional on the generation is the store's own guard against one of them losing the other's item. Whether the bucket is the source of truth is open (Open Questions). This rule takes effect once the decision listed under "Changes needed elsewhere" is recorded.
+   Reason: the owner wants the lists kept in Cloud Storage, which is already configured, and keeping the store behind a protocol is what TK-5 asks for. Two doors and the deck can write the same list close together. A write conditional on the generation is the store's own guard against one of them losing the other's item. This rule takes effect once the decision listed under "Changes needed elsewhere" is recorded.
+
+   The kitchen store is local: JSON documents under `data/kitchen/` on the NUC, behind its own `KitchenStore` protocol, under the kitchen store spec (KS-1, KS-5). It is agent state, so it does not wait for that decision. The "shopping" list lives there (TK-7), and the other lists live in the bucket.
 
 10. **TK-10. The service account holds `roles/storage.objectAdmin` on that bucket only.**
     - The role is granted on the lists bucket, never on the project (GC-6). It replaces `roles/storage.objectViewer` and `roles/storage.objectCreator` on that bucket.
@@ -133,7 +149,7 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
 
 11. **TK-11. The lists skill controls its own rate.**
     - It counts its calls to Cloud Storage in the pattern of `weather_api.RateControl`: the moments of its calls are kept in a file under `run/`, and a call past the minute limit or the daily limit is refused with one line (AG-6).
-    - The two limits are settings of the skill, edited in the Tool editor (TK-14).
+    - The two limits are settings of the skill, kept once in its `[[skills]]` table (TK-4) and edited in the Tool editor (TK-14).
     - One count serves both doors and all five tools, so the limit holds whichever way the owner asks.
     - The skill's control is the first line of defence. GC-10's caps in Google Cloud are the backstop: a Cloud Storage cap goes in `[[gcp.quotas]]` when the owner wants one, and until then the Rate limits step shows the API as having *no cap*.
 
@@ -163,8 +179,9 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
       4. When the name is close to an existing one but not the same, or she cannot tell, she asks before she acts.
     - She may also offer the list of lists when asked.
     - Her tool calls are made from the NUC, as TK-1 says, and her answers are in her voice (MO-7).
+    - **No tools through the Gemini fallback.** Tools are offered only on the inference server's path. `AdkModel.chat` in `gemini.py` is given none, so with `GAMEON1` away Mother cannot manage lists, though the `lists` agent still can.
 
-    Reason: this is the workflow the owner described: "give me a list of lists", "which list would you like me to maintain", manage it if it exists, make it if it is new, and ask when unsure. TK-7's refusals mean the prompt can guide her without being the only guard.
+    Reason: this is the workflow the owner described: "give me a list of lists", "which list would you like me to maintain", manage it if it exists, make it if it is new, and ask when unsure. TK-7's refusals mean the prompt can guide her without being the only guard. The owner wants to see how much the local model can do before reaching for a cloud model, the keyword door covers the server being away, and a Gemini tool round is a billed call on an uncapped API (GC-10).
 
 ### Management
 
@@ -175,7 +192,7 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
       - its parameters;
       - its settings;
       - which agents carry it.
-    - **What it edits.** It edits the description and the settings. Each edit is written at once to the entry's `[[tools]]` table. Parameters are shown and not edited here, because the code reads them.
+    - **What it edits.** It edits the description and the settings. Each edit is written at once to the entry's `[[tools]]` table, or, for a skill's shared settings, to its `[[skills]]` table (TK-4). Parameters are shown and not edited here, because the code reads them.
     - **Try.** It runs the selected tool with arguments the owner types, each checked against the parameter's type and values. It runs as Mother's call would, against the real store, as the service account. The result, or the one-line failure, is shown on the screen.
     - **No code.** It does not edit a tool's code, as AG-10 does not edit an agent's.
 
@@ -226,7 +243,7 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
 
 - **docs/decisions/ (new ADR).** "The owner's documents may live in Cloud Storage; agent memory and state stay on the NUC." It numbers after the ADRs other specs have reserved (0007, 0008 and Mother's). It records that lists are the owner's documents, not agent state, so ADR 0002, AG-11 and AGENTS.md "What not to touch" still hold for memory and state. ADR 0002 itself is not edited.
 - **AGENTS.md.** In "What not to touch", the agent-memory line points to the new ADR for the owner's documents. Describe the tool seam: the registry under `src/autobot/agents/tools/`, the `[[tools]]` catalogue, the lists skill and its fake store. Add the `lists` agent, and the Tools entry of the 4 Agents panel.
-- **docs/context/SCHEMA.md.** Add the `[[tools]]` entry (`name`, `description`, `[[tools.parameters]]`, settings), the agent field `tools` as names from the catalogue, and the shape of a list object in the bucket (its name, items and when it changed). Remove `[[agents.tools]]`.
+- **docs/context/SCHEMA.md.** Add the `[[tools]]` entry (`name`, `description`, `[[tools.parameters]]`, `skill`, settings), the `[[skills]]` table (a skill's shared settings, named by its tools and by the `lists` agent), the agent field `tools` as names from the catalogue, and the shape of a list object in the bucket (its name, items and when it changed). Remove `[[agents.tools]]`.
 - **docs/context/ARCH.md.** Add the tool seam: the registry, `Seams.tools`, the `ListStore` seam, and the two one-way paths, NUC → `GAMEON1` and NUC → Google.
 - **docs/context/GLOSSARY.md.** Add "tool", "skill", "tool catalogue", "Tool editor" and "list".
 - **docs/specs/active/autobot-agents-and-the-agent-tree-SPEC.md.** AG-1: the definition gains `tools`, names from the catalogue. AG-10: the editor shows `tools` as a choice. AG-12: the face's connections gain the lists skill's calls to `storage.googleapis.com`, and configuration mode gains the Tool editor's try. The agent list gains `lists`.
@@ -237,7 +254,4 @@ Mother's language model runs on `GAMEON1`, but Mother herself runs on the NUC. H
 
 ## Open Questions
 
-- **Where the lists live: GCS or a local file.** Should the bucket be the lists' only copy, or should a file on the NUC be the source of truth with every change also written to Cloud Storage? Recommended: Cloud Storage as the source of truth, because it is what you asked to exercise and the conditional writes of TK-9 keep it safe. Switch to the local file if the lists become something you rely on daily while the internet is down.
-- **Tools through Mother's Gemini fallback.** `AdkModel.chat` in `gemini.py` is given no tools, so with `GAMEON1` away Mother cannot manage lists, though the `lists` agent still can. Should it be given tools? Recommended: not yet, because the keyword door covers the server being away, and a Gemini tool round is a billed call on an uncapped API (GC-10).
-- **MO-12's budget on a tool round.** A tool round costs two model passes plus a Cloud Storage round trip, so a turn with a tool call will likely miss the 2.0 s first-word budget. Should such a turn get a budget of its own, or say something short before the tool runs? Recommended: keep the 2.0 s budget and let an over-budget turn be one detail line, as MO-12 already allows, until `make server-eval` (TK-16) measures how long a tool round takes.
-- **Where a skill's shared settings live.** The bucket, the prefix and the two rate limits are shared by all five list tools and the `lists` agent (TK-11), but TK-4 gives each tool its own settings. Recommended: a `skill` key on each `[[tools]]` entry, with the skill's settings stored once in a `[[skills]]` table that the `lists` agent names too, because settings repeated across five entries would drift apart.
+None at present.

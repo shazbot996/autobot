@@ -14,6 +14,9 @@ provenance:
   - run: schiele/0294
     at: 2026-12-08T16:45:26.745Z
     mode: revise
+  - run: schiele/0299
+    at: 2026-12-08T17:35:01.968Z
+    mode: revise
 ---
 
 # The kitchen store: household, recipes, pantry and the week, on the NUC
@@ -73,8 +76,9 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
    - The daemon (DK-3) is the process that holds the store open and makes every write the house asks for, from whichever door asks (the kitchen skill and the kitchen pages, in their own specs). It is the only long-running writer.
    - `python -m autobot.kitchen` (KS-24) writes only for `import`, as `source = "import"`, and refuses with one line while the daemon runs.
    - The terminal user interface neither reads nor writes `data/kitchen/`. It has no kitchen screen, and nothing of the kitchen is configuration: `config/autobot.toml` gains no kitchen table.
+   - No lock file is used. The version check of KS-2 and the atomic rename of KS-3 are enough, because the kitchen is used by one person at a time, and any writer outside the daemon is refused while the daemon runs, as `import` is.
 
-   Reason: one writer keeps the version check of KS-2 honest and the journal in order, and the daemon is where every session already runs (DK-3). The terminal user interface is autobot's configuration and training face (DK-1) and holds no store of its own (TS-10); the kitchen is use, not configuration, so it has no place there. Whether a second writer needs more than atomic rename is open (Open Questions).
+   Reason: one writer keeps the version check of KS-2 honest and the journal in order, and the daemon is where every session already runs (DK-3). The terminal user interface is autobot's configuration and training face (DK-1) and holds no store of its own (TS-10); the kitchen is use, not configuration, so it has no place there. A lock on the NUC would be one more thing to leave stale after a crash.
 
 ### The domain model
 
@@ -113,11 +117,11 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
     | `servings_base` | The servings the ingredient quantities are written for. |
     | `ingredients` | A list of `ingredient` (a canonical name of KS-9), `qty`, `unit` and `optional`. |
     | `steps` | A list of `text` with an optional `timer_seconds`. |
-    | `trigger_tags` | The tags checked against a person's `restrictions` (KS-17). Curated by hand in this spec (Open Questions). |
+    | `trigger_tags` | The tags checked against a person's `restrictions` (KS-17). Curated by hand in the seed first; the planner may edit them once the kitchen pages exist. |
     | `source` | `family` or `experiment`. |
     | `ratings` | A list of `person` (optional), `week` (a `start_date`), `thumbs` (`up` or `down`) and `at`. |
 
-    Reason: the draft's recipe, with its fulfilment-side fields dropped. `source` is what lets the skill plan "from the family library first" and mark anything new as an experiment, and `trigger_tags` on the recipe is where the restriction check reads, so a recipe without tags is one that has not been checked, not one that is safe.
+    Reason: the draft's recipe, with its fulfilment-side fields dropped. `source` is what lets the skill plan "from the family library first" and mark anything new as an experiment, and `trigger_tags` on the recipe is where the restriction check reads, so a recipe without tags is one that has not been checked, not one that is safe. The first recipes arrive through `make kitchen-import` before any page exists, which is why the seed is where the tags are first curated; the household should confirm the reflux trigger list with the doctor outside autobot.
 
 11. **KS-11. `PantryItem` holds observations, not a level.** An item has `ingredient` (a canonical name), `tracking` (`level` or `count`), `target` (a level, or a count), and `observations`, a list newest last of `level` (one of `full`, `3/4`, `half`, `1/4`, `low`, `out` for `level` tracking; a whole number for `count`), `at`, `source` and `person` (the fields of the journal line, KS-4). No field says what is in the pantry now: `pantry_status` (KS-15) reads the newest observation. Reason: "store observations, not state" is the draft's third principle. The system reports the last thing it was told and how old that is, and never pretends to know more.
 
@@ -129,7 +133,7 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
     | `goals` | `cuisines_yes`, `cuisines_no` (tags), `chips` (free tags such as "no peas", "grill night", "use up chicken"), `effort_by_day` (`mon` … `sun` to an effort of KS-10), `notes` (free text). |
     | `overrides` | Attendance overrides: `person`, `date`, `home` true or false. |
     | `slots` | Exactly seven `PlanSlot`s, one per date of the week, each with `date`, `kind` (`cook`, `leftovers`, `eat_out`, `not_home`), `recipe` (a recipe name; required for `cook`, allowed for `leftovers`, absent otherwise), `servings`, `rationale` (short text) and `locked`. A new week's slots are all `cook` with no recipe, unlocked. |
-    | `extra_items` | Explicit additions to the shopping list: `text`, optionally an `ingredient`, and `is_produce`. |
+    | `extra_items` | Explicit additions to the shopping list: `text`, optionally an `ingredient`, an optional `category` (as KS-9's, defaulting to `other`), and `is_produce`. They are the one shopping list's non-recipe items: the lists skill's "shopping" list reads and writes them (KS-14). |
     | `status` | `draft` or `accepted` (KS-22). |
 
     Reason: the draft's week, with the plan as seven slots of one dinner each, since dinners are the only meal planned. A locked slot is the owner's pin, which no operation moves (KS-17).
@@ -141,8 +145,9 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 14. **KS-14. `attendance(week, date)` and `shopping_list(week)`.**
     - **`attendance(week, date)`** is the set of people eating on that date. For each person, the first of these that applies decides: an override in the week for that person and date; an `away_range` rule that covers the date (away); a `recurring` rule, under which the person is home in weeks whose start is an even number of weeks from `anchor_date` and away otherwise; a `default_home` rule; and, with no rule at all, home.
     - **`shopping_list(week)`** is: the ingredients of every `cook` slot's recipe, each quantity scaled by `servings / servings_base`, summed by canonical ingredient, **minus** what is on hand, **plus** every pantry item below target, **plus** the week's `extra_items`. An ingredient is on hand when it has a pantry item whose newest observation is neither `low` nor `out` and, for `count` tracking, not zero; an ingredient with no pantry item is never on hand. A pantry item is below target when its newest observation is below `target`, and `low` and `out` are below every target, so an observation of `low` or `out` puts the item on the next list (KS-21). An `optional` ingredient is left off. The list is split into the **delivery list** (ingredients with `is_produce` false, and extra items marked so) and the **produce list** (the rest), each sorted by category then name.
+    - **One list.** The household has one shopping list, not several. What the lists skill calls "shopping" (TK-7) is this list: "add parchment paper to the list" and "add X to the shopping list" both add an extra item of the current week. The list is shown by category, so an item bought elsewhere, such as at Target, is told apart by its category and not by being on another list.
 
-    Reason: the draft's definitions, made exact enough to test. The attendance order puts the explicit over the recurring over the default, which is what "tap to override a night" means. The pantry is tracked in coarse levels, so "on hand" is a yes or no, not a quantity subtracted; a recipe that needs cumin lists it unless the pantry says there is some.
+    Reason: the draft's definitions, made exact enough to test. The attendance order puts the explicit over the recurring over the default, which is what "tap to override a night" means. The pantry is tracked in coarse levels, so "on hand" is a yes or no, not a quantity subtracted; a recipe that needs cumin lists it unless the pantry says there is some. One list is how the household lives, and two lists called "shopping" would drift apart (TK-4's reasoning).
 
 15. **KS-15. `pantry_status(item)` is the newest observation and its age.** It returns the level (or count), when it was observed, who observed it and through which source, and the age of the observation in whole days, computed in the household's timezone; an item with no observation is reported as never tracked. Reason: every pantry answer must say how old it is ("about a quarter, as of October 12"), because the system only knows what it was told.
 
@@ -174,7 +179,7 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 
 18. **KS-18. Dislikes apply only to attendees and are reported in the rationale, never refused.** When the recipe's `cuisine_tags`, `trigger_tags` or ingredient names share a tag with the `dislikes` of a person in that night's attendance, `set_slot` writes the slot and appends to its `rationale` one clause naming the person and the dislike. A person not eating that night is not consulted. Reason: "preferences are soft" and "applied only when that person is eating that night" are the draft's own words. Writing the clash into the rationale is what lets the planner, and the skill after it, see and say why a night is what it is.
 
-19. **KS-19. `add_experiment_recipe` passes the same check.** It is `upsert_recipe` with `source = "experiment"`, refusing a name that exists. The recipe is checked as `set_slot` checks one before it is planned: adding it is allowed, planning it on a night meets KS-17. A recipe with no `trigger_tags` is accepted and planned as any other; curating its tags is the household's task (Open Questions). Reason: "anything new is marked as an experiment" is the draft's fourth principle, and an experiment should be no easier to plan past a restriction than a family recipe.
+19. **KS-19. `add_experiment_recipe` passes the same check.** It is `upsert_recipe` with `source = "experiment"`, refusing a name that exists. The recipe is checked as `set_slot` checks one before it is planned: adding it is allowed, planning it on a night meets KS-17. A recipe with no `trigger_tags` is accepted and planned as any other; curating its tags is the household's task, in the seed first. Reason: "anything new is marked as an experiment" is the draft's fourth principle, and an experiment should be no easier to plan past a restriction than a family recipe.
 
 20. **KS-20. Ingredient aliases resolve to one canonical ingredient with a confidence, and a low confidence is returned, not guessed.** `resolve_ingredient(text)` compares the text, lower-cased and with spaces collapsed, with every `canonical_name` and alias. An exact match has confidence 1.0. Otherwise the closest name by the standard library's `difflib` ratio is the candidate, with that ratio as its confidence. At or above 0.85 the operation returns the ingredient. Below it, it returns the three closest candidates and no ingredient, and an operation that was given text (`observe_pantry`, `add_extra_item` with an `ingredient`) refuses with one line naming them instead of writing. No ingredient is ever created by resolution. Reason: names arrive through speech-to-text (TK-8's reasoning), and "garlic powder" and "garlic salt" are one letter of edit apart. A guess written into the pantry is a wrong jar on the list for a week; a question asked once costs a sentence. The threshold is this spec's choice.
 
@@ -218,21 +223,10 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 
 ## Settled without asking
 
-- **Derived (AG-11, ADR 0002, `base.py`).** The store is on the NUC, owned by autobot's own code, beside the agent definitions; nothing of it goes to Google Cloud or to `GAMEON1` (KS-1).
-- **Derived (`CONVENTIONS.md` "Layout", TS-5).** `data/` is already git-ignored, so `data/kitchen/` is never committed and never leaves the NUC without a new ignore rule (KS-1).
-- **Derived (DK-3, DK-1, TS-10).** The daemon is the long-running writer and the terminal user interface never touches the store, because the daemon is where sessions run and the interface is configuration, with no store of its own (KS-6).
-- **Derived (DK-9, DK-10).** The journal's `device` is the session key (`room` or a MAC) and `person` is the `[[devices]]` entry's `person`; `undo` takes the device, since the session is keyed by it (KS-4, KS-23).
-- **Derived (TS-11).** `import` and `export` on the default directory refuse off the NUC, as every path that touches the NUC's own state does (KS-24).
-- **Derived (`CONVENTIONS.md` "Language and formatting").** Every refusal is one line from a named exception, and the command line prints it and exits non-zero.
-- **Default.** `Household` gains `owner`, the display name the room session's empty `person` is read as, because DK-10 reads the room as the owner and the journal needs a name (KS-7).
-- **Default.** The alias threshold is 0.85 on `difflib`'s ratio, and three candidates are returned below it (KS-20).
-- **Default.** A pantry item made on first mention tracks by level with target `half` (KS-21).
-- **Default.** An optional ingredient is left off the shopping list, and "on hand" means the newest observation is not `low`, `out` or zero (KS-14).
-- **Default.** Attendance precedence is override, then `away_range`, then `recurring`, then `default_home`, then home (KS-14).
-- **Default.** An accepted week still takes extra items, ratings and observations, and goes back to draft only by `undo` (KS-22).
-- **Default.** The fake lives in `tests/kitchen/kitchen_fakes.py`, the pattern of `tests/gcp/gcp_fakes.py` and `tests/agents/agent_fakes.py` (KS-5).
-- **Default.** The committed seed fixture is an invented household, so the owner's restrictions and presence are never in the repository (KS-26).
-- **Default.** `AUTOBOT_KITCHEN_DIR`, after `AUTOBOT_VOICE_DIR`, points the store at a scratch directory (KS-1).
+- **Resolved.** The shopping list and the week's `extra_items` are one thing: the lists skill's "shopping" list reads and writes the current week's `extra_items`, and the list is shown by category (KS-12, KS-14).
+- **Resolved.** `extra_items` gain an optional `category`, as KS-9's, defaulting to `other`, so that "shown by category" holds for items that are not ingredients (KS-12).
+- **Resolved.** No lock file; the version check and atomic rename stand, and a writer outside the daemon is refused while the daemon runs (KS-6).
+- **Resolved.** Trigger tags are curated in the seed first, and the planner may edit them once the kitchen pages exist (KS-10, KS-19).
 
 ## Changes needed elsewhere
 
@@ -241,11 +235,9 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 - **docs/context/CONVENTIONS.md.** "Layout": `data/kitchen/`, the kitchen store, lives beside `data/voice/`, under the same git-ignore and the same "never leaves the NUC".
 - **AGENTS.md.** Add `make kitchen-import`, `kitchen-export` and `kitchen-status`, the package `src/autobot/kitchen/`, and `AUTOBOT_KITCHEN_DIR`. Under "What not to touch": agents never commit, copy off the NUC or upload `data/kitchen/`, and never run `make kitchen-import` against the owner's directory with anything but his seed.
 - **docs/context/GLOSSARY.md.** Add "household", "person", "pantry observation", "week" and "slot" as KS-7, KS-8, KS-11 and KS-12 use them, and widen "memory" to name the kitchen store as its first instance.
-- **docs/specs/active/tools-and-skills-how-mother-reaches-services-from-the-nuc-SPEC.md.** TK-9 chose Cloud Storage for `ListStore`, under a decision not yet recorded. Record that the kitchen store is local, under this spec, and that the lists skill may adopt the same local store before that decision is written; its open question "Where the lists live" should cite this spec.
+- **docs/specs/active/tools-and-skills-how-mother-reaches-services-from-the-nuc-SPEC.md.** TK-9 chose Cloud Storage for `ListStore`, under a decision not yet recorded. Record that the kitchen store is local, under this spec, and that the lists skill may adopt the same local store before that decision is written; its open question "Where the lists live" should cite this spec. Record also that the lists skill's "shopping" list is the kitchen store's one shopping list, reading and writing the current week's `extra_items` (KS-14).
 - **CHANGELOG.md.** Under Unreleased, record the kitchen store, the domain model, the derived views, the operations and the three `make` targets.
 
 ## Open Questions
 
-- **Lists and extra items.** Are the lists skill's shopping list (TK-7) and the week's `extra_items` one thing, so that "add parchment paper to the list" and "add X to the shopping list" land in one place? Recommended: one thing, with the lists skill's "shopping" list reading and writing `extra_items` of the current week, because two lists called "shopping" would be the drift TK-4's reasoning warns of; decide it when the lists skill is built against a store.
-- **A second writer.** When the lists skill or a future screen writes the store from outside the daemon, is the version check of KS-2 and the atomic rename of KS-3 enough, or is a lock file needed? Recommended: the version check alone, with every outside writer refused while the daemon runs as `import` is (KS-6), because one writer at a time needs no lock and a lock on the NUC would be one more thing to leave stale after a crash.
-- **Where trigger tags are curated.** Is the reflux trigger tag list curated in the seed by hand, or edited in the web application once the kitchen pages exist? Recommended: in the seed first, with the planner editing it later, because the first recipes arrive through `make kitchen-import` before any page exists, and the list should be confirmed with the doctor outside autobot either way.
+- **Category for things bought elsewhere.** The list is shown by category, and KS-9's categories are all grocery ones. Should the category set gain a value such as `household` for what is bought at Target and the like? Recommended: yes, add `household` to the set, because the household's one list should tell those items apart without a second list.

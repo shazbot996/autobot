@@ -302,7 +302,7 @@ def test_every_entry_is_in_exactly_one_panel_and_there_is_no_quit(
     assert harness.run() == 0
     assert seen == [list(spec.labels) for spec in LAYOUT]
     labels = [label for panel in seen for label in panel]
-    assert sorted(labels) == sorted(LABELS) and len(labels) == 17
+    assert sorted(labels) == sorted(LABELS) and len(labels) == 18
     assert "Quit" not in labels
     assert all(len(panel) <= 5 for panel in seen)
 

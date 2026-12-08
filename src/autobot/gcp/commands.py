@@ -537,7 +537,7 @@ def describe_bucket(config: GcpConfig, bucket: str) -> Command:
         _line(
             "gcloud", "storage", "buckets", "describe", shlex.quote(f"gs://{bucket}")
         ),
-        f"See that the bucket {bucket} exists",
+        f"See the bucket {bucket}, its region and its access setting",
     )
 
 

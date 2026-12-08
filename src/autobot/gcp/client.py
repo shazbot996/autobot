@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +55,14 @@ class GcpError(Exception):
         super().__init__(" ".join(str(message).split()))
 
 
+class GcpNotFound(GcpError):
+    """What was asked for does not exist: HTTP 404."""
+
+
+class GcpConflict(GcpError):
+    """A generation precondition failed, so somebody else wrote first: HTTP 412."""
+
+
 @dataclass(frozen=True)
 class ApiKey:
     """An API key of the project: never its value."""
@@ -63,6 +72,16 @@ class ApiKey:
     display_name: str
     # The APIs the key is restricted to; empty when it is unrestricted.
     api_targets: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BucketInfo:
+    """What the Cloud Storage step reads of a bucket: never its contents."""
+
+    # Where the bucket is, as Cloud Storage writes it: `US-EAST5`.
+    location: str
+    # Uniform bucket-level access is on: IAM alone decides who reads an object.
+    uniform_access: bool
 
 
 class GoogleCloud(Protocol):
@@ -104,6 +123,28 @@ class GoogleCloud(Protocol):
         ...
 
     def bucket_exists(self, bucket: str) -> bool: ...
+
+    def bucket_info(self, bucket: str) -> BucketInfo | None:
+        """A bucket's region and access setting; None when it does not exist."""
+        ...
+
+    def list_objects(self, bucket: str, prefix: str) -> tuple[str, ...]:
+        """The names of the objects under a prefix, all pages."""
+        ...
+
+    def get_object(self, bucket: str, name: str) -> tuple[bytes, int]:
+        """An object's bytes and its generation; `GcpNotFound` when there is none."""
+        ...
+
+    def put_object(
+        self, bucket: str, name: str, data: bytes, if_generation_match: int
+    ) -> int:
+        """Write an object only if its generation is `if_generation_match`.
+
+        0 means the object must not exist yet. The answer is the new
+        generation; `GcpConflict` when the precondition fails.
+        """
+        ...
 
     def gemini_models(self) -> tuple[str, ...]:
         """The ids of the Gemini models the chosen API offers now, newest first."""
@@ -192,6 +233,33 @@ class RestGoogleCloud:
         missing_ok: bool = False,
     ) -> dict[str, Any] | None:
         """One call. None for a 404 when `missing_ok`; `GcpError` for any failure."""
+        response = self._send(
+            method, url, params=params, body=body, missing_ok=missing_ok
+        )
+        if response is None:
+            return None
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def _send(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, str | Sequence[str]] | None = None,
+        body: bytes | None = None,
+        missing_ok: bool = False,
+    ) -> Any:
+        """One request and its response; None for a 404 when `missing_ok`.
+
+        Every request autobot makes of Google Cloud passes here, so this is
+        where a host that is not allowed is refused (GC-13). A failure names
+        the host and the status only: never the path, a parameter or a token.
+        A 404 is a `GcpNotFound` and a 412 a `GcpConflict`.
+        """
         parts = urlsplit(url)
         host = parts.hostname or ""
         if parts.scheme != "https" or host not in self.hosts:
@@ -209,13 +277,14 @@ class RestGoogleCloud:
             raise GcpError(f"cannot reach {host}: {_cause(error)}") from None
         if status == 404 and missing_ok:
             return None
+        if status < 400:
+            return response
         try:
             data = response.json()
         except ValueError:
             data = {}
-        if status >= 400:
-            raise GcpError(f"{host} answered {status}: {_error_message(data)}")
-        return data if isinstance(data, dict) else {}
+        kind = {404: GcpNotFound, 412: GcpConflict}.get(status, GcpError)
+        raise kind(f"{host} answered {status}: {_error_message(data)}")
 
     def _pages(
         self, url: str, key: str, params: Mapping[str, str] | None = None
@@ -414,6 +483,72 @@ class RestGoogleCloud:
         )
         return data is not None
 
+    def bucket_info(self, bucket: str) -> BucketInfo | None:
+        data = self._call(
+            "GET",
+            f"https://storage.googleapis.com/storage/v1/b/{quote(bucket, safe='')}",
+            params={"fields": "location,iamConfiguration"},
+            missing_ok=True,
+        )
+        if data is None:
+            return None
+        iam = data.get("iamConfiguration")
+        uniform = iam.get("uniformBucketLevelAccess") if isinstance(iam, dict) else None
+        return BucketInfo(
+            location=str(data.get("location", "")),
+            uniform_access=isinstance(uniform, dict) and uniform.get("enabled") is True,
+        )
+
+    def _objects(self, bucket: str) -> str:
+        return f"https://storage.googleapis.com/storage/v1/b/{quote(bucket, safe='')}/o"
+
+    def list_objects(self, bucket: str, prefix: str) -> tuple[str, ...]:
+        items = self._pages(
+            self._objects(bucket),
+            "items",
+            {"prefix": prefix, "fields": "items(name),nextPageToken"},
+        )
+        return tuple(str(item["name"]) for item in items if item.get("name"))
+
+    def get_object(self, bucket: str, name: str) -> tuple[bytes, int]:
+        url = f"{self._objects(bucket)}/{quote(name, safe='')}"
+        response = self._send("GET", url, params={"alt": "media"})
+        generation = _generation(_header(response, "x-goog-generation"))
+        if generation is None:
+            # No header to read it from: ask for the generation, then for
+            # exactly those bytes, so the two always belong together.
+            about = self._call("GET", url, params={"fields": "generation"}) or {}
+            generation = _generation(about.get("generation"))
+            if generation is None:
+                raise GcpError(f"storage.googleapis.com gave {name} no generation")
+            response = self._send(
+                "GET", url, params={"alt": "media", "generation": str(generation)}
+            )
+        content = getattr(response, "content", b"")
+        data = bytes(content) if isinstance(content, bytes | bytearray) else b""
+        return data, generation
+
+    def put_object(
+        self, bucket: str, name: str, data: bytes, if_generation_match: int
+    ) -> int:
+        # The name travels as a parameter, so no failure's line can carry it
+        # in a URL. The body is sent as it is given: one JSON document.
+        answer = self._call(
+            "POST",
+            "https://storage.googleapis.com/upload/storage/v1/b/"
+            f"{quote(bucket, safe='')}/o",
+            params={
+                "uploadType": "media",
+                "name": name,
+                "ifGenerationMatch": str(int(if_generation_match)),
+            },
+            body=bytes(data),
+        )
+        generation = _generation((answer or {}).get("generation"))
+        if generation is None:
+            raise GcpError(f"storage.googleapis.com gave {name} no generation")
+        return generation
+
     def gemini_models(self) -> tuple[str, ...]:
         if self.config.gemini_api != GEMINI_VERTEX_AI:
             raise GcpError(
@@ -482,9 +617,32 @@ def live_limit(quota_info: Mapping[str, Any], region: str, base_model: str = "")
     return max(values) if values else UNLIMITED
 
 
+def _header(response: object, name: str) -> object:
+    """One header of a response; None when it has none."""
+    headers = getattr(response, "headers", None)
+    return headers.get(name) if isinstance(headers, Mapping) else None
+
+
+def _generation(raw: object) -> int | None:
+    """An object's generation as Cloud Storage writes it, a string of digits."""
+    try:
+        value = int(str(raw))
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+# What an HTTP library's error may quote of the request: its address.
+_ADDRESS = re.compile(r"https?://\S+|\bwith url: \S+")
+
+
 def _cause(error: Exception) -> str:
-    """An exception as a few words: its kind, and its first line when short."""
-    text = " ".join(str(error).split())
+    """An exception as a few words: its kind, and its first line when short.
+
+    The address of the request is cut out of it: an object's name is part of
+    one, and a failure's line names the host only.
+    """
+    text = " ".join(_ADDRESS.sub("", str(error)).split())
     name = type(error).__name__
     return f"{name}: {text[:120]}" if text else name
 

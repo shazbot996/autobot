@@ -361,3 +361,30 @@ server-token: ## Make the server's token (on GAMEON1) or enter it at a hidden pr
 .PHONY: server-ping
 server-ping: venv-check ## NUC: ask the inference server's /health once and print its state
 	@$(PYTHON) -m autobot.server.ping
+
+# --- kitchen-import ---------------------------------------------------------
+# The kitchen store's command line (KS-24, KS-25). The store is data/kitchen/,
+# or AUTOBOT_KITCHEN_DIR. `make kitchen-import SEED=<path>` validates a
+# hand-written JSON seed and writes every collection from it, replacing what
+# was there. It refuses while the daemon runs, and off the NUC on the default
+# directory.
+.PHONY: kitchen-import
+kitchen-import: venv-check ## Kitchen: write the kitchen store from a JSON seed, replacing what was there (SEED=<path>)
+	@test -n "$(SEED)" || { echo "usage: make kitchen-import SEED=<path to a seed.json>" >&2; exit 1; }
+	@$(PYTHON) -m autobot.kitchen import "$(SEED)"
+
+# --- kitchen-export ---------------------------------------------------------
+# `make kitchen-export DIR=<path>` copies the collection files, the weeks and
+# the journal, as they are, into a directory. It refuses one inside the
+# repository that is not git-ignored.
+.PHONY: kitchen-export
+kitchen-export: venv-check ## Kitchen: copy the kitchen store's files and journal into a directory (DIR=<path>)
+	@test -n "$(DIR)" || { echo "usage: make kitchen-export DIR=<path to a directory>" >&2; exit 1; }
+	@$(PYTHON) -m autobot.kitchen export "$(DIR)"
+
+# --- kitchen-status ---------------------------------------------------------
+# Prints each collection's version and document count, the weeks and the
+# newest journal line. It writes nothing and runs anywhere.
+.PHONY: kitchen-status
+kitchen-status: venv-check ## Kitchen: print each collection's version and count, the weeks and the newest journal line
+	@$(PYTHON) -m autobot.kitchen status

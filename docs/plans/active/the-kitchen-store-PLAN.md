@@ -34,6 +34,21 @@ provenance:
   - run: schiele/0313
     at: 2026-12-08T18:07:49.011Z
     mode: revise
+  - written: schiele/build-the-kitchen-store-plan
+    at: 2026-12-08T18:23:22Z
+    mode: apply
+steps:
+  total: 8
+  completed: [1, 2, 3, 4, 5, 6, 7, 8]
+  status:
+    1: { state: "completed", written: "schiele/build-the-kitchen-store-plan", at: "2026-12-08T18:23:22Z" }
+    2: { state: "completed", written: "schiele/build-the-kitchen-store-plan", at: "2026-12-08T18:23:22Z" }
+    3: { state: "completed", written: "schiele/build-the-kitchen-store-plan", at: "2026-12-08T18:23:22Z" }
+    4: { state: "completed", written: "schiele/build-the-kitchen-store-plan", at: "2026-12-08T18:23:22Z" }
+    5: { state: "completed", written: "schiele/build-the-kitchen-store-plan", at: "2026-12-08T18:23:22Z" }
+    6: { state: "completed", written: "schiele/build-the-kitchen-store-plan", at: "2026-12-08T18:23:22Z" }
+    7: { state: "completed", written: "schiele/build-the-kitchen-store-plan", at: "2026-12-08T18:23:22Z" }
+    8: { state: "completed", written: "schiele/build-the-kitchen-store-plan", at: "2026-12-08T18:23:22Z" }
 ---
 
 # The Kitchen Store — Implementation Plan

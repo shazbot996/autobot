@@ -16,7 +16,10 @@ from autobot.gcp import needs
 from autobot.gcp.client import (
     PROJECT,
     ApiKey,
+    BucketInfo,
+    GcpConflict,
     GcpError,
+    GcpNotFound,
     bucket_resource,
     secret_resource,
 )
@@ -29,6 +32,15 @@ KEY_NAME = "projects/1234/locations/global/keys/weather-key"
 
 @dataclass
 class FakeGoogleCloud:
+    """The `GoogleCloud` seam in memory.
+
+    `objects` holds the Cloud Storage objects, by (bucket, name), as their
+    bytes and generation; `generation` is the last one given out, and only
+    rises. `conflicts` makes the next writes lose the race: while it is above
+    zero a `put_object` takes one off it, raises the stored object's
+    generation as if somebody else had written it, and raises `GcpConflict`.
+    """
+
     enabled: set[str] = field(default_factory=set)
     # The permissions the account holds, by resource (`client.PROJECT`,
     # `secret_resource(name)`, `bucket_resource(name)`).
@@ -46,6 +58,15 @@ class FakeGoogleCloud:
     # The live limit of each (api, quota id).
     quotas: dict[tuple[str, str], int] = field(default_factory=dict)
     buckets: set[str] = field(default_factory=set)
+    # A bucket's region and access setting; a bucket in `buckets` that is not
+    # here is in no region and has no uniform access.
+    bucket_infos: dict[str, BucketInfo] = field(default_factory=dict)
+    # The objects, by (bucket, name): their bytes and generation.
+    objects: dict[tuple[str, str], tuple[bytes, int]] = field(default_factory=dict)
+    # The last generation given out.
+    generation: int = 0
+    # How many of the next `put_object` calls lose the race.
+    conflicts: int = 0
     # The Gemini models the API offers, newest first.
     models: list[str] = field(default_factory=list)
     # Every call made, as (method, argument...). Never a secret's value.
@@ -110,6 +131,50 @@ class FakeGoogleCloud:
         self._called("bucket_exists", bucket)
         return bucket in self.buckets
 
+    def bucket_info(self, bucket: str) -> BucketInfo | None:
+        self._called("bucket_info", bucket)
+        if bucket not in self.buckets:
+            return None
+        return self.bucket_infos.get(bucket, BucketInfo("", False))
+
+    def _next_generation(self) -> int:
+        self.generation += 1
+        return self.generation
+
+    def list_objects(self, bucket: str, prefix: str) -> tuple[str, ...]:
+        self._called("list_objects", bucket, prefix)
+        return tuple(
+            sorted(
+                name
+                for (held_in, name) in self.objects
+                if held_in == bucket and name.startswith(prefix)
+            )
+        )
+
+    def get_object(self, bucket: str, name: str) -> tuple[bytes, int]:
+        self._called("get_object", bucket, name)
+        if (bucket, name) not in self.objects:
+            raise GcpNotFound(f"storage.googleapis.com answered 404: no {name}")
+        return self.objects[(bucket, name)]
+
+    def put_object(
+        self, bucket: str, name: str, data: bytes, if_generation_match: int
+    ) -> int:
+        self._called("put_object", bucket, name, str(if_generation_match))
+        held = self.objects.get((bucket, name))
+        if self.conflicts > 0:
+            # Somebody else wrote first: the object is there, one generation on.
+            self.conflicts -= 1
+            other = held[0] if held else b""
+            self.objects[(bucket, name)] = (other, self._next_generation())
+            raise GcpConflict("storage.googleapis.com answered 412: lost the race")
+        if (held[1] if held else 0) != if_generation_match:
+            raise GcpConflict(
+                "storage.googleapis.com answered 412: the generation does not match"
+            )
+        self.objects[(bucket, name)] = (bytes(data), self._next_generation())
+        return self.generation
+
     def gemini_models(self) -> tuple[str, ...]:
         self._called("gemini_models")
         return tuple(self.models)
@@ -136,6 +201,8 @@ def ready_cloud(config: GcpConfig) -> FakeGoogleCloud:
         cloud.quotas[(quota.api, quota.metric)] = quota.limit
     for bucket in config.buckets:
         cloud.buckets.add(bucket)
+        # Cloud Storage writes a region in capitals.
+        cloud.bucket_infos[bucket] = BucketInfo(config.region.upper(), True)
         cloud.permissions[bucket_resource(bucket)] = set(
             needs.permissions_on(needs.ON_BUCKET)
         )

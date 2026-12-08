@@ -1233,6 +1233,7 @@ def test_the_board_lists_its_panels_in_setup_order_with_the_studio_as_one(
         "4 Agents": [
             "Work after the wake",
             "Agent editor",
+            "Tools",
             "Agent routing",
             "Word lists",
             "Reflexes, timing",
@@ -1265,9 +1266,10 @@ def test_a_fresh_checkout_is_untrained_with_an_empty_dataset(tmp_path: Path) -> 
     harness.run()
     screen = harness.screen
     # The state cell: the badge, and each line cut to the cell (CM-3).
-    assert state_cell(screen.frames[0])[:4] == [
+    assert state_cell(screen.frames[0])[:5] == [
         "UNTRAINED",
-        "no trained model is i~",
+        "no trained model is",
+        "installed.",
         "Data 0+ 0- 0m",
         "No session complete",
     ]
@@ -1291,12 +1293,16 @@ def test_a_leftover_model_is_named_as_kept_and_the_state_stays_untrained(
     tmp_path: Path,
 ) -> None:
     place(tmp_path, DEFAULT_MODEL)
-    # At the minimum size the state cell has one row for the sentence.
+    # At the minimum size the state cell has two rows for the sentence.
     keys: list[Key] = [-1, HELP_END, ENTER, "q"]
     harness = make_harness(tmp_path, keys, rows=MIN_HEIGHT, cols=MIN_WIDTH)
     harness.run()
     screen = harness.screen
-    assert state_cell(screen.frames[0])[:2] == ["UNTRAINED", "no trained model is~"]
+    assert state_cell(screen.frames[0])[:3] == [
+        "UNTRAINED",
+        "no trained model is",
+        "installed. models/w~",
+    ]
     # Whole, in the help, at the minimum width.
     assert (
         "State: untrained: no trained model is installed. "
@@ -1316,10 +1322,10 @@ def test_the_dataset_line_counts_the_clips_and_the_ambient_minutes(
     harness.run()
     told = help_text(*harness.screen.frames)
     # Short in the state cell, whole in the help.
-    assert state_cell(harness.screen.frames[0])[2] == "Data 2+ 1- 1.5m"
+    assert state_cell(harness.screen.frames[0])[3] == "Data 2+ 1- 1.5m"
     assert "Dataset: 2 positives, 1 negatives, 1.5 min ambient" in told
     # A handful of clips is not a session.
-    assert state_cell(harness.screen.frames[0])[3] == "No session complete"
+    assert state_cell(harness.screen.frames[0])[4] == "No session complete"
     assert "Training is offered once a session is complete" in told
 
 
@@ -1330,9 +1336,9 @@ def test_a_damaged_manifest_is_one_line_of_the_state_cell(tmp_path: Path) -> Non
     assert harness.run() == 0
     # One row of the cell, in place of the counts, cut where the cell ends.
     rows = state_cell(harness.screen.frames[0])
-    assert len(rows) == 5
-    assert rows[2].startswith("Dataset: ") and rows[2].endswith("~")
-    assert rows[3] == "No session complete"
+    assert len(rows) == 6
+    assert rows[3].startswith("Dataset: ") and rows[3].endswith("~")
+    assert rows[4] == "No session complete"
     # The help has the whole of it.
     assert "manifest.jsonl line 1 is not valid JSON" in help_text(
         *harness.screen.frames
@@ -1357,7 +1363,11 @@ def test_a_candidate_file_makes_the_state_candidate_ready(tmp_path: Path) -> Non
     screen = harness.screen
     assert state_cell(screen.frames[0])[0] == "UNTRAINED"
     assert entry_row(screen.frames[0], "Candidate") == ["", "Candidate"]
-    assert state_cell(seen[0])[:2] == ["CANDIDATE READY", "a trained model await~"]
+    assert state_cell(seen[0])[:3] == [
+        "CANDIDATE READY",
+        "a trained model awaits",
+        "your decision: open C~",
+    ]
     assert "State: candidate ready: a trained model awaits your decision" in help_text(
         *screen.frames
     )
@@ -1377,7 +1387,11 @@ def test_an_installed_model_with_its_listener_running_is_installed(
     harness = make_harness(tmp_path, keys, config_text=OPENWAKEWORD)
     harness.run()
     board = next(frame for frame in harness.screen.frames if "═ Help " not in frame)
-    assert state_cell(board)[:2] == ["INSTALLED", "the trained model is ~"]
+    assert state_cell(board)[:3] == [
+        "INSTALLED",
+        "the trained model is",
+        "installed and the lis~",
+    ]
     assert (
         "State: installed: the trained model is installed and the listener runs."
         in help_text(*harness.screen.frames)
@@ -1401,7 +1415,11 @@ def test_an_installed_model_without_its_listener_is_listener_down(
     harness.run()
     screen = harness.screen
     board = [frame for frame in screen.frames if "═ Help " not in frame][-1]
-    assert state_cell(board)[:2] == ["LISTENER DOWN", "a model is installed ~"]
+    assert state_cell(board)[:3] == [
+        "LISTENER DOWN",
+        "a model is installed",
+        "but the listener is n~",
+    ]
     assert (
         "State: listener down: a model is installed but the listener is not running"
         in help_text(*screen.frames)
@@ -1517,7 +1535,7 @@ def test_training_is_never_refused_on_an_empty_dataset(tmp_path: Path) -> None:
     harness.screen.keys = [TRAIN, "s", wait_for_job(harness, False), -1, ESC, "q"]
     harness.run()
     # The board said no session was complete, and the run started all the same.
-    assert state_cell(harness.screen.frames[0])[3] == "No session complete"
+    assert state_cell(harness.screen.frames[0])[4] == "No session complete"
     assert harness.screen.saw("Training started. Esc leaves it running.")
     assert harness.screen.saw("ran")
 
@@ -1919,7 +1937,7 @@ def test_a_short_script_can_stand_in_for_the_real_one(tmp_path: Path) -> None:
     harness.run()
     # One prompt, one clip: that speaker's session is complete.
     frame = harness.screen.frames[0]
-    assert state_cell(frame)[3] == "A session is complete"
+    assert state_cell(frame)[4] == "A session is complete"
     assert "A session is complete (Charles): Train the model is next" in help_text(
         *harness.screen.frames
     )
@@ -2676,7 +2694,7 @@ def test_the_road_from_untrained_to_installed_and_back(tmp_path: Path) -> None:
     # Untrained, with the leftover named as kept.
     frame, entry, model = at("fresh")
     assert state_cell(frame)[0] == "UNTRAINED"
-    assert state_cell(frame)[2] == "Data 0+ 0- 0m"
+    assert state_cell(frame)[3] == "Data 0+ 0- 0m"
     assert entry_row(frame, "Recording session")[0] == MARK
     assert (
         "State: untrained: no trained model is installed. "
@@ -2693,7 +2711,7 @@ def test_the_road_from_untrained_to_installed_and_back(tmp_path: Path) -> None:
     frame, _, _ = at("recorded")
     assert screen.saw("RECORDING")
     assert state_cell(frame)[0] == "UNTRAINED"
-    assert state_cell(frame)[2:4] == ["Data 1+ 1- 0m", "A session is complete"]
+    assert state_cell(frame)[3:5] == ["Data 1+ 1- 0m", "A session is complete"]
     assert entry_row(frame, "Train the model")[0] == MARK
     assert "Dataset: 1 positives, 1 negatives, 0 min ambient" in told("recorded help")
     assert "A session is complete (Charles): Train the model is next" in told(

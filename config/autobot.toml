@@ -110,6 +110,17 @@ agent = "camera"
 command = "introduce"
 agent = "introduce"
 
+# The lists agent's two commands stand before the echo's: "add milk to the
+# shopping list", "what lists". The agent knows a few fixed sentences and
+# calls no model (TK-12).
+[[routes]]
+command = "list"
+agent = "lists"
+
+[[routes]]
+command = "lists"
+agent = "lists"
+
 [[routes]]
 command = "echo"
 agent = "echo"
@@ -174,10 +185,10 @@ action = "server"
 # `fallback` (the models to try in order when its own cannot answer, and, last
 # only, a line it says instead), `[[agents.parameters]]` (named slots, each
 # with a `type` of "string", "integer", "number" or "boolean", its allowed
-# `values` and whether it is `required`) and `[[agents.tools]]` (each with a
-# `name`, a `description` and `parameters` of the same shape). The weather and
-# camera agents also have settings of their own. The Agent editor screen edits
-# these.
+# `values` and whether it is `required`) and `tools`, the names of the tools
+# its model may call, each an entry of the [[tools]] catalogue below. The
+# weather, camera and lists agents also have settings of their own. The Agent
+# editor screen edits these.
 [[agents]]
 name = "echo"
 description = "Records five seconds of your voice and plays it back."
@@ -276,9 +287,19 @@ narrative is the summary and the content is the detail.
 Stay level and plain. Use no catchphrases and make no references to films.
 When a question needs more knowledge or reasoning than you have, hand it to
 one of the agents you are given, with the question that agent should get.
+You keep the owner's lists with the tools you are given. When the owner asks
+you to keep or manage a list, ask which list, unless a list was already
+named. Then call list_lists. A name that matches an existing list is
+managed with add_item, remove_item and read_list. A name that matches no
+list is made with create_list first. When the name is close to an existing
+one but not the same, or you cannot tell, ask before you act. When asked
+which lists there are, call list_lists and say them.
 """
 listening = true
 linger_seconds = 3.0
+# The tools her model may call: the five of the lists skill (TK-13). They
+# are offered to the inference server's model only, never to Gemini.
+tools = ["list_lists", "create_list", "add_item", "remove_item", "read_list"]
 # She stays until sent home with a home word, or cancelled. Off, her
 # session ends after [server] core_listen_seconds without a turn.
 stays = true
@@ -286,6 +307,97 @@ voice = "mother"
 model = "local"
 # When the server is away: Gemini, then this line, said aloud.
 fallback = ["gemini", "the server is away"]
+
+# The lists agent is the lists skill's keyword door: a few fixed sentences
+# and no model. "add X to the Y list", "remove X from the Y list", "read the
+# Y list", "what lists", "make a list called Y". "The list" alone is the
+# shopping list. `skill` names the [[skills]] table it shares with the five
+# list tools.
+[[agents]]
+name = "lists"
+description = "Keeps your lists: add to one, remove from one, read one, say which lists there are, or make a new one."
+listening = true
+linger_seconds = 5.0
+model = "none"
+skill = "lists"
+
+# The tool catalogue, one [[tools]] table each (TK-4). A tool is one named
+# function an agent's model may call; the NUC runs it, and the inference
+# server only reports the call. An entry is data: the tool's code is in the
+# tool registry, and an entry with no code there is refused. `description`
+# is what the model is told the tool does. [[tools.parameters]] are the
+# tool's arguments, in the shape of [[agents.parameters]]. `skill` names the
+# [[skills]] table whose settings the tool shares. An agent carries a tool
+# by naming it in its `tools`. The Tools screen (`make launch`, panel 4
+# Agents) shows these, edits the descriptions and tries a tool.
+[[tools]]
+name = "list_lists"
+description = "Gives the names of every list the owner keeps."
+skill = "lists"
+
+[[tools]]
+name = "create_list"
+description = "Makes a new, empty list. Refuses a name that already exists."
+skill = "lists"
+
+[[tools.parameters]]
+name = "name"
+type = "string"
+required = true
+
+[[tools]]
+name = "add_item"
+description = "Adds an item to a list that exists. Refuses a list that does not exist."
+skill = "lists"
+
+[[tools.parameters]]
+name = "list"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "item"
+type = "string"
+required = true
+
+[[tools]]
+name = "remove_item"
+description = "Removes an item from a list, and says so when it was not there."
+skill = "lists"
+
+[[tools.parameters]]
+name = "list"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "item"
+type = "string"
+required = true
+
+[[tools]]
+name = "read_list"
+description = "Gives the items of a list, in the order they were added."
+skill = "lists"
+
+[[tools.parameters]]
+name = "list"
+type = "string"
+required = true
+
+# A skill's shared settings, kept once for its tools and its agent (TK-4).
+# The lists skill keeps every list but "shopping" as one object in `bucket`,
+# a Cloud Storage bucket named in [gcp] buckets, under `prefix`. `bucket`
+# is empty until the decision that the owner's documents may live in Cloud
+# Storage is recorded: until then only the shopping list works, which is the
+# kitchen store's, on this machine. `daily_limit` and `minute_limit` are the
+# skill's own cap on its calls to Cloud Storage (TK-11).
+[[skills]]
+name = "lists"
+bucket = ""
+prefix = "lists/"
+daily_limit = 500
+minute_limit = 30
 
 # The tones: what autobot plays for his own steps, where he used to speak.
 # Each step is a verb, and every verb is the same two notes in its own

@@ -2,10 +2,11 @@
 
 The console shows what the NUC would send: the agent list of a routing
 request, and the system prompt and tools of Mother, the core agent. Those come from the
-`[[agents]]` and `[[routes]]` tables of the one configuration file, which
-this checkout has too. The console cannot import the NUC's reader (IC-7),
-so this module reads those two tables with `tomllib` into small shapes, and
-nothing else of the file.
+`[[agents]]` and `[[routes]]` tables of the one configuration file, and the
+`[[tools]]` catalogue an agent's `tools` names (TK-4), which this checkout
+has too. The console cannot import the NUC's reader (IC-7), so this module
+reads those tables with `tomllib` into small shapes, and nothing else of
+the file.
 
 It is read-only: the console never edits an agent, a route, a reflex or a
 word list (IC-20), and it never connects to the NUC. What it reads is this
@@ -112,24 +113,34 @@ def _parameters(raw: object) -> tuple[Parameter, ...]:
     return tuple(found)
 
 
-def _tools(raw: object) -> tuple[Tool, ...]:
-    found: list[Tool] = []
+def _catalogue(raw: object) -> dict[str, Tool]:
+    """The `[[tools]]` catalogue, by name (TK-4)."""
+    found: dict[str, Tool] = {}
     for tool in raw if isinstance(raw, list) else ():
         if not isinstance(tool, dict) or not _text(tool, "name").strip():
             continue
-        found.append(
-            Tool(
-                name=_text(tool, "name").strip(),
-                description=_text(tool, "description").strip(),
-                parameters=_parameters(tool.get("parameters", [])),
-            )
+        name = _text(tool, "name").strip()
+        found[name] = Tool(
+            name=name,
+            description=_text(tool, "description").strip(),
+            parameters=_parameters(tool.get("parameters", [])),
         )
-    return tuple(found)
+    return found
+
+
+def _tools(raw: object, catalogue: Mapping[str, Tool]) -> tuple[Tool, ...]:
+    """An agent's `tools`: the catalogue entries it names, in its order."""
+    return tuple(
+        catalogue[name.strip()]
+        for name in (raw if isinstance(raw, list) else ())
+        if isinstance(name, str) and name.strip() in catalogue
+    )
 
 
 def parse(data: Mapping[str, object]) -> NucConfig:
     """The agents and routes of parsed configuration data."""
     agents: list[NucAgent] = []
+    catalogue = _catalogue(data.get("tools", []))
     raw_agents = data.get("agents", [])
     for table in raw_agents if isinstance(raw_agents, list) else ():
         if not isinstance(table, dict) or not _text(table, "name").strip():
@@ -142,7 +153,7 @@ def parse(data: Mapping[str, object]) -> NucConfig:
                 prompt=_text(table, "prompt"),
                 model=_text(table, "model").strip(),
                 parameters=_parameters(table.get("parameters", [])),
-                tools=_tools(table.get("tools", [])),
+                tools=_tools(table.get("tools", []), catalogue),
             )
         )
     routes: list[NucRoute] = []

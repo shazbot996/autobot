@@ -28,6 +28,15 @@ It measures:
 - **Latency**: of each route answer, and, for the contract's chat example
   streamed through `autobot_server.chat`, to the first token and to the
   full answer.
+- **Tool calls** (TK-16), on the committed, labelled set of typed
+  conversations in `server/eval/tool_calls.jsonl`. Each is a conversation
+  with the tools offered, labelled with the tool call that should follow, or
+  with `none`. A tool's result, where a conversation has one, is written into
+  the set: the server runs no tool, here either (IS-21). Each goes through
+  `autobot_server.chat` as a request does, under `TOOL_CALL_SYSTEM`, and the
+  report's `tool_calls` part holds how often the right tool was called, or
+  none, how often a call's arguments fit the tool's parameters, and how long
+  each answer took. No budget is held against it: there is none yet (TK-6).
 
 - **Speech-to-text**, for a profile, or when `--stt` asks for it: each
   committed speech fixture of `tests/fixtures/audio/` listed in
@@ -92,6 +101,7 @@ from autobot_server.contract import (
     RouteAgent,
     RouteRequest,
     SttRequest,
+    Tool,
     contract_dir,
 )
 from autobot_server.hostcheck import WrongHostError, require_server_host
@@ -99,7 +109,7 @@ from autobot_server.job import NotReady, one_line
 from autobot_server.ollama import Ollama
 from autobot_server.profiles import Profile, SttOptions, find, first_profile
 from autobot_server.route import ROUTE_SYSTEM, read_answer, route_request
-from autobot_server.runtime import WARM_UP_PROMPT, Answer, Runtime, whole
+from autobot_server.runtime import WARM_UP_PROMPT, Answer, Runtime, fits, whole
 from autobot_server.stt import (
     SpeechLoader,
     SpeechModel,
@@ -119,6 +129,31 @@ FIXTURE_AUDIO = Path("tests/fixtures/audio")
 # recording (MV-24).
 SENTENCES = Path("server/eval/sentences.jsonl")
 SENTENCE_CHARS = 120
+# The committed, labelled conversations the tool calls are measured on (TK-16).
+TOOL_CALLS = Path("server/eval/tool_calls.jsonl")
+# What a case is labelled with when no tool should be called.
+NO_TOOL = "none"
+# The system prompt every case is asked under: the lists workflow of TK-13,
+# in few words. The cases are labelled against these words.
+TOOL_CALL_SYSTEM = """\
+You are Mother, the voice of the house. You talk with the owner out loud, one
+turn at a time. Keep each reply short and plain.
+You keep the owner's lists with the tools you are given:
+- When the owner asks you to keep or manage a list without naming one, ask
+  which list. Call no tool.
+- Before you act on a list, call list_lists, unless its result is already in
+  the conversation.
+- A name that matches an existing list is managed: add_item, remove_item or
+  read_list, with the list's name as list_lists gave it.
+- A name that matches no existing list is created with create_list.
+- When the name is close to an existing one but not the same, or you cannot
+  tell, ask before you act. Call no tool.
+- When the owner asks which lists there are, call list_lists.
+Call one tool at a time. Call no tool for anything that is not about a list.
+"""
+# The arguments that name a list, compared as list names are (TK-8); every
+# other argument is compared as an item is.
+LIST_NAME_ARGUMENTS = ("list", "name")
 REPORT_DIR = Path("run")
 REPORT_NAME = "server-eval-{model}.json"
 
@@ -227,6 +262,51 @@ class TtsResult:
     def real_time_factor(self) -> float:
         """The time to make the audio as a share of the time it plays; 0 with none."""
         return self.seconds / self.audio_seconds if self.audio_seconds else 0.0
+
+
+@dataclass(frozen=True)
+class ToolCase:
+    """One labelled, typed conversation: the tools offered, and the call that should follow."""
+
+    messages: tuple[Message, ...]
+    tools: tuple[Tool, ...]
+    # The tool that should be called next, or `NO_TOOL`.
+    tool: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def text(self) -> str:
+        """The last thing the owner said in it, which is what a report shows of a case."""
+        said = [
+            message.content for message in self.messages if message.role == ROLE_USER
+        ]
+        return said[-1] if said else ""
+
+
+@dataclass(frozen=True)
+class ToolCallResult:
+    """One case's answer, scored."""
+
+    text: str
+    expected: str
+    expected_arguments: dict[str, Any]
+    # The first tool the model called, or `NO_TOOL`; empty when it did not answer.
+    tool: str
+    arguments: dict[str, Any]
+    tool_right: bool
+    # The right tool, and its arguments as labelled, names compared as TK-8 does.
+    arguments_right: bool
+    # Whether a tool was called, and whether its arguments fit its parameters.
+    called: bool
+    valid: bool
+    seconds: float
+    # Why the arguments do not fit, or why there is no answer; empty otherwise.
+    error: str = ""
+
+    @property
+    def right(self) -> bool:
+        """Whether the tool and its arguments are both as labelled."""
+        return self.tool_right and self.arguments_right
 
 
 def load_sentences(path: Path) -> list[str]:
@@ -345,6 +425,168 @@ def load_utterances(path: Path, agents: Sequence[RouteAgent]) -> list[Utterance]
     if not utterances:
         raise EvalError(f"{path} holds no utterances")
     return utterances
+
+
+def argument_error(tool: Tool, arguments: Mapping[str, Any]) -> str:
+    """Why `arguments` do not fit `tool`'s parameters, in one line; empty when they do.
+
+    They fit when every required parameter is there, none is unknown, and
+    each value is of its parameter's type and among its allowed values.
+    """
+    slots = {parameter.name: parameter for parameter in tool.parameters}
+    for parameter in tool.parameters:
+        if parameter.required and parameter.name not in arguments:
+            return f"{tool.name} is missing {parameter.name}"
+    for name, value in arguments.items():
+        if name not in slots:
+            return f"{tool.name} has no parameter {name}"
+        if not fits(slots[name], value):
+            return f"{tool.name}: {name} is not a {slots[name].type} it allows"
+    return ""
+
+
+def load_tool_cases(path: Path) -> list[ToolCase]:
+    """The labelled conversations of `path`, one JSON object a line (TK-16).
+
+    `EvalError` when a line is not a conversation, its tools and a label
+    that one of those tools allows.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        raise EvalError(f"cannot read the tool-call set {path}") from None
+    cases: list[ToolCase] = []
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        where = f"{path.name} line {number}"
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            raise EvalError(f"{where} is not valid JSON") from None
+        if not isinstance(data, dict) or set(data) != {"messages", "tools", "expect"}:
+            raise EvalError(f"{where} must hold messages, tools and expect, only")
+        messages, tools, expect = data["messages"], data["tools"], data["expect"]
+        if not isinstance(messages, list) or not messages:
+            raise EvalError(f"{where} has no messages")
+        if not isinstance(tools, list) or not tools:
+            raise EvalError(f"{where} offers no tools")
+        try:
+            turns = tuple(Message.from_json(turn) for turn in messages)
+            offered = tuple(Tool.from_json(tool) for tool in tools)
+        except ContractError as error:
+            raise EvalError(f"{where}: {error}") from None
+        if not isinstance(expect, dict) or not set(expect) <= {"tool", "arguments"}:
+            raise EvalError(f"{where}: expect must hold a tool, and its arguments")
+        name, arguments = expect.get("tool"), expect.get("arguments", {})
+        if not isinstance(arguments, dict):
+            raise EvalError(f"{where}: arguments is not an object")
+        by_name = {tool.name: tool for tool in offered}
+        if name == NO_TOOL:
+            if arguments:
+                raise EvalError(f"{where} expects no tool, and arguments for it")
+        elif not isinstance(name, str) or name not in by_name:
+            raise EvalError(f"{where} expects {name!r}, which is not a tool it offers")
+        else:
+            wrong = argument_error(by_name[name], arguments)
+            if wrong:
+                raise EvalError(f"{where}: {wrong}")
+        cases.append(ToolCase(turns, offered, name, arguments))
+    if not cases:
+        raise EvalError(f"{path} holds no cases")
+    return cases
+
+
+def spoken_name(value: object, *, of_list: bool) -> object:
+    """A name as TK-8 compares it: lower-cased, its spaces collapsed, without a leading "the".
+
+    A list's name loses a trailing "list" too. What is not text is left as it is.
+    """
+    if not isinstance(value, str):
+        return value
+    words = value.lower().split()
+    if words[:1] == ["the"]:
+        words = words[1:]
+    if of_list and words[-1:] == ["list"]:
+        words = words[:-1]
+    return " ".join(words)
+
+
+def same_arguments(expected: Mapping[str, Any], given: Mapping[str, Any]) -> bool:
+    """Whether a call's arguments are the labelled ones, names compared as spoken (TK-8)."""
+    return set(expected) == set(given) and all(
+        spoken_name(value, of_list=name in LIST_NAME_ARGUMENTS)
+        == spoken_name(given[name], of_list=name in LIST_NAME_ARGUMENTS)
+        for name, value in expected.items()
+    )
+
+
+def score_tool_call(
+    runtime: Runtime,
+    case: ToolCase,
+    clock: Callable[[], float] = time.monotonic,
+    profile: Profile | None = None,
+) -> ToolCallResult:
+    """Ask the model for the next turn of one case, as a chat request would, and score it.
+
+    The first tool call of the answer is the one scored. Nothing is run:
+    the call is only read (IS-21).
+    """
+    request = ChatRequest(
+        system=TOOL_CALL_SYSTEM, messages=case.messages, tools=case.tools
+    )
+    call = chat_request(request, profile.chat if profile else None)
+    started = clock()
+    try:
+        answer = whole(
+            runtime.generate(
+                call.system,
+                call.messages,
+                call.schema,
+                call.tools,
+                sampling=call.sampling,
+            )
+        )
+    except NotReady as error:
+        return ToolCallResult(
+            text=case.text,
+            expected=case.tool,
+            expected_arguments=dict(case.arguments),
+            tool="",
+            arguments={},
+            tool_right=False,
+            arguments_right=False,
+            called=False,
+            valid=False,
+            seconds=clock() - started,
+            error=str(error),
+        )
+    seconds = clock() - started
+    first = answer.tool_calls[0] if answer.tool_calls else None
+    name = first.name if first is not None else NO_TOOL
+    arguments = dict(first.arguments) if first is not None else {}
+    wrong = ""
+    if first is not None:
+        offered = {tool.name: tool for tool in case.tools}
+        wrong = (
+            argument_error(offered[name], arguments)
+            if name in offered
+            else f"{name} is not a tool that was offered"
+        )
+    tool_right = name == case.tool
+    return ToolCallResult(
+        text=case.text,
+        expected=case.tool,
+        expected_arguments=dict(case.arguments),
+        tool=name,
+        arguments=arguments,
+        tool_right=tool_right,
+        arguments_right=tool_right and same_arguments(case.arguments, arguments),
+        called=first is not None,
+        valid=first is not None and not wrong,
+        seconds=seconds,
+        error=wrong,
+    )
 
 
 def example_agents() -> tuple[RouteAgent, ...]:
@@ -568,12 +810,14 @@ def report(
     profile: Profile | None = None,
     stts: Sequence[SttResult] | None = None,
     tts: TtsMeasured | None = None,
+    tool_calls: Sequence[ToolCallResult] | None = None,
 ) -> dict[str, Any]:
     """The report file's contents: the figures first, then every answer.
 
     With a `profile`, its every setting is in the report, so that a
     report says what it measured (IC-18); with `stts`, the
-    speech-to-text figures are; with `tts`, Mother's voice's are (MV-8).
+    speech-to-text figures are; with `tts`, Mother's voice's are (MV-8);
+    with `tool_calls`, the tool calls' are (TK-16).
     """
     count = len(routes)
     route_seconds = _spread([result.seconds for result in routes])
@@ -646,7 +890,47 @@ def report(
         }
     if tts is not None:
         data["tts"] = tts_report(tts)
+    if tool_calls is not None:
+        data["tool_calls"] = tool_calls_report(tool_calls)
     return data
+
+
+def tool_calls_report(results: Sequence[ToolCallResult]) -> dict[str, Any]:
+    """The report's `tool_calls` part: the two rates, the latency, then every answer (TK-16)."""
+    count = len(results)
+    called = [result for result in results if result.called]
+    by_tool: dict[str, dict[str, int]] = {}
+    for result in results:
+        tally = by_tool.setdefault(result.expected, {"cases": 0, "right": 0})
+        tally["cases"] += 1
+        tally["right"] += result.tool_right
+    return {
+        "cases": count,
+        # The first tool called is the labelled one, or none was and none is.
+        "right_tool": _share(sum(result.tool_right for result in results), count),
+        # The tool and its arguments, all as labelled.
+        "right_arguments": _share(sum(result.right for result in results), count),
+        # Of the answers that called a tool: its arguments fit its parameters.
+        "calls": len(called),
+        "argument_validity": _share(
+            sum(result.valid for result in called), len(called)
+        ),
+        "seconds": _spread([result.seconds for result in results]),
+        "by_tool": by_tool,
+        "wrong": [
+            {
+                "text": result.text,
+                "expected": result.expected,
+                "expected_arguments": result.expected_arguments,
+                "tool": result.tool,
+                "arguments": result.arguments,
+                "error": result.error,
+            }
+            for result in results
+            if not result.right or (result.called and not result.valid)
+        ],
+        "answers": [asdict(result) for result in results],
+    }
 
 
 @dataclass(frozen=True)
@@ -771,6 +1055,14 @@ def summary_lines(data: dict[str, Any]) -> list[str]:
             f"the {tts['budget']['first_audio_seconds']:g} s and "
             f"{tts['budget']['real_time_factor']:g} budgets"
         )
+    tools = data.get("tool_calls")
+    if tools is not None:
+        lines.append(
+            f"tool calls: right tool {tools['right_tool']:.1%} of {tools['cases']} "
+            f"(tool and arguments: {tools['right_arguments']:.1%}), valid arguments "
+            f"{tools['argument_validity']:.1%} of {tools['calls']} calls, "
+            f"median {tools['seconds']['median']:g} s, p95 {tools['seconds']['p95']:g} s"
+        )
     return lines
 
 
@@ -780,7 +1072,8 @@ def favoured(reports: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     Of the reports within both latency budgets, the best on agent, mode
     and parameters (`route.exact`), then on JSON validity, routing's
     plus chat's. The first of equals wins. The speech-to-text figures
-    are not part of it (IC-18), and neither are the voice's (MV-8).
+    are not part of it (IC-18), and neither are the voice's (MV-8) nor
+    the tool calls' (TK-16).
     """
     best: Mapping[str, Any] | None = None
     best_score: tuple[float, float] | None = None
@@ -810,6 +1103,7 @@ def evaluate(
     hints: Sequence[str] = (),
     voice: TtsEngine | None = None,
     sentences: Sequence[str] = (),
+    tool_cases: Sequence[ToolCase] = (),
 ) -> dict[str, Any]:
     """Run the whole evaluation of the runtime's model and build its report.
 
@@ -818,6 +1112,8 @@ def evaluate(
     transcribed with the profile's speech-to-text settings; with a `voice`
     engine and a profile that names a voice, each of `sentences` is spoken
     with the card otherwise idle and again while a chat streams (MV-8).
+    With `tool_cases`, each is asked as a chat with its tools offered, under
+    the profile's chat sampling (TK-16).
     """
     # One answer that is not timed, so the model is on the card for the rest.
     whole(runtime.generate("", (Message(role=ROLE_USER, content=WARM_UP_PROMPT),)))
@@ -826,6 +1122,11 @@ def evaluate(
         for utterance in utterances
     ]
     chats = [score_chat(runtime, chat, clock, profile) for _ in range(chat_runs)]
+    tool_calls: list[ToolCallResult] | None = None
+    if tool_cases:
+        tool_calls = [
+            score_tool_call(runtime, case, clock, profile) for case in tool_cases
+        ]
     stts: list[SttResult] | None = None
     if speech is not None and profile is not None:
         stts = [
@@ -839,7 +1140,7 @@ def evaluate(
         tts = measure_tts(
             voice, profile.tts.voice, sentences, runtime, chat, clock, profile
         )
-    return report(runtime.model, routes, chats, at, profile, stts, tts)
+    return report(runtime.model, routes, chats, at, profile, stts, tts, tool_calls)
 
 
 def measure_tts(
@@ -973,6 +1274,7 @@ def main(
         agents = example_agents()
         utterances = load_utterances(resolve_checkout_path(UTTERANCES), agents)
         chat = chat_example()
+        tool_cases = load_tool_cases(resolve_checkout_path(TOOL_CALLS))
         with_stt = (bool(name) or args.stt) and not args.no_stt
         fixtures = load_fixtures(resolve_checkout_path(FIXTURES)) if with_stt else []
         hints = example_hints() if with_stt else ()
@@ -984,7 +1286,11 @@ def main(
         sentences = load_sentences(resolve_checkout_path(SENTENCES)) if with_tts else []
         voice = load_voice(profile) if with_tts else None
         measured = f"profile {name} ({profile.model})" if name else profile.model
-        print(f"measuring {measured} on {len(utterances)} utterances...", flush=True)
+        print(
+            f"measuring {measured} on {len(utterances)} utterances and "
+            f"{len(tool_cases)} tool-call cases...",
+            flush=True,
+        )
         data = evaluate(
             runtime,
             utterances,
@@ -997,6 +1303,7 @@ def main(
             hints=hints,
             voice=voice,
             sentences=sentences,
+            tool_cases=tool_cases,
         )
         path = report_path(name or profile.model)
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -17,6 +17,7 @@ from autobot.gcp.checks import (
     STEP_QUOTAS,
     STEP_SECRETS,
     STEP_STORAGE,
+    Finding,
     State,
     Step,
     run_all,
@@ -25,6 +26,7 @@ from autobot.gcp.client import (
     PROJECT,
     UNLIMITED,
     ApiKey,
+    BucketInfo,
     GcpError,
     bucket_resource,
     secret_resource,
@@ -273,8 +275,122 @@ def test_a_bucket_the_account_cannot_write_to_is_missing() -> None:
     )
     step = check(cloud, config)[STEP_STORAGE]
     assert step.state is State.MISSING
-    assert len(lines(step)) == 1
-    assert "--role=roles/storage.objectCreator" in lines(step)[0]
+    assert lines(step) == [GRANT]
+
+
+BUCKET = "autobot-state"
+STORED = GcpConfig(quotas=CONFIG.quotas, buckets=(BUCKET,))
+CREATE = (
+    f"gcloud storage buckets create gs://{BUCKET} --project={STORED.project} "
+    f"--location={STORED.region} --uniform-bucket-level-access"
+)
+GRANT = (
+    f"gcloud storage buckets add-iam-policy-binding gs://{BUCKET} "
+    f"--member=serviceAccount:{STORED.service_account} "
+    "--role=roles/storage.objectAdmin"
+)
+
+
+def test_a_bucket_set_up_in_full_passes_the_step() -> None:
+    cloud = ready_cloud(STORED)
+    step = check(cloud, STORED)[STEP_STORAGE]
+    assert step.state is State.READY
+    assert step.commands == ()
+    found = texts(step)
+    assert "enabled  storage.googleapis.com" in found
+    assert f"ready    {BUCKET} is in {STORED.region}" in found
+    assert f"ready    {BUCKET} has uniform bucket-level access" in found
+    for permission in ("get", "list", "create", "delete", "update"):
+        assert f"held     storage.objects.{permission} on {BUCKET}" in found
+    # The region is compared whatever its capitals.
+    cloud.bucket_infos[BUCKET] = BucketInfo(STORED.region.lower(), True)
+    assert check(cloud, STORED)[STEP_STORAGE].state is State.READY
+
+
+def test_a_bucket_with_no_uniform_access_shows_the_two_commands() -> None:
+    cloud = ready_cloud(STORED)
+    cloud.bucket_infos[BUCKET] = BucketInfo(STORED.region, False)
+    step = check(cloud, STORED)[STEP_STORAGE]
+    assert step.state is State.MISSING
+    assert f"missing  {BUCKET} has no uniform bucket-level access" in texts(step)
+    assert lines(step) == [CREATE, GRANT]
+
+
+def test_a_bucket_in_the_wrong_region_shows_the_two_commands() -> None:
+    cloud = ready_cloud(STORED)
+    cloud.bucket_infos[BUCKET] = BucketInfo("EUROPE-WEST1", True)
+    step = check(cloud, STORED)[STEP_STORAGE]
+    assert step.state is State.MISSING
+    assert (
+        f"missing  {BUCKET} is in EUROPE-WEST1, not {STORED.region}: "
+        "a bucket's region cannot be changed"
+    ) in texts(step)
+    assert lines(step) == [CREATE, GRANT]
+
+
+def test_a_bucket_with_the_role_missing_shows_the_grant() -> None:
+    cloud = ready_cloud(STORED)
+    cloud.permissions[bucket_resource(BUCKET)].clear()
+    step = check(cloud, STORED)[STEP_STORAGE]
+    assert step.state is State.MISSING
+    assert (
+        f"missing  storage.objects.delete on {BUCKET}: "
+        "granted by roles/storage.objectAdmin"
+    ) in texts(step)
+    assert lines(step) == [GRANT]
+    # The two older, narrower roles are asked for nowhere.
+    assert not any(
+        "objectViewer" in line or "objectCreator" in line for line in lines(step)
+    )
+
+
+def test_a_missing_bucket_shows_the_two_commands_and_storage_disabled_its_enable() -> (
+    None
+):
+    cloud = ready_cloud(STORED)
+    cloud.buckets.clear()
+    cloud.enabled.discard("storage.googleapis.com")
+    step = check(cloud, STORED)[STEP_STORAGE]
+    assert "missing  storage.googleapis.com is not enabled" in texts(step)
+    assert lines(step)[1:] == [CREATE, GRANT]
+    assert "services enable storage.googleapis.com" in lines(step)[0]
+
+
+def test_bucket_settings_the_account_may_not_read_are_noted_not_failed() -> None:
+    cloud = ready_cloud(STORED)
+    cloud.errors["bucket_info"] = GcpError(
+        "storage.googleapis.com answered 403: no storage.buckets.get access"
+    )
+    step = check(cloud, STORED)[STEP_STORAGE]
+    assert step.state is State.READY
+    noted = [f for f in step.findings if f.text.startswith("unseen   ")]
+    assert [finding.role for finding in noted] == ["warning"]
+    assert f"gcloud storage buckets describe gs://{BUCKET}" in noted[0].text
+    # Any other failure leaves the step unchecked, as everywhere.
+    cloud.errors["bucket_info"] = GcpError("cannot reach storage.googleapis.com: x")
+    assert check(cloud, STORED)[STEP_STORAGE].state is State.UNCHECKED
+
+
+def test_cloud_storage_is_listed_as_no_cap_once_a_bucket_is_listed() -> None:
+    def noted(config: GcpConfig) -> list[Finding]:
+        step = check(ready_cloud(config), config)[STEP_QUOTAS]
+        assert step.state is State.READY
+        return [f for f in step.findings if f.text.startswith("no cap   storage.")]
+
+    # No bucket: Cloud Storage is not used, and the step says nothing of it.
+    assert noted(CONFIG) == []
+    assert [finding.role for finding in noted(STORED)] == ["warning"]
+    step = check(ready_cloud(STORED), STORED)[STEP_QUOTAS]
+    assert any(
+        "quotas info list --service=storage.googleapis.com" in command.text
+        for command in step.read_only
+    )
+    # With a cap of its own it is checked as every capped API is.
+    capped = GcpConfig(
+        quotas=(*CONFIG.quotas, QuotaConfig("storage.googleapis.com", "Writes", 60)),
+        buckets=(BUCKET,),
+    )
+    assert noted(capped) == []
 
 
 def test_a_secret_that_does_not_exist_gets_its_create_and_grant_commands() -> None:

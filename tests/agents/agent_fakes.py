@@ -62,6 +62,8 @@ class FakeModel:
     stream_error_after: int = 0
     # Called between the tokens of a stream, so a test can look at the face.
     on_token: Callable[[int], None] | None = None
+    # Called as each conversation request arrives, for the same reason.
+    on_chat: Callable[[], None] | None = None
 
     def ask(self, prompt: str, query: str) -> str:
         self.calls.append((prompt, query))
@@ -71,6 +73,8 @@ class FakeModel:
 
     def chat(self, request: ChatRequest) -> ChatAnswer | Iterator[Token]:
         self.chats.append(request)
+        if self.on_chat is not None:
+            self.on_chat()
         if self.error is not None:
             raise self.error
         if not self.replies:

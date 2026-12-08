@@ -393,14 +393,21 @@ def test_a_dry_run_through_the_server_and_with_the_core_agents_own_tools(
     assert sent["stream"] is False
     assert sent["tools"] == [Tool.from_json(TIMER).to_json()]
     assert trial.desk.link.replies[-1].closed
-    # Without a typed schema, the core agent's own tools go: the shipped file has none.
+    # Without a typed schema, the core agent's own tools go: the five list tools (TK-13).
     trial.desk.link.chat_lines = [
         json.dumps({"message": {"role": "assistant", "content": "{}"}}).encode()
     ]
     plain = body_of(
         trial.playground.run("tools", {"profile": INSTALLED, "text": "a timer"})
     )
-    assert plain["tools_sent"] == [] and plain["tool_calls"] == []
+    assert plain["tools_sent"] == [
+        "list_lists",
+        "create_list",
+        "add_item",
+        "remove_item",
+        "read_list",
+    ]
+    assert plain["tool_calls"] == []
     with pytest.raises(BadRequest, match="the tool schema is not a tool"):
         trial.playground.run(
             "tools", {"profile": INSTALLED, "text": "x", "tools": {"nam": "x"}}
@@ -521,7 +528,8 @@ def test_the_screen_says_what_can_be_tried_and_that_the_nuc_shares_the_card(
     assert shown["displaces"] is True and shown["confirm"] == CONFIRM
     assert "may wait or time out" in shown["note"]
     assert (
-        shown["core_tools"] == []
+        [tool["name"] for tool in shown["core_tools"]]
+        == ["list_lists", "create_list", "add_item", "remove_item", "read_list"]
         and shown["nuc_error"] == ""
         and shown["held"] is False
     )

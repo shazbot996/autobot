@@ -130,6 +130,8 @@ class DaemonServices:
     hearing: Any = None
     embedder: Any = None
     gcp_connect: Any = None
+    # What the tools are made with, once for the daemon (TK-11).
+    _tool_context: Any = field(default=None, repr=False)
     # The watcher of the inference server: one for the daemon, shared.
     server_watch: Any = None
     # Makes a client of the inference server; one to a session, so that a
@@ -217,6 +219,19 @@ class DaemonServices:
         if in_flight is not None:
             # The client's own registry, so that the session closes its requests.
             seams.in_flight = in_flight
+        # The tools of the catalogue, from the tool registry (TK-3): one
+        # context for the daemon, so one lists skill serves every session.
+        from autobot.agents.tools.registry import ToolContext, build_tools
+
+        if self._tool_context is None:
+            self._tool_context = ToolContext(
+                config=config,
+                repo=self.repo,
+                wall_clock=self.wall_clock,
+                connect=self.gcp_connect,
+            )
+        seams.tools = build_tools(config, self._tool_context)
+        seams.lists = self._tool_context.lists
         return seams
 
 

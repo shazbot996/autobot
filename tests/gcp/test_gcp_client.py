@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,10 @@ from autobot.gcp.client import (
     PROJECT,
     UNLIMITED,
     ApiKey,
+    BucketInfo,
+    GcpConflict,
     GcpError,
+    GcpNotFound,
     RestGoogleCloud,
     bucket_resource,
     connect,
@@ -157,9 +161,17 @@ def test_the_service_account_connects_through_the_key(
 
 
 class Response:
-    def __init__(self, status: int, data: object) -> None:
+    def __init__(
+        self,
+        status: int,
+        data: object,
+        content: bytes = b"",
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.status_code = status
         self.data = data
+        self.content = content
+        self.headers = headers or {}
 
     def json(self) -> object:
         if self.data is None:
@@ -512,3 +524,234 @@ def test_the_developer_api_does_not_list_its_models_to_the_account() -> None:
     with pytest.raises(GcpError):
         cloud.gemini_models()
     assert session.requests == []
+
+
+# --- Cloud Storage: a bucket's settings and its objects -----------------------
+
+STORAGE = "https://storage.googleapis.com/storage/v1/b/lists"
+UPLOAD = "https://storage.googleapis.com/upload/storage/v1/b/lists/o"
+# What no failure's line may carry: an address, a parameter, a token.
+NEVER_SHOWN = ("https://", "/storage/v1", "ifGenerationMatch", "alt=media", "ya29.")
+
+
+def test_a_buckets_region_and_access_setting_are_read() -> None:
+    cloud, session = rest(
+        Response(
+            200,
+            {
+                "location": "US-EAST5",
+                "iamConfiguration": {"uniformBucketLevelAccess": {"enabled": True}},
+            },
+        ),
+        Response(200, {"location": "US", "iamConfiguration": {}}),
+        Response(404, {"error": {"message": "x"}}),
+        buckets=["lists"],
+    )
+    assert cloud.bucket_info("lists") == BucketInfo("US-EAST5", True)
+    assert cloud.bucket_info("lists") == BucketInfo("US", False)
+    assert cloud.bucket_info("lists") is None
+    assert session.requests[0]["method"] == "GET"
+    assert session.requests[0]["url"] == STORAGE
+    assert session.requests[0]["params"] == {"fields": "location,iamConfiguration"}
+
+
+def test_the_objects_under_a_prefix_are_listed_through_every_page() -> None:
+    cloud, session = rest(
+        Response(
+            200,
+            {"items": [{"name": "lists/a.json"}], "nextPageToken": "next"},
+        ),
+        Response(200, {"items": [{"name": "lists/b.json"}]}),
+        Response(200, {}),
+        buckets=["lists"],
+    )
+    assert cloud.list_objects("lists", "lists/") == ("lists/a.json", "lists/b.json")
+    first, second = session.requests
+    assert (first["method"], first["url"]) == ("GET", f"{STORAGE}/o")
+    assert first["params"]["prefix"] == "lists/"
+    assert second["params"]["pageToken"] == "next"
+    # A prefix nothing is under is no objects, not a failure.
+    assert cloud.list_objects("lists", "none/") == ()
+
+
+def test_an_object_is_read_with_its_generation() -> None:
+    cloud, session = rest(
+        Response(200, None, b'{"name": "to do"}', {"x-goog-generation": "1712"}),
+        buckets=["lists"],
+    )
+    assert cloud.get_object("lists", "lists/to do.json") == (
+        b'{"name": "to do"}',
+        1712,
+    )
+    (request,) = session.requests
+    assert request["method"] == "GET"
+    # The name is one path segment, whatever is in it.
+    assert request["url"] == f"{STORAGE}/o/lists%2Fto%20do.json"
+    assert request["params"] == {"alt": "media"}
+
+
+def test_without_the_header_the_generation_is_asked_for_and_the_bytes_are_its() -> None:
+    cloud, session = rest(
+        Response(200, None, b"newer"),
+        Response(200, {"generation": "7"}),
+        Response(200, None, b"seven"),
+        buckets=["lists"],
+    )
+    assert cloud.get_object("lists", "a.json") == (b"seven", 7)
+    assert [request["params"] for request in session.requests] == [
+        {"alt": "media"},
+        {"fields": "generation"},
+        {"alt": "media", "generation": "7"},
+    ]
+
+
+def test_an_object_that_is_not_there_is_not_found() -> None:
+    cloud, _ = rest(
+        Response(404, {"error": {"message": "No such object: lists/a.json"}}),
+        buckets=["lists"],
+    )
+    with pytest.raises(GcpNotFound) as raised:
+        cloud.get_object("lists", "a.json")
+    assert str(raised.value) == (
+        "storage.googleapis.com answered 404: No such object: lists/a.json"
+    )
+
+
+def test_an_object_is_written_on_the_condition_of_its_generation() -> None:
+    cloud, session = rest(
+        Response(200, {"name": "a.json", "generation": "1713"}),
+        Response(200, {"name": "b.json", "generation": "1"}),
+        buckets=["lists"],
+    )
+    assert cloud.put_object("lists", "lists/a.json", b'{"items": []}', 1712) == 1713
+    request = session.requests[0]
+    assert (request["method"], request["url"]) == ("POST", UPLOAD)
+    assert request["params"] == {
+        "uploadType": "media",
+        "name": "lists/a.json",
+        "ifGenerationMatch": "1712",
+    }
+    assert request["data"] == b'{"items": []}'
+    assert request["headers"] == {"Content-Type": "application/json"}
+    # Generation 0: the object must not exist yet.
+    assert cloud.put_object("lists", "lists/b.json", b"{}", 0) == 1
+    assert session.requests[1]["params"]["ifGenerationMatch"] == "0"
+
+
+def test_a_write_that_loses_the_race_is_a_conflict() -> None:
+    cloud, _ = rest(
+        Response(412, {"error": {"message": "conditionNotMet"}}),
+        Response(412, None),
+        buckets=["lists"],
+    )
+    with pytest.raises(GcpConflict) as raised:
+        cloud.put_object("lists", "a.json", b"{}", 3)
+    assert str(raised.value) == "storage.googleapis.com answered 412: conditionNotMet"
+    with pytest.raises(GcpConflict):
+        cloud.put_object("lists", "a.json", b"{}", 0)
+
+
+def test_a_write_answered_without_a_generation_is_a_failure() -> None:
+    cloud, _ = rest(Response(200, {}), buckets=["lists"])
+    with pytest.raises(GcpError) as raised:
+        cloud.put_object("lists", "a.json", b"{}", 0)
+    assert str(raised.value) == "storage.googleapis.com gave a.json no generation"
+
+
+def test_the_objects_are_refused_while_no_bucket_is_listed() -> None:
+    cloud, session = rest()
+    for call in (
+        lambda: cloud.list_objects("lists", ""),
+        lambda: cloud.get_object("lists", "a.json"),
+        lambda: cloud.put_object("lists", "a.json", b"{}", 0),
+        lambda: cloud.bucket_info("lists"),
+    ):
+        with pytest.raises(GcpError) as raised:
+            call()
+        assert str(raised.value) == (
+            "refused: storage.googleapis.com is not a Google Cloud API autobot uses"
+        )
+    assert session.requests == []
+
+
+def test_no_failure_of_an_object_call_carries_an_address_or_a_token() -> None:
+    address = f"{UPLOAD}?uploadType=media&name=a.json&ifGenerationMatch=3"
+    failures: tuple[Response | Exception, ...] = (
+        Response(403, {"error": {"message": "Permission denied"}}),
+        Response(500, None),
+        ConnectionError(
+            "HTTPSConnectionPool(host='storage.googleapis.com', port=443): Max "
+            "retries exceeded with url: /upload/storage/v1/b/lists/o?name=a.json"
+            f"&ifGenerationMatch=3&access_token=ya29.secret (Caused by {address})"
+        ),
+    )
+    attempts: tuple[Callable[[RestGoogleCloud], object], ...] = (
+        lambda cloud: cloud.list_objects("lists", "lists/"),
+        lambda cloud: cloud.get_object("lists", "a.json"),
+        lambda cloud: cloud.put_object("lists", "a.json", b"{}", 3),
+    )
+    for failure in failures:
+        for attempt in attempts:
+            cloud, _ = rest(failure, buckets=["lists"])
+            with pytest.raises(GcpError) as raised:
+                attempt(cloud)
+            line = str(raised.value)
+            assert "storage.googleapis.com" in line
+            assert "\n" not in line
+            for shown in NEVER_SHOWN:
+                assert shown not in line, line
+
+
+# --- the fake's objects -------------------------------------------------------
+
+
+def test_the_fake_cloud_keeps_objects_with_a_rising_generation() -> None:
+    cloud = FakeGoogleCloud()
+    with pytest.raises(GcpNotFound):
+        cloud.get_object("lists", "lists/a.json")
+    first = cloud.put_object("lists", "lists/a.json", b"one", 0)
+    assert cloud.get_object("lists", "lists/a.json") == (b"one", first)
+    second = cloud.put_object("lists", "lists/a.json", b"two", first)
+    assert second > first
+    assert cloud.get_object("lists", "lists/a.json") == (b"two", second)
+    cloud.put_object("lists", "other/b.json", b"b", 0)
+    cloud.put_object("elsewhere", "lists/c.json", b"c", 0)
+    assert cloud.list_objects("lists", "lists/") == ("lists/a.json",)
+    assert cloud.list_objects("lists", "") == ("lists/a.json", "other/b.json")
+    assert cloud.made("put_object")[0] == ("put_object", "lists", "lists/a.json", "0")
+
+
+def test_the_fake_cloud_refuses_a_write_on_the_wrong_generation() -> None:
+    cloud = FakeGoogleCloud()
+    held = cloud.put_object("lists", "a.json", b"one", 0)
+    # It exists, so it cannot be created; and a stale generation is refused.
+    with pytest.raises(GcpConflict):
+        cloud.put_object("lists", "a.json", b"again", 0)
+    with pytest.raises(GcpConflict):
+        cloud.put_object("lists", "a.json", b"stale", held + 5)
+    with pytest.raises(GcpConflict):
+        cloud.put_object("lists", "b.json", b"not there", held)
+    assert cloud.get_object("lists", "a.json") == (b"one", held)
+
+
+def test_the_fake_cloud_can_make_the_next_writes_lose_the_race() -> None:
+    cloud = FakeGoogleCloud(conflicts=2)
+    with pytest.raises(GcpConflict):
+        cloud.put_object("lists", "a.json", b"mine", 0)
+    # Somebody else's write is there now, one generation on.
+    _, theirs = cloud.get_object("lists", "a.json")
+    with pytest.raises(GcpConflict):
+        cloud.put_object("lists", "a.json", b"mine", theirs)
+    _, again = cloud.get_object("lists", "a.json")
+    assert again > theirs
+    assert cloud.conflicts == 0
+    assert cloud.put_object("lists", "a.json", b"mine", again) > again
+    assert cloud.get_object("lists", "a.json")[0] == b"mine"
+
+
+def test_the_fake_cloud_answers_a_buckets_settings() -> None:
+    cloud = FakeGoogleCloud(buckets={"lists"})
+    assert cloud.bucket_info("none") is None
+    assert cloud.bucket_info("lists") == BucketInfo("", False)
+    cloud.bucket_infos["lists"] = BucketInfo("US-EAST5", True)
+    assert cloud.bucket_info("lists") == BucketInfo("US-EAST5", True)

@@ -62,13 +62,21 @@ def test_the_layout_is_the_five_panels_of_the_spec_in_setup_order() -> None:
         "Live monitor",
         "Dataset",
     )
-    assert LAYOUT[3].labels[-1] == "Reflexes, timing"
+    # Tools is second, after the Agent editor: five entries, the most a panel holds (TK-14).
+    assert LAYOUT[3].labels == (
+        "Agent editor",
+        "Tools",
+        "Agent routing",
+        "Word lists",
+        "Reflexes, timing",
+    )
+    assert board.TOOLS == "Tools" and len(LAYOUT[3].labels) == MAX_ENTRIES
     assert LAYOUT[4].labels == ("Deck", "Google Cloud", "Inference server")
     assert GRID == ((1, 2, 3), (4, 5, None))
 
 
 def test_every_entry_is_in_exactly_one_panel_and_fits_it() -> None:
-    assert len(LABELS) == 17 and len(set(LABELS)) == 17
+    assert len(LABELS) == 18 and len(set(LABELS)) == 18
     assert "Quit" not in LABELS
     for spec in LAYOUT:
         assert 1 <= len(spec.labels) <= MAX_ENTRIES
@@ -82,7 +90,10 @@ def test_every_entry_is_in_exactly_one_panel_and_fits_it() -> None:
 def test_an_entrys_place_is_read_from_the_layout() -> None:
     assert position("Host") == (1, 0)
     assert position("Dataset") == (3, 4)
-    assert position("Reflexes, timing") == (4, 3)
+    assert position("Agent editor") == (4, 0)
+    assert position("Tools") == (4, 1)
+    assert position("Agent routing") == (4, 2)
+    assert position("Reflexes, timing") == (4, 4)
     assert position("Inference server") == (5, 2)
     with pytest.raises(KeyError):
         position("Quit")
@@ -134,11 +145,11 @@ def test_up_past_a_panels_start_goes_to_the_last_of_the_panel_above() -> None:
 
 
 def test_right_and_left_keep_the_row() -> None:
-    made = at("Agent routing")
+    made = at("Tools")
     made.right()
     assert label(made) == "Google Cloud"
     made.left()
-    assert label(made) == "Agent routing"
+    assert label(made) == "Tools"
     made = at("Host")
     made.right()
     assert label(made) == "Audio"
@@ -155,7 +166,7 @@ def test_a_shorter_panel_takes_the_selection_on_its_last_entry() -> None:
     assert label(made) == "Inference server"
     # Going back keeps the row it was clamped to.
     made.left()
-    assert label(made) == "Word lists"
+    assert label(made) == "Agent routing"
 
 
 @pytest.mark.parametrize(

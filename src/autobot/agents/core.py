@@ -104,6 +104,7 @@ the house LAN, and to Gemini only by a handoff or the fallback.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import queue
 import re
@@ -405,8 +406,13 @@ def system_prompt(
     return "\n".join(parts) + "\n"
 
 
-def tools_of(definition: AgentConfig) -> tuple[Tool, ...]:
-    """The definition's tools as the schemas the chat request carries (IS-21)."""
+def tools_of(definition: AgentConfig, config: Config) -> tuple[Tool, ...]:
+    """The catalogue entries the definition names, as the request's schemas (IS-21, TK-4).
+
+    In the definition's order. A name the catalogue no longer holds is left
+    out: the loader refuses one, so this is a definition older than the file.
+    """
+    catalogue = {entry.name: entry for entry in config.tools}
     return tuple(
         Tool(
             name=tool.name,
@@ -421,7 +427,7 @@ def tools_of(definition: AgentConfig) -> tuple[Tool, ...]:
                 for slot in tool.parameters
             ),
         )
-        for tool in definition.tools
+        for tool in (catalogue[name] for name in definition.tools if name in catalogue)
     )
 
 
@@ -647,7 +653,7 @@ class Core:
         agents = handoff_agents(config)
         system = system_prompt(self._definition, agents, self._person)
         schema = response_schema([agent.name for agent in agents])
-        tools = tools_of(self._definition)
+        tools = tools_of(self._definition, config)
         fixed = (
             estimate_tokens(system)
             + estimate_tokens(json.dumps(schema))
@@ -684,8 +690,15 @@ class Core:
                     return
                 self._asking = choice.kind
                 text: list[str] = []
+                # Tools are offered on the inference server's path only: a
+                # Gemini choice is asked without them (TK-13).
+                asked = (
+                    dataclasses.replace(request, tools=())
+                    if choice.kind == MODEL_GEMINI
+                    else request
+                )
                 try:
-                    answer = model.chat(request)
+                    answer = model.chat(asked)
                     if not current():
                         _close(answer)
                         return

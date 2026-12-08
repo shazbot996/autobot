@@ -18,6 +18,7 @@ from autobot.config import (
     AGENT_CAMERA,
     AGENT_ECHO,
     AGENT_INTRODUCE,
+    AGENT_LISTS,
     AGENT_MOTHER,
     AGENT_QUESTION,
     AGENT_SETTINGS,
@@ -86,6 +87,12 @@ def _core(launch: Launch) -> Experience:
     from autobot.agents.core import Core
 
     return Core(launch)
+
+
+def _lists(launch: Launch) -> Experience:
+    from autobot.agents.lists_agent import ListsAgent
+
+    return ListsAgent(launch)
 
 
 def _by_name(*agents: Agent) -> Mapping[str, Agent]:
@@ -168,9 +175,27 @@ AGENTS: Mapping[str, Agent] = _by_name(
         "voice. The conversation is kept on this machine, in memory, for the "
         "session only, and is sent whole with each turn, as text. She can hand "
         "a hard question to an agent whose model is gemini, which asks from "
-        "this machine at once, and she speaks its answer. When the server is away she follows the fallback below.",
+        "this machine at once, and she speaks its answer. She carries the tools "
+        "named below, which run on this machine; they are offered to the model "
+        "of the inference server only, never to Gemini. When the server is "
+        "away she follows the fallback below.",
         uses_model=True,
         sends_requests=True,
         factory=_core,
+    ),
+    BuiltAgent(
+        AGENT_LISTS,
+        "Keeps your lists by a few fixed sentences, with no language model: "
+        "add something to a list, remove something from a list, read a list, "
+        "what lists, and make a list called something. It calls the lists "
+        "skill, the same code Mother's five list tools call. A list is one "
+        "object in the skill's Cloud Storage bucket, reached as autobot's "
+        'service account; "the list" and "the shopping list" are the kitchen '
+        "store's shopping list, kept on this machine. It never makes a list "
+        "it was not asked to make, and a sentence it does not know is "
+        "answered with the ones it does, not passed to Mother.",
+        uses_model=False,
+        sends_requests=True,
+        factory=_lists,
     ),
 )

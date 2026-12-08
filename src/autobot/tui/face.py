@@ -152,6 +152,7 @@ from autobot.tui.server_state import ServerNotice
 if TYPE_CHECKING:
     from autobot.agents.gemini import Model
     from autobot.agents.hearing import Hearing
+    from autobot.agents.lists_skill import ListsSkill
     from autobot.agents.response import Response
     from autobot.agents.speech import Speaker
     from autobot.agents.weather_api import Lookup
@@ -540,10 +541,14 @@ class Seams:
     # (IS-17). None where the face was given none: that tier is then skipped.
     embedder: Embedder | None = None
     # The tools a model may call, by name: each takes the call's arguments
-    # and answers its result as text. The NUC runs them (IS-21). None ships.
+    # and answers its result as text. The NUC runs them (IS-21). The
+    # application fills them from the tool registry (TK-3).
     tools: Mapping[str, Callable[[Mapping[str, Any]], str]] = field(
         default_factory=dict
     )
+    # The one lists skill of this process, made when first asked for: the
+    # same one the list tools call (TK-5). None where the face was given none.
+    lists: Callable[[], ListsSkill] | None = None
 
 
 class Experience(Protocol):
@@ -1076,7 +1081,7 @@ class FaceModel:
             hostname=services.hostname,
             clock=services.clock,
             marker=marker,
-            seams=services.seams(),
+            seams=services.seams(config),
         )
 
     # --- what the experience and the screen read -------------------------------

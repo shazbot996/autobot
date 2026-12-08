@@ -55,6 +55,23 @@ provenance:
   - run: schiele/0327
     at: 2026-12-08T18:48:10.704Z
     mode: revise
+  - written: schiele/build-the-tools-and-skills-and-the-lists-skill-plan
+    at: 2026-12-08T19:10:00Z
+    mode: apply
+steps:
+  total: 11
+  completed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]
+  status:
+    1: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    2: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    3: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    4: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    5: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    6: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    7: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    8: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    9: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
+    11: { state: "completed", written: "schiele/build-the-tools-and-skills-and-the-lists-skill-plan", at: "2026-12-08T19:10:00Z" }
 ---
 
 # Tools and skills — Implementation Plan

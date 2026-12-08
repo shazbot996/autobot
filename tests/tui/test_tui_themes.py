@@ -28,7 +28,7 @@ from autobot.tui.ui import Glyphs, Theme, theme_roles
 STANDARD_COLOURS = range(8)
 # The fewest rows at which the board draws its banner and the config file's
 # facts, the theme's name among them, above the grid (CM-3).
-HEADER_HEIGHT = 27
+HEADER_HEIGHT = 28
 
 
 def theme_in_file(path: Path) -> str:
@@ -445,6 +445,7 @@ SCREEN_KEYS: dict[str, list[Key]] = {
     "Live monitor": [*typed("Sam"), ENTER, -1, ESC],
     "Dataset": [-1, ESC],
     "Agent editor": [-1, ESC],
+    "Tools": [ENTER, -1, ESC, ESC],  # the first tool's view
     "Agent routing": [-1, ESC],
     "Word lists": [-1, ESC],
     "Reflexes, timing": [-1, ESC],
@@ -469,7 +470,7 @@ def every_screen_keys(back_on_the_board: Callable[[], None]) -> list[Key]:
 def test_every_screen_draws_in_every_theme_at_every_size(
     tmp_path: Path, theme: str | None, rows: int, cols: int
 ) -> None:
-    assert set(SCREEN_KEYS) == set(LABELS) and len(LABELS) == 17
+    assert set(SCREEN_KEYS) == set(LABELS) and len(LABELS) == 18
     harness = make_harness(
         tmp_path, [], rows=rows, cols=cols, theme=theme, hostname="nuc"
     )

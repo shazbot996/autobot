@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from autobot import __version__
+from autobot.agents.tools.registry import check_catalogue
 from autobot.config import (
     MODEL_GEMINI,
     MODEL_LOCAL,
@@ -103,8 +104,11 @@ from autobot.wakeword.script import Prompt, build_script
 if TYPE_CHECKING:
     from autobot.agents.gemini import Model
     from autobot.agents.hearing import Hearing
+    from autobot.agents.lists_store import ListStore
+    from autobot.agents.tools.registry import ToolContext
     from autobot.agents.weather_api import Lookup
     from autobot.embedding import Embedder
+    from autobot.kitchen.store import KitchenStore
     from autobot.server.client import ServerClient
     from autobot.server.watch import ServerWatch
     from autobot.wakeword.evaluate import KindScores, RealScores
@@ -251,6 +255,12 @@ class Services:
     # `[server] embedding_model` under the models root, loaded from that
     # path only, unless given; tests give a fake that loads no model.
     embedder: Embedder = field(default=None)  # type: ignore[assignment]
+    # The kitchen store, for the shopping list, and the lists' store (TK-7,
+    # TK-9): the store under `data/kitchen/` and the skill's bucket unless
+    # given; tests give fakes that touch no disk and no network.
+    kitchen: Callable[[], KitchenStore] | None = None
+    lists_store: ListStore | None = None
+    _tool_context: tuple[object, ToolContext] | None = field(default=None, repr=False)
 
     def connect_server(self, config: Config) -> ServerWatch:
         """The watcher of the inference server `[server]` names, built once.
@@ -292,8 +302,34 @@ class Services:
                 )
         return self.server_watch
 
-    def seams(self) -> Seams:
-        """What the agents reach the world through, for the face (`face.Seams`)."""
+    def tool_context(self, config: Config) -> ToolContext:
+        """What the tools are made with: one for the process, so one lists skill (TK-11).
+
+        It is made again when the catalogue, the skills or the Google Cloud
+        settings change, so an edit in the Tool editor holds at once; the
+        skill's count of its calls is a file and outlives it.
+        """
+        from autobot.agents.tools.registry import ToolContext
+
+        key = (config.tools, config.skills, config.gcp)
+        if self._tool_context is None or self._tool_context[0] != key:
+            context = ToolContext(
+                config=config,
+                repo=self.repo,
+                wall_clock=self.wall_clock,
+                connect=self.gcp_connect,
+                kitchen=self.kitchen,
+                lists_store=self.lists_store,
+            )
+            self._tool_context = (key, context)
+        return self._tool_context[1]
+
+    def seams(self, config: Config | None = None) -> Seams:
+        """What the agents reach the world through, for the face (`face.Seams`).
+
+        With the configuration, the tools of its catalogue are made from the
+        tool registry (TK-3); without one the face carries no tool.
+        """
         seams = Seams(
             wall_clock=self.wall_clock,
             launch=self.launch,
@@ -308,6 +344,12 @@ class Services:
         if self.server_client is not None:
             # The client's own registry, so that the face closes its requests.
             seams.in_flight = self.server_client.in_flight
+        if config is not None:
+            from autobot.agents.tools.registry import build_tools
+
+            context = self.tool_context(config)
+            seams.tools = build_tools(config, context)
+            seams.lists = context.lists
         return seams
 
     def __post_init__(self) -> None:
@@ -1347,7 +1389,9 @@ def main() -> int:
         return 1
     try:
         services = default_services()
-        services.store.load()
+        # A catalogue entry with no code is refused here, where the
+        # application builds its services, not in the loader (TK-3).
+        check_catalogue(services.store.load())
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 1

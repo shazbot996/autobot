@@ -128,17 +128,21 @@ ROLES = (
         "store a pasted value (GC-9)",
         ("secretmanager.versions.add",),
     ),
+    # One role on the bucket, in place of the object viewer and the object
+    # creator: a list is rewritten and removed, which those two cannot do
+    # (TK-10). The bucket has uniform bucket-level access, so the role's
+    # object-ACL permissions do nothing there.
     Role(
-        "roles/storage.objectViewer",
+        "roles/storage.objectAdmin",
         ON_BUCKET,
-        "list and read the objects in the bucket",
-        ("storage.objects.get", "storage.objects.list"),
-    ),
-    Role(
-        "roles/storage.objectCreator",
-        ON_BUCKET,
-        "write new objects to the bucket",
-        ("storage.objects.create",),
+        "list, read, write, rewrite and delete the objects in the bucket",
+        (
+            "storage.objects.get",
+            "storage.objects.list",
+            "storage.objects.create",
+            "storage.objects.delete",
+            "storage.objects.update",
+        ),
     ),
 )
 
@@ -249,5 +253,9 @@ def expected_secret(name: str) -> ExpectedSecret | None:
 
 
 def billed_apis(config: GcpConfig) -> tuple[str, ...]:
-    """The billed APIs an agent calls: each needs a cap (GC-10)."""
-    return (WEATHER_API, config.gemini_api)
+    """The billed APIs an agent calls: each needs a cap (GC-10).
+
+    Cloud Storage is one of them once a bucket is listed (TK-11).
+    """
+    apis = (WEATHER_API, config.gemini_api)
+    return (*apis, STORAGE_API) if config.buckets else apis

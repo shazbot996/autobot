@@ -16,7 +16,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -55,6 +55,8 @@ AGENT_INTRODUCE = "introduce"
 # no route is admitted, or asks for by name (IS-19, MO-1). She is Tier 2;
 # autobot's own voice, the reflexes and the commands are Tier 1 (MO-2).
 AGENT_MOTHER = "mother"
+# The lists skill's keyword door: a few fixed sentences, no model (TK-12).
+AGENT_LISTS = "lists"
 # What the core agent was named before it was Mother: refused, with a hint.
 _OLD_CORE_NAME = "core"
 ROUTE_AGENTS = (
@@ -65,6 +67,7 @@ ROUTE_AGENTS = (
     AGENT_CAMERA,
     AGENT_INTRODUCE,
     AGENT_MOTHER,
+    AGENT_LISTS,
 )
 # The mode the `forecast` rule hands the weather agent (AG-7).
 MODE_FORECAST = "forecast"
@@ -263,6 +266,9 @@ DEFAULT_ROUTES = (
     RouteConfig(command="camera", agent=AGENT_CAMERA),
     RouteConfig(command="cameras", agent=AGENT_CAMERA),
     RouteConfig(command="introduce", agent=AGENT_INTRODUCE),
+    # The lists agent's two commands stand before the echo's (TK-12).
+    RouteConfig(command="list", agent=AGENT_LISTS),
+    RouteConfig(command="lists", agent=AGENT_LISTS),
     RouteConfig(command="echo", agent=AGENT_ECHO),
 )
 
@@ -323,7 +329,21 @@ AGENT_SETTINGS: Mapping[str, tuple[str, ...]] = {
     AGENT_WEATHER: ("zip_code", "daily_limit", "minute_limit", "secret"),
     AGENT_CAMERA: ("folder", "commands"),
     AGENT_MOTHER: ("stays",),
+    AGENT_LISTS: ("skill",),
 }
+# The skills autobot has: the code behind a group of tools, written once
+# (TK-5). The lists skill is the first.
+SKILL_LISTS = "lists"
+# The shared settings a skill owns, kept once in its `[[skills]]` table
+# (TK-4). A key of one skill is refused on another, by name.
+SKILL_SETTINGS: Mapping[str, tuple[str, ...]] = {
+    SKILL_LISTS: ("bucket", "prefix", "daily_limit", "minute_limit"),
+}
+# The settings a tool owns, beyond the keys every `[[tools]]` entry has. The
+# five list tools own none: their settings are their skill's.
+TOOL_SETTINGS: Mapping[str, tuple[str, ...]] = {}
+# The keys of every `[[tools]]` table.
+_TOOL_KEYS = ("name", "description", "parameters", "skill")
 # How long an agent's answer stays on the screen after it has finished, in
 # seconds, when its definition does not say; and the most it may be set to.
 DEFAULT_LINGER_SECONDS = 3.0
@@ -364,12 +384,100 @@ class ParameterConfig:
 
 
 @dataclass(frozen=True)
-class ToolConfig:
-    """One tool an agent's model may call, run on the NUC: `[[agents.tools]]` (IS-21)."""
+class ToolEntry:
+    """One entry of the tool catalogue: one `[[tools]]` table (TK-4).
+
+    A tool is one named function an agent's model may call. The NUC runs it
+    (IS-21); its code is in the tool registry, not here.
+    """
 
     name: str
+    # Sent to the model as the tool's description.
     description: str = ""
     parameters: tuple[ParameterConfig, ...] = ()
+    # The skill the tool belongs to, a `[[skills]]` name; empty when none.
+    skill: str = ""
+    # The tool's own settings (`TOOL_SETTINGS`), by key.
+    settings: Mapping[str, ParameterValue] = field(default_factory=dict)
+
+
+# The lists skill's defaults (TK-11): a long conversation of tool rounds fits
+# in a day's count, and a loop is stopped within a minute.
+DEFAULT_LISTS_PREFIX = "lists/"
+DEFAULT_LISTS_DAILY_LIMIT = 500
+DEFAULT_LISTS_MINUTE_LIMIT = 30
+
+
+@dataclass(frozen=True)
+class SkillConfig:
+    """One skill's shared settings: one `[[skills]]` table (TK-4).
+
+    The settings a skill owns (`SKILL_SETTINGS`) keep their defaults on every
+    other skill, where they mean nothing.
+    """
+
+    # One of the keys of `SKILL_SETTINGS`.
+    name: str
+    # lists: the Cloud Storage bucket the lists are kept in, one of
+    # `[gcp] buckets`; empty until the owner sets it (TK-9).
+    bucket: str = ""
+    # lists: what every list object's name starts with.
+    prefix: str = DEFAULT_LISTS_PREFIX
+    # lists: the skill's own cap on its calls to Cloud Storage (TK-11).
+    daily_limit: int = DEFAULT_LISTS_DAILY_LIMIT
+    minute_limit: int = DEFAULT_LISTS_MINUTE_LIMIT
+
+
+def _list_tool(name: str, description: str, *slots: str) -> ToolEntry:
+    return ToolEntry(
+        name=name,
+        description=description,
+        parameters=tuple(ParameterConfig(name=slot, required=True) for slot in slots),
+        skill=SKILL_LISTS,
+    )
+
+
+# The five tools of the lists skill (TK-7).
+TOOL_LIST_LISTS = "list_lists"
+TOOL_CREATE_LIST = "create_list"
+TOOL_ADD_ITEM = "add_item"
+TOOL_REMOVE_ITEM = "remove_item"
+TOOL_READ_LIST = "read_list"
+LISTS_TOOLS = (
+    TOOL_LIST_LISTS,
+    TOOL_CREATE_LIST,
+    TOOL_ADD_ITEM,
+    TOOL_REMOVE_ITEM,
+    TOOL_READ_LIST,
+)
+# The catalogue entries used for any tool the file does not define.
+DEFAULT_TOOLS = (
+    _list_tool(TOOL_LIST_LISTS, "Gives the names of every list the owner keeps."),
+    _list_tool(
+        TOOL_CREATE_LIST,
+        "Makes a new, empty list. Refuses a name that already exists.",
+        "name",
+    ),
+    _list_tool(
+        TOOL_ADD_ITEM,
+        "Adds an item to a list that exists. Refuses a list that does not exist.",
+        "list",
+        "item",
+    ),
+    _list_tool(
+        TOOL_REMOVE_ITEM,
+        "Removes an item from a list, and says so when it was not there.",
+        "list",
+        "item",
+    ),
+    _list_tool(
+        TOOL_READ_LIST,
+        "Gives the items of a list, in the order they were added.",
+        "list",
+    ),
+)
+# The settings used for any skill the file does not define.
+DEFAULT_SKILLS = (SkillConfig(name=SKILL_LISTS),)
 
 
 @dataclass(frozen=True)
@@ -399,8 +507,9 @@ class AgentConfig:
     fallback: tuple[str, ...] = ()
     # The named slots a route fills for the agent (IS-18).
     parameters: tuple[ParameterConfig, ...] = ()
-    # The tools its model may call; the NUC runs them (IS-21).
-    tools: tuple[ToolConfig, ...] = ()
+    # The tools its model may call, by their names in the `[[tools]]`
+    # catalogue; the NUC runs them (IS-21, TK-4).
+    tools: tuple[str, ...] = ()
     # The pages the agent may show in the deck's projection: `https` URLs on
     # the house's own network, and no others (DK-32).
     pages: tuple[str, ...] = ()
@@ -423,6 +532,8 @@ class AgentConfig:
     folder: str = "assistant"
     # camera: the local commands, one a line, started in order.
     commands: str = ""
+    # lists: the skill the agent is the keyword door of, a `[[skills]]` name.
+    skill: str = ""
 
 
 # The question agent's prompt: it asks for the two parts of AG-4 in the shape
@@ -462,6 +573,13 @@ narrative is the summary and the content is the detail.
 Stay level and plain. Use no catchphrases and make no references to films.
 When a question needs more knowledge or reasoning than you have, hand it to
 one of the agents you are given, with the question that agent should get.
+You keep the owner's lists with the tools you are given. When the owner asks
+you to keep or manage a list, ask which list, unless a list was already
+named. Then call list_lists. A name that matches an existing list is
+managed with add_item, remove_item and read_list. A name that matches no
+list is made with create_list first. When the name is close to an existing
+one but not the same, or you cannot tell, ask before you act. When asked
+which lists there are, call list_lists and say them.
 """
 # What the core agent says when neither the server nor Gemini can answer.
 CORE_AWAY_LINE = "the server is away"
@@ -530,8 +648,20 @@ DEFAULT_AGENTS = (
         voice=PERSONA_MOTHER,
         model=MODEL_LOCAL,
         fallback=(MODEL_GEMINI, CORE_AWAY_LINE),
+        # The five tools of the lists skill (TK-13).
+        tools=LISTS_TOOLS,
         # She stays until the owner goes home or cancels.
         stays=True,
+    ),
+    AgentConfig(
+        name=AGENT_LISTS,
+        description=(
+            "Keeps your lists: add to one, remove from one, read one, say "
+            "which lists there are, or make a new one."
+        ),
+        skill=SKILL_LISTS,
+        # A list that was read stays a while.
+        linger_seconds=5.0,
     ),
 )
 
@@ -747,6 +877,12 @@ class Config:
     # The agents' definitions: the file's, in its order, then the default of
     # every agent it does not define.
     agents: tuple[AgentConfig, ...] = DEFAULT_AGENTS
+    # The tool catalogue: the file's `[[tools]]`, in its order, then the
+    # default of every tool it does not define (TK-4).
+    tools: tuple[ToolEntry, ...] = DEFAULT_TOOLS
+    # The skills' shared settings: the file's `[[skills]]`, then the default
+    # of every skill it does not define (TK-4).
+    skills: tuple[SkillConfig, ...] = DEFAULT_SKILLS
     words: WordsConfig = WordsConfig()
     server: ServerConfig = ServerConfig()
     # The reflexes, in the file's order (EC-6).
@@ -763,6 +899,20 @@ class Config:
         for definition in self.agents:
             if definition.name == name:
                 return definition
+        raise KeyError(name)
+
+    def tool(self, name: str) -> ToolEntry:
+        """The catalogue entry of the tool `name`; KeyError when there is none."""
+        for entry in self.tools:
+            if entry.name == name:
+                return entry
+        raise KeyError(name)
+
+    def skill(self, name: str) -> SkillConfig:
+        """The settings of the skill `name`; KeyError when there is none."""
+        for entry in self.skills:
+            if entry.name == name:
+                return entry
         raise KeyError(name)
 
     def device(self, mac: str) -> DeviceConfig | None:
@@ -834,6 +984,8 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
             "routes",
             "gcp",
             "agents",
+            "tools",
+            "skills",
             "words",
             "server",
             "reflexes",
@@ -899,6 +1051,9 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
 
     routes = _routes(data)
     deck = _deck(data)
+    gcp = _gcp(data)
+    skills = _skills(data, gcp.buckets)
+    tools = _catalogue(data, skills)
     return Config(
         host=host,
         audio=audio,
@@ -908,8 +1063,10 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
         timing=_timing(data),
         tui=TuiConfig(theme=theme),
         routes=routes,
-        gcp=_gcp(data),
-        agents=_agents(data, voices, deck.hostnames),
+        gcp=gcp,
+        agents=_agents(data, voices, deck.hostnames, tools, skills),
+        tools=tools,
+        skills=skills,
         words=_words(data),
         server=_server(data),
         reflexes=_reflexes(data, routes),
@@ -1266,6 +1423,8 @@ def _agents(
     data: Mapping[str, object],
     voices: VoicesConfig | None = None,
     hostnames: Sequence[str] = DEFAULT_DECK_HOSTNAMES,
+    catalogue: Sequence[ToolEntry] = DEFAULT_TOOLS,
+    skills: Sequence[SkillConfig] = DEFAULT_SKILLS,
 ) -> tuple[AgentConfig, ...]:
     """The `[[agents]]` entries, then the default of every agent not among them."""
     raw = data.get("agents", [])
@@ -1336,7 +1495,7 @@ def _agents(
                     if "parameters" in item
                     else default.parameters
                 ),
-                tools=_tools(item, where, default.tools),
+                tools=_agent_tools(item, name, default.tools, catalogue),
                 pages=_pages(item, where, default.pages, hostnames),
                 linger_seconds=_linger(item, where, default.linger_seconds),
                 stays=_bool(item, where, "stays", default=default.stays),
@@ -1352,13 +1511,18 @@ def _agents(
                     item, where, "folder", default=default.folder, non_empty=True
                 ).strip(),
                 commands=_str(item, where, "commands", default=default.commands),
+                skill=_skill_of(item, where, default.skill, skills),
             )
         )
     named = {entry.name for entry in entries}
-    return (
+    agents = (
         *entries,
         *(definition for definition in DEFAULT_AGENTS if definition.name not in named),
     )
+    # A default definition names catalogue tools too: they must be there.
+    for agent in agents:
+        _in_catalogue(agent.name, agent.tools, catalogue)
+    return agents
 
 
 def _linger(item: Mapping[str, object], where: str, default: float) -> float:
@@ -1451,43 +1615,180 @@ def _of_type(value: object, kind: str) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _tools(
-    item: Mapping[str, object], where: str, default: tuple[ToolConfig, ...]
-) -> tuple[ToolConfig, ...]:
-    """An agent's `[[agents.tools]]` (IS-21); its default when absent."""
+def _in_catalogue(
+    agent: str, tools: Sequence[str], catalogue: Sequence[ToolEntry]
+) -> None:
+    """Refuse a tool name the catalogue does not hold, naming the agent and the tool."""
+    known = {entry.name for entry in catalogue}
+    for tool in tools:
+        if tool not in known:
+            raise ConfigError(
+                f"agent {agent!r}: tool {tool!r} is not in the [[tools]] catalogue"
+            )
+
+
+def _agent_tools(
+    item: Mapping[str, object],
+    agent: str,
+    default: tuple[str, ...],
+    catalogue: Sequence[ToolEntry],
+) -> tuple[str, ...]:
+    """An agent's `tools`: names from the catalogue (TK-4); its default when absent."""
     if "tools" not in item:
         return default
     raw = item["tools"]
     if not isinstance(raw, list):
-        raise ConfigError(f"[{where}] [[agents.tools]] must be one or more tables")
-    entries: list[ToolConfig] = []
-    for number, tool in enumerate(raw, start=1):
-        at = f"{where} tools #{number}"
-        if not isinstance(tool, dict):
+        raise ConfigError(f"agent {agent!r}: tools must be a list of tool names")
+    names: list[str] = []
+    for entry in raw:
+        if isinstance(entry, dict):
+            # The old nested table: the tool is declared once, in the catalogue.
+            tool = str(entry.get("name", "")).strip() or "?"
             raise ConfigError(
-                f"[{where}] [[agents.tools]] entry #{number} must be a table"
+                f"agent {agent!r}: [[agents.tools]] is no longer read; "
+                f"move tool {tool!r} to [[tools]]"
             )
-        _reject_unknown(tool, at, ("name", "description", "parameters"))
-        name = _str(tool, at, "name", non_empty=True).strip()
-        if not _SLOT_NAME.fullmatch(name):
+        if not isinstance(entry, str) or not entry.strip():
+            raise ConfigError(f"agent {agent!r}: tools must be a list of tool names")
+        name = entry.strip()
+        if name in names:
+            raise ConfigError(f"agent {agent!r}: tool {name!r} is named more than once")
+        names.append(name)
+    _in_catalogue(agent, names, catalogue)
+    return tuple(names)
+
+
+def _skill_of(
+    item: Mapping[str, object],
+    where: str,
+    default: str,
+    skills: Sequence[SkillConfig],
+) -> str:
+    """The skill an agent is the door of (TK-12): a `[[skills]]` name."""
+    skill = _str(item, where, "skill", default=default).strip()
+    if skill and skill not in {entry.name for entry in skills}:
+        raise ConfigError(f"[{where}] skill = {skill!r} is not a skill of [[skills]]")
+    return skill
+
+
+def _skills(
+    data: Mapping[str, object], buckets: Sequence[str]
+) -> tuple[SkillConfig, ...]:
+    """The `[[skills]]` entries, then the default of every skill not among them (TK-4)."""
+    raw = data.get("skills", [])
+    if not isinstance(raw, list):
+        raise ConfigError("[[skills]] must be one or more tables")
+    defaults = {skill.name: skill for skill in DEFAULT_SKILLS}
+    owned = {key for keys in SKILL_SETTINGS.values() for key in keys}
+    entries: list[SkillConfig] = []
+    for number, item in enumerate(raw, start=1):
+        where = f"skills #{number}"
+        if not isinstance(item, dict):
+            raise ConfigError(f"[[skills]] entry #{number} must be a table")
+        name = _str(item, where, "name", non_empty=True).strip()
+        if name not in SKILL_SETTINGS:
             raise ConfigError(
-                f"[{at}] name = {name!r} is not valid: a name is lower-case "
-                "letters, digits and underscores"
+                f"[{where}] name = {name!r} is not one of: {', '.join(SKILL_SETTINGS)}"
             )
         if any(entry.name == name for entry in entries):
+            raise ConfigError(f"[[skills]] skill {name!r} is defined more than once")
+        foreign = sorted(set(item) & owned - set(SKILL_SETTINGS[name]))
+        if foreign:
             raise ConfigError(
-                f"[{where}] [[agents.tools]] {name!r} is defined more than once"
+                f"[{where}] {foreign[0]} is not a setting of the {name} skill"
+            )
+        _reject_unknown(item, where, ("name", *owned))
+        default = defaults[name]
+        bucket = _str(item, where, "bucket", default=default.bucket).strip()
+        if bucket and bucket not in buckets:
+            raise ConfigError(
+                f"[{where}] bucket = {bucket!r} is not one of [gcp] buckets"
+            )
+        prefix = _str(item, where, "prefix", default=default.prefix).strip()
+        if prefix.startswith("/") or any(c.isspace() for c in prefix):
+            raise ConfigError(
+                f"[{where}] prefix = {prefix!r} is not valid: an object name's "
+                "start, with no spaces and no leading slash"
             )
         entries.append(
-            ToolConfig(
+            SkillConfig(
                 name=name,
-                description=_str(tool, at, "description", default="").strip(),
-                parameters=_parameters(
-                    tool.get("parameters", []), at, "agents.tools.parameters"
+                bucket=bucket,
+                prefix=prefix,
+                daily_limit=_positive_int(
+                    item, where, "daily_limit", default=default.daily_limit
+                ),
+                minute_limit=_positive_int(
+                    item, where, "minute_limit", default=default.minute_limit
                 ),
             )
         )
-    return tuple(entries)
+    named = {entry.name for entry in entries}
+    return (*entries, *(skill for skill in DEFAULT_SKILLS if skill.name not in named))
+
+
+def _catalogue(
+    data: Mapping[str, object], skills: Sequence[SkillConfig]
+) -> tuple[ToolEntry, ...]:
+    """The `[[tools]]` entries, then the default of every tool not among them (TK-4)."""
+    raw = data.get("tools", [])
+    if not isinstance(raw, list):
+        raise ConfigError("[[tools]] must be one or more tables")
+    defaults = {tool.name: tool for tool in DEFAULT_TOOLS}
+    known_skills = {skill.name for skill in skills}
+    owned = {key for keys in TOOL_SETTINGS.values() for key in keys}
+    entries: list[ToolEntry] = []
+    for number, item in enumerate(raw, start=1):
+        where = f"tools #{number}"
+        if not isinstance(item, dict):
+            raise ConfigError(f"[[tools]] entry #{number} must be a table")
+        name = _str(item, where, "name", non_empty=True).strip()
+        if not _SLOT_NAME.fullmatch(name):
+            raise ConfigError(
+                f"[{where}] name = {name!r} is not valid: a name is lower-case "
+                "letters, digits and underscores"
+            )
+        if any(entry.name == name for entry in entries):
+            raise ConfigError(f"[[tools]] tool {name!r} is defined more than once")
+        own = TOOL_SETTINGS.get(name, ())
+        foreign = sorted(set(item) & owned - set(own))
+        if foreign:
+            raise ConfigError(
+                f"[{where}] {foreign[0]} is not a setting of the {name} tool"
+            )
+        _reject_unknown(item, where, (*_TOOL_KEYS, *own))
+        default = defaults.get(name, ToolEntry(name=name))
+        skill = _str(item, where, "skill", default=default.skill).strip()
+        if skill and skill not in known_skills:
+            raise ConfigError(
+                f"[{where}] skill = {skill!r} is not a skill of [[skills]]"
+            )
+        settings: dict[str, ParameterValue] = {}
+        for key in own:
+            value = item.get(key)
+            if isinstance(value, str | int | float | bool):
+                settings[key] = value
+            elif value is not None:
+                raise ConfigError(
+                    f"[{where}] {key} must be text, a number or true or false"
+                )
+        entries.append(
+            ToolEntry(
+                name=name,
+                description=_str(
+                    item, where, "description", default=default.description
+                ).strip(),
+                parameters=(
+                    _parameters(item["parameters"], where, "tools.parameters")
+                    if "parameters" in item
+                    else default.parameters
+                ),
+                skill=skill,
+                settings=settings,
+            )
+        )
+    named = {entry.name for entry in entries}
+    return (*entries, *(tool for tool in DEFAULT_TOOLS if tool.name not in named))
 
 
 # The `[server]` keys that are a number of seconds above zero.

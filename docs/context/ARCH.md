@@ -16,6 +16,9 @@ provenance:
   - written: schiele/build-the-configuration-board-plan
     at: 2026-11-30T01:50:06Z
     mode: revise
+  - written: schiele/build-the-kitchen-store-plan
+    at: 2026-12-08T18:10:59Z
+    mode: revise
 ---
 
 # autobot — Architecture
@@ -108,9 +111,10 @@ The studio is built and its tests pass, and it has been run on the NUC with scra
 - **Local store.** Where wake phrase configuration, routing rules, agent definitions and agent memory live on the local machine. The built parts are:
   - `config/autobot.toml`, the one configuration file, which also holds the `[[routes]]` rules and the `[gcp]` table;
   - `models/`, the model files;
-  - `data/voice/`, the voice dataset.
+  - `data/voice/`, the voice dataset;
+  - `data/kitchen/`, the kitchen store: the household, its people, the ingredients, the recipes, the pantry and the weeks, one versioned JSON file per collection, with a journal (KS-1 to KS-4). It is the first agent memory kept. The package `src/autobot/kitchen/` holds its domain model, the store, the derived views, the operations and the command line `python -m autobot.kitchen`, and does no drawing, no network and no model (KS-27). Nothing calls it yet but that command line.
 
-  Neither `models/` nor `data/` is committed, and the recordings never leave the NUC. The service account's key sits under the git-ignored `secrets/`. The form of the rest is not yet decided; see `SCHEMA.md`.
+  Neither `models/` nor `data/` is committed, and neither the recordings nor the kitchen store leave the NUC. The service account's key sits under the git-ignored `secrets/`. The form of the rest is not yet decided; see `SCHEMA.md`.
 - **Gemini agents (external). Not built.** The Gemini models in the owner's Google Cloud project that the ADK calls for agent reasoning: Vertex AI in `[gcp] region`, model `[gcp] gemini_model`, called as the service account. The Google Cloud project is the only part that is not local. Today it is reached only by the Google Cloud screen's checks and by the store of a pasted secret.
 - **Make (runtime control layer). Built.** A bare `make` prints a summary of every target. `make launch` is the only front-end target. The targets are:
   - `make up`, `make down`, `make status` and `make logs`, which run `python -m autobot.listener.control`;
@@ -119,7 +123,8 @@ The studio is built and its tests pass, and it has been run on the NUC with scra
   - `make test`, `make lint` and `make typecheck`, the checks;
   - `make setup`, which creates the environment;
   - `make fetch-models`, which downloads the published model files into `models/` and is the only target that downloads;
-  - `make train-wakeword`, which trains a wake-word candidate.
+  - `make train-wakeword`, which trains a wake-word candidate;
+  - `make kitchen-import`, `make kitchen-export` and `make kitchen-status`, which run `python -m autobot.kitchen`.
 
 No wall UI, web interface or PWA is a part. The intake described a voice-driven screen on the wall; ADR 0006 withdrew it, and what the application shows, it shows in the terminal user interface.
 
@@ -203,6 +208,7 @@ Either way the listener's output goes to `run/listener.log`. The unit is rendere
    - **`snapshot`.** `snapshot --stretch ID` and `snapshot --buffer` are how the live monitor gets audio out of the listener. The command writes `run/snapshot.request`, signals the listener with `SIGUSR1`, and waits up to five seconds for `run/snapshot.wav`, or for the listener's one-line reason in `run/snapshot.error`.
    - **`hold`.** `hold --seconds S` is how the face keeps the listener from hearing what it plays. The command writes the request as a file of its own in `run/listener.requests/`, signals the listener with `SIGUSR2`, and waits up to five seconds for the listener to take it, which it does by removing the file. `session keep` and `session close` go the same way (`SCHEMA.md`, "Request hand-off").
 10. **Google Cloud**: autobot and Google Cloud meet only through the `GoogleCloud` protocol in `src/autobot/gcp/client.py`. `connect` is the only way to get one, and it gives one only as the service account `[gcp] service_account`, through its key at `[gcp] credentials_file`. Every check, the model list and the store of a secret go through it, which is why they are tested against the fake in `tests/gcp/gcp_fakes.py`. What changes the project crosses this seam only as text: the `gcloud` commands of `src/autobot/gcp/commands.py`, which the owner runs. Governed by [autobot-google-cloud-configuration-screen-SPEC.md](../specs/active/autobot-google-cloud-configuration-screen-SPEC.md).
+11. **Kitchen store**: the `KitchenStore` protocol in `src/autobot/kitchen/store.py` and the operations of `src/autobot/kitchen/operations.py`. `FileKitchenStore` keeps the files under `data/kitchen/`, and the in-memory fake in `tests/kitchen/kitchen_fakes.py` serves the tests. The operations are the only way anything changes the store: each takes a store, the asker and a clock, and makes at most one write and one journal line, or refuses with one line. They are to be called from the daemon, the one long-running writer (KS-6), with the kitchen skill and the kitchen pages as its callers once built; today only `python -m autobot.kitchen import` calls one, and it refuses while the daemon runs. Governed by [the-kitchen-store-household-recipes-pantry-and-the-week-on-the-nuc-SPEC.md](../specs/active/the-kitchen-store-household-recipes-pantry-and-the-week-on-the-nuc-SPEC.md).
 
 The wall UI seam of earlier versions of this document is withdrawn with the part (ADR 0006).
 

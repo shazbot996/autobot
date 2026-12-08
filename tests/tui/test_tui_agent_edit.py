@@ -12,11 +12,11 @@ from autobot.config import (
     Config,
     ConfigError,
     ParameterConfig,
-    ToolConfig,
     parse_config,
 )
 from autobot.tui.agent_edit import (
     CHOICE,
+    CHOICES,
     COMMANDS_NOTE,
     LIST,
     MULTI_LINE,
@@ -34,7 +34,6 @@ from autobot.tui.agent_edit import (
     parameters_text,
     split_list,
     table_index,
-    tools_text,
     zip_code_complaint,
 )
 from autobot.tui.config_edit import Change, apply_changes
@@ -78,7 +77,7 @@ def test_the_selection_walks_from_the_root_along_the_agents_and_back() -> None:
     walked = [selection.current.name]
     selection.down()
     walked.append(selection.current.name)
-    for _ in range(5):
+    for _ in range(6):
         selection.right()
         walked.append(selection.current.name)
     selection.up()
@@ -90,6 +89,7 @@ def test_the_selection_walks_from_the_root_along_the_agents_and_back() -> None:
         "time",
         "camera",
         "introduce",
+        "lists",
         "echo",
         "autobot",
     ]
@@ -432,28 +432,86 @@ def test_the_fallback_is_typed_on_one_line_and_written_as_a_list() -> None:
     assert split_list(" a ;; b c ;") == ["a", "b c"]
 
 
-def test_the_parameters_and_tools_are_shown_and_edited_in_the_file() -> None:
+def test_the_parameters_are_shown_and_edited_in_the_file() -> None:
     slots = (
         ParameterConfig(name="day", values=("today", "tomorrow")),
         ParameterConfig(name="minutes", type="integer", required=True),
     )
-    tools = (
-        ToolConfig(name="set_timer", parameters=slots[1:]),
-        ToolConfig(name="stop_timer"),
-    )
-    definition = AgentConfig(name="weather", parameters=slots, tools=tools)
+    definition = AgentConfig(name="weather", parameters=slots)
     rows = {row.label: row for row in fields(AGENTS["weather"], definition, 2)}
     assert rows["Parameters"].kind == READ_ONLY and not rows["Parameters"].editable
     assert rows["Parameters"].text == (
         "day (string: today, tomorrow); minutes (integer)*"
     )
-    assert rows["Tools"].text == "set_timer(minutes (integer)*); stop_timer"
     assert rows["Parameters"].hint == (
         "edited in config/autobot.toml, as [[agents.parameters]] tables"
     )
-    assert "[[agents.tools]]" in rows["Tools"].hint
-    assert parameters_text(()) == "(none)" and tools_text(()) == "(none)"
+    assert parameters_text(()) == "(none)"
     assert field("time", "Parameters").text == "(none)"
+
+
+# --- the tools: a multiple choice among the catalogue's names (TK-15) -----------
+
+CATALOGUE = ("list_lists", "create_list", "add_item", "remove_item", "read_list")
+
+
+def tools_field(*carried: str, index: int = 2) -> Field:
+    definition = AgentConfig(name="weather", tools=carried)
+    rows = fields(AGENTS["weather"], definition, index, catalogue=CATALOGUE)
+    return next(row for row in rows if row.label == "Tools")
+
+
+def test_an_agents_tools_are_a_multiple_choice_among_the_catalogue() -> None:
+    tools = tools_field("add_item", "read_list")
+    assert (tools.kind, tools.key, tools.editable) == (CHOICES, "tools", True)
+    assert tools.choices == CATALOGUE
+    assert tools.chosen == ("add_item", "read_list")
+    assert tools.shown == "add_item, read_list"
+    assert tools.hint == (
+        "Enter chooses [[agents]] tools among the catalogue's, written at once"
+    )
+    # The old nested tables are gone, and so is their hint.
+    assert "[[agents.tools]]" not in tools.hint and not tools.note
+    # An agent that carries none says so, and still offers the catalogue.
+    none = tools_field()
+    assert none.chosen == () and none.shown == "(none)"
+    assert none.choices == CATALOGUE
+
+
+def test_a_tool_is_taken_or_left_and_written_as_a_list_of_names() -> None:
+    tools = tools_field("add_item", "read_list", index=6)
+    # One it does not carry is taken, and goes last.
+    assert tools.toggled("list_lists") == ["add_item", "read_list", "list_lists"]
+    # One it carries is left.
+    assert tools.toggled("add_item") == ["read_list"]
+    assert tools.change("add_item; read_list; list_lists") == Change(
+        "agents", "tools", ["add_item", "read_list", "list_lists"], 6
+    )
+    assert tools.change("") == Change("agents", "tools", [], 6)
+    # A name is written once, and only a name of the catalogue is written.
+    assert tools.change("add_item; add_item").value == ["add_item"]
+    with pytest.raises(ValueError, match="set_timer is not one of the choices"):
+        tools.change("set_timer")
+
+
+def test_the_choice_is_written_to_that_agents_table_only() -> None:
+    text = CONFIG_TEXT + AGENTS_TEXT
+    index = table_index(text, "question")
+    assert index == 1
+    definition = config().agent("question")
+    rows = fields(AGENTS["question"], definition, index, catalogue=CATALOGUE)
+    tools = next(row for row in rows if row.label == "Tools")
+    assert tools.chosen == ()
+    written = apply_changes(text, [tools.change("; ".join(tools.toggled("add_item")))])
+    after = tomllib.loads(written)
+    assert after["agents"][1] == {"name": "question", "tools": ["add_item"]}
+    assert after["agents"][0] == {"name": "echo"}
+    assert after["agents"][2] == {"name": "weather", "zip_code": "43004"}
+    assert "tools" not in after
+    assert parse_config(after).agent("question").tools == ("add_item",)
+    # A name the catalogue does not hold is refused when the file is parsed.
+    with pytest.raises(ConfigError, match="not in the \\[\\[tools\\]\\] catalogue"):
+        apply_changes(text, [Change("agents", "tools", ["set_timer"], index)])
 
 
 # --- the voice: a choice among the personas (MO-6) -------------------------------

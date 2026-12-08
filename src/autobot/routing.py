@@ -29,6 +29,7 @@ from autobot.config import (
     AGENT_CAMERA,
     AGENT_ECHO,
     AGENT_INTRODUCE,
+    AGENT_LISTS,
     AGENT_MOTHER,
     AGENT_QUESTION,
     AGENT_TIME,
@@ -45,6 +46,7 @@ AGENT_NOTES = {
     AGENT_CAMERA: "opens the camera application in Firefox on the NUC",
     AGENT_INTRODUCE: "says who autobot is and how he works",
     AGENT_MOTHER: "Mother talks with you, by name or when no command matches",
+    AGENT_LISTS: "adds to a list, removes from one, reads one, or makes one",
 }
 
 _APOSTROPHES = re.compile(r"['’]")

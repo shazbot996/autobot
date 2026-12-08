@@ -48,6 +48,8 @@ CANDIDATE = "Candidate"
 LIVE_MONITOR = "Live monitor"
 DATASET = "Dataset"
 AGENT_EDITOR = "Agent editor"
+# The Tool editor (TK-14).
+TOOLS = "Tools"
 AGENT_ROUTING = "Agent routing"
 WORD_LISTS = "Word lists"
 REFLEXES = "Reflexes, timing"
@@ -80,7 +82,7 @@ LAYOUT = (
         4,
         "Agents",
         "Work after the wake",
-        (AGENT_EDITOR, AGENT_ROUTING, WORD_LISTS, REFLEXES),
+        (AGENT_EDITOR, TOOLS, AGENT_ROUTING, WORD_LISTS, REFLEXES),
     ),
     PanelSpec(
         5,

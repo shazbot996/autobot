@@ -11,8 +11,10 @@ text, then its definition as a list of fields (`autobot.tui.agent_edit`).
 Enter on a field changes it: a line of text is typed into a prompt, the
 listening setting is turned on or off (AG-15),
 and a prompt, the introduce script or the camera's commands are edited in a
-text area inside the panel, which Esc closes and saves. Every change is
-written at once to the agent's `[[agents]]` table in `config/autobot.toml`.
+text area inside the panel, which Esc closes and saves. Its tools are chosen
+among the names of the `[[tools]]` catalogue, each taken or left with Enter
+(TK-15). Every change is written at once to the agent's `[[agents]]` table
+in `config/autobot.toml`.
 
 The weather agent's API key is the exception (AG-6): it is pasted into a
 masked field and sent to Secret Manager through the service account, as on
@@ -33,7 +35,9 @@ from autobot.gcp.client import GcpError
 from autobot.gcp.secrets import store_secret
 from autobot.tui.agent_edit import (
     CHOICE,
+    CHOICES,
     LIST,
+    LIST_SEPARATOR,
     MULTI_LINE,
     SECRET,
     TEXT,
@@ -53,6 +57,9 @@ ROOT_LINE = "The root is the wake phrase: the Wake phrase screen edits it"
 
 # The rows under the tree that say what the selected node is.
 INFO_ROWS = 4
+# The marks of a tool the agent carries and of one it does not, in the choice.
+TAKEN = "[x]"
+LEFT = "[ ]"
 # The column the fields' values start at, after the pointer and the label.
 LABEL_WIDTH = 25
 
@@ -212,7 +219,7 @@ class AgentView(View):
     help_lines = (
         "Up, Down       move between the fields",
         "Enter          change the field: type it, turn it on or off,",
-        "               open its text, or paste the API key",
+        "               open its text, choose its tools, or paste the key",
         "Esc            in an open text, close it and save what changed",
         "",
         "Every change is written to config/autobot.toml at once.",
@@ -255,7 +262,12 @@ class AgentView(View):
             if found is not None:
                 index = found
         self.fields = fields(
-            self.agent, definition, index, config.routes, config.voices.names
+            self.agent,
+            definition,
+            index,
+            config.routes,
+            config.voices.names,
+            tuple(entry.name for entry in config.tools),
         )
         self.cursor = min(self.cursor, len(self.fields) - 1)
 
@@ -297,6 +309,8 @@ class AgentView(View):
         elif field.kind in (TOGGLE, CHOICE):
             # A toggle is flipped, and a choice takes its next value (MO-6).
             self.save(field.change())
+        elif field.kind == CHOICES:
+            self.choose(field.label)
         elif field.kind == MULTI_LINE:
             self.editing = field
             self.area.open(field.text)
@@ -305,6 +319,36 @@ class AgentView(View):
             self.paste_key(field)
         else:
             app.say(f"{field.label}: {field.hint}")
+
+    def choose(self, label: str) -> None:
+        """Take or leave each of a multiple choice's values; every Enter is written at once.
+
+        The choice stays open, on the value last changed, until Esc closes it.
+        """
+        app = self.app
+        at = 0
+        while True:
+            field = next(field for field in self.fields if field.label == label)
+            if not field.choices:
+                app.error(f"{label}: the [[tools]] catalogue holds nothing to choose")
+                return
+            held = field.chosen
+            options = [
+                f"{TAKEN if choice in held else LEFT} {choice}"
+                for choice in field.choices
+            ]
+            picked = app.pick(
+                f"{self.name}: {label}",
+                options,
+                at,
+                "Enter takes or leaves one; Esc closes",
+            )
+            if picked is None:
+                return
+            at = picked
+            names = field.toggled(field.choices[picked])
+            if not self.save(field.change(f"{LIST_SEPARATOR} ".join(names))):
+                return
 
     def paste_key(self, field: Field) -> None:
         """Paste the API key into a masked field and store it in Secret Manager (AG-6)."""

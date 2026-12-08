@@ -127,6 +127,13 @@ def open_agent_editor(app: App) -> None:
     app.push(AgentTreeScreen(app))
 
 
+def open_tools(app: App) -> None:
+    """Open the Tool editor's list; its module is loaded when it is first opened."""
+    from autobot.tui.screens.tools import ToolsScreen
+
+    app.push(ToolsScreen(app))
+
+
 def open_word_lists(app: App) -> None:
     from autobot.tui.screens.agent_words import WordListsScreen
 
@@ -248,6 +255,11 @@ class MainMenu(View):
                 board.AGENT_EDITOR,
                 lambda: open_agent_editor(app),
                 "The agents on their tree: walk it with the arrows, Enter edits one",
+            ),
+            MenuItem(
+                board.TOOLS,
+                lambda: open_tools(app),
+                "The tools an agent's model may call: edit one, or try it",
             ),
             MenuItem(
                 board.AGENT_ROUTING,

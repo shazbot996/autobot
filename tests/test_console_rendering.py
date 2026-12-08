@@ -43,7 +43,7 @@ def test_the_core_agents_tools_are_the_nucs() -> None:
     core = nuc_config.read(SHIPPED).agent(nuc_config.AGENT_MOTHER)
     assert core is not None
     assert [tool.to_json() for tool in render.core_tools(core)] == [
-        tool.to_json() for tool in tools_of(config.agent(AGENT_MOTHER))
+        tool.to_json() for tool in tools_of(config.agent(AGENT_MOTHER), config)
     ]
 
 

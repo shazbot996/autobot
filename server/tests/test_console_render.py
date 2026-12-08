@@ -47,15 +47,19 @@ You are autobot.
 Be brief.
 
 """
+tools = ["set_timer", "not_in_the_catalogue"]
 
-[[agents.tools]]
+[[tools]]
 name = "set_timer"
 description = "Starts a timer."
 
-[[agents.tools.parameters]]
+[[tools.parameters]]
 name = "minutes"
 type = "integer"
 required = true
+
+[[tools]]
+name = "unused"
 
 [[routes]]
 command = "weather"

@@ -710,6 +710,51 @@ NOT_USED_YET = (
 )
 
 
+def _bucket_findings(
+    config: GcpConfig, cloud: GoogleCloud, bucket: str
+) -> tuple[list[Finding], bool]:
+    """A bucket's region and access setting, and whether it has to be made again.
+
+    The role autobot holds on the bucket covers its objects, not the bucket's
+    own settings. When Google Cloud refuses to show them, that is noted and
+    does not fail the step: the owner sees them with the read-only command.
+    """
+    try:
+        info = cloud.bucket_info(bucket)
+    except GcpError as error:
+        if " answered 403:" not in str(error):
+            raise
+        return [
+            Finding(
+                f"unseen   the region and the access setting of {bucket} are not "
+                f"the account's to read: {cmd.describe_bucket(config, bucket).text}",
+                "warning",
+            )
+        ], False
+    if info is None:
+        return [Finding(f"missing  the bucket {bucket} does not exist", BAD)], True
+    findings: list[Finding] = []
+    if info.location.casefold() == config.region.casefold():
+        findings.append(Finding(f"ready    {bucket} is in {config.region}", OK))
+    else:
+        findings.append(
+            Finding(
+                f"missing  {bucket} is in {info.location or 'no region'}, not "
+                f"{config.region}: a bucket's region cannot be changed",
+                BAD,
+            )
+        )
+    if info.uniform_access:
+        findings.append(
+            Finding(f"ready    {bucket} has uniform bucket-level access", OK)
+        )
+    else:
+        findings.append(
+            Finding(f"missing  {bucket} has no uniform bucket-level access", BAD)
+        )
+    return findings, any(finding.role == BAD for finding in findings)
+
+
 def _storage(config: GcpConfig, probe: _Probe) -> Step:
     cloud = probe.cloud
     findings: list[Finding] = []
@@ -728,6 +773,10 @@ def _storage(config: GcpConfig, probe: _Probe) -> Step:
             fixes += cmd.bucket_commands(config, bucket)
             continue
         findings.append(Finding(f"ready    the bucket {bucket} exists", OK))
+        lines, remake = _bucket_findings(config, cloud, bucket)
+        findings += lines
+        if remake:
+            fixes += cmd.bucket_commands(config, bucket)
         held = cloud.test_permissions(bucket_resource(bucket), wanted)
         lines, roles = _permission_findings(held, wanted, f" on {bucket}")
         findings += lines

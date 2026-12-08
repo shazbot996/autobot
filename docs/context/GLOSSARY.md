@@ -16,6 +16,9 @@ provenance:
   - written: schiele/build-the-configuration-board-plan
     at: 2026-11-30T01:50:06Z
     mode: revise
+  - written: schiele/build-the-kitchen-store-plan
+    at: 2026-12-08T18:10:17Z
+    mode: revise
 ---
 
 # autobot — Glossary
@@ -25,6 +28,8 @@ The glossary is autobot's vocabulary: the words the project uses, what each mean
 Revised 2026-11-27: the WSL entry no longer says the Windows machine is unsupported, and the inference server and `GAMEON1` are added, since the owner made that machine the GPU inference server.
 
 Revised 2026-11-29: "configuration board", "panel", "state cell" and "next step marker" are added, since the main menu of the terminal user interface became the configuration board (`autobot-configuration-board-SPEC.md`).
+
+Revised 2026-12-08: "kitchen store", "household", "person", "pantry observation", "week" and "slot" are added, and "memory" names the kitchen store as its first instance, as the kitchen store spec asks of this document (KS-7, KS-8, KS-11, KS-12).
 
 ## One entry per term: what it means here, and what it does not
 
@@ -90,7 +95,19 @@ Revised 2026-11-29: "configuration board", "panel", "state cell" and "next step 
 
 **session.** One interactive exchange between the owner and an agent, opened after a rule routes a validated query, and spoken back through TTS. Not the agent's long-term memory, which outlives sessions, and not a recording session.
 
-**memory.** The persistent state an agent keeps between sessions, such as a list-making agent's lists. Always saved locally on the server (ADR 0002). Not the Gemini model's context window.
+**memory.** The persistent state an agent keeps between sessions, such as a list-making agent's lists. Always saved locally on the server (ADR 0002). Its first instance is the kitchen store. Not the Gemini model's context window.
+
+**kitchen store.** The first agent state autobot keeps: the household, its people, the ingredients, the recipes, the pantry and the weeks, as JSON documents under `data/kitchen/` on the NUC, changed only through the operations of `src/autobot/kitchen/operations.py` and journalled line by line (KS-1 to KS-6, KS-16). Not a database, not configuration, and never off the NUC.
+
+**household.** The one document of the kitchen store that names the house: its name, its timezone, the day its planning week starts on, a note on where produce is bought, and its owner, the person the room session speaks for (KS-7). Not a list of people, and not one of several: a store holds one household.
+
+**person.** One member of the household in the kitchen store: a display name, restrictions (hard tags, medical triggers and allergies), likes and dislikes (soft tags), and presence rules that say when they are home (KS-8). Tied to the `[[devices]]` entries by name, compared without regard to case. Not a login or an account (DK-12), and not the owner alone.
+
+**pantry observation.** One thing the kitchen store was told about a pantry item: a level (`full`, `3/4`, `half`, `1/4`, `low`, `out`) or a count, when, through which source and by whom (KS-11). A pantry item holds its observations, newest last, and no field says what is in the pantry now. Not a measurement, and not a current state: the pantry's status is the newest observation and its age (KS-15).
+
+**week.** One planning week of the kitchen store, starting on the household's `week_start` day: its goals, its attendance overrides, seven slots, its extra items for the shopping list, and its status, `draft` or `accepted` (KS-12, KS-22). Not a calendar week when the household starts its week on another day, and not a stored shopping list, which is computed from it (KS-13).
+
+**slot.** One dinner of a week: a date, a kind (`cook`, `leftovers`, `eat_out` or `not_home`), a recipe where the kind takes one, servings, a short rationale, and whether the owner has locked it (KS-12). A week has exactly seven. Not a breakfast or a lunch, which are not planned, and not a time of day.
 
 **wall UI.** The web UI the intake described, shown on a screen on the wall and driven by voice. No longer planned, and never built: ADR 0006 made the terminal user interface the application. Not the terminal user interface.
 

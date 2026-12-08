@@ -339,10 +339,10 @@ def test_the_question_agent_reasons_and_sends_requests() -> None:
     assert agent.uses_model and agent.sends_requests
 
 
-def test_all_seven_agents_are_registered_in_the_one_shape() -> None:
-    # Every agent a definition can name has its code, the core agent last.
-    assert set(AGENTS) == set(ROUTE_AGENTS)
-    assert tuple(AGENTS)[-1] == AGENT_MOTHER
+def test_all_eight_agents_are_registered_in_the_one_shape() -> None:
+    # Every agent a definition can name has its code, in the order of the names.
+    assert tuple(AGENTS) == ROUTE_AGENTS
+    assert tuple(AGENTS)[-2:] == (AGENT_MOTHER, "lists")
     assert [name for name, agent in AGENTS.items() if agent.uses_model] == [
         "question",
         "mother",
@@ -351,4 +351,5 @@ def test_all_seven_agents_are_registered_in_the_one_shape() -> None:
         "question",
         "weather",
         "mother",
+        "lists",
     ]

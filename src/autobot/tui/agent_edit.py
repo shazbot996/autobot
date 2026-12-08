@@ -9,7 +9,10 @@ The Agent editor (AG-9, AG-10) is two screens over this module:
   `[[agents]]` table). A field knows how it is shown, the one-line complaint
   for a bad value, and the `Change` that writes it to `config/autobot.toml`;
 - a multi-line field (a prompt, the introduce script, the camera's commands)
-  is edited in a `TextArea`: lines, a cursor, and the window on them.
+  is edited in a `TextArea`: lines, a cursor, and the window on them;
+- an agent's `tools` are a multiple choice among the names of the `[[tools]]`
+  catalogue, written as a list of names (TK-15). The Tool editor
+  (`autobot.tui.tool_edit`) edits the catalogue itself.
 
 A `Change` to an `[[agents]]` table needs the table's number in the file, and
 the file may define fewer tables than there are agents: the definitions it
@@ -36,7 +39,6 @@ from autobot.config import (
     AgentConfig,
     ParameterConfig,
     RouteConfig,
-    ToolConfig,
 )
 from autobot.tui.config_edit import Change
 
@@ -53,6 +55,9 @@ LIST_SEPARATOR = ";"
 SECRET = "secret"
 # One of a closed set of values: Enter takes the next, and writes it at once.
 CHOICE = "choice"
+# Any of a closed set of values, written as a list: Enter opens the set, and
+# each one is taken or left there (the catalogue's tools, TK-15).
+CHOICES = "choices"
 
 COMMANDS_NOTE = "edited on the Agent routing screen"
 SECRET_NOTE = "stored in Secret Manager; never shown"
@@ -60,6 +65,8 @@ SECRET_NOTE = "stored in Secret Manager; never shown"
 CODE_NOTE = "part of the agent's code: it is not edited here"
 # The definition's nested tables, which a one-line field cannot hold.
 TABLES_NOTE = "edited in config/autobot.toml, as [[agents.{key}]] tables"
+# What a multiple choice shows when nothing is chosen.
+NONE_CHOSEN = "(none)"
 
 # The rules of `autobot.config._agents`, which has no public complaint
 # helpers: a zip code is five digits, or empty until it is set; a limit is a
@@ -121,7 +128,10 @@ def fallback_complaint(text: str) -> str | None:
 
 
 def parameters_text(parameters: Sequence[ParameterConfig]) -> str:
-    """An agent's or a tool's slots on one line: `day (string: today, tomorrow)*`."""
+    """An agent's or a tool's slots on one line: `day (string: today, tomorrow)*`.
+
+    A slot that is required ends in `*`.
+    """
     if not parameters:
         return "(none)"
     shown = []
@@ -130,18 +140,6 @@ def parameters_text(parameters: Sequence[ParameterConfig]) -> str:
         text = f"{slot.name} ({slot.type}{': ' + values if values else ''})"
         shown.append(text + ("*" if slot.required else ""))
     return "; ".join(shown)
-
-
-def tools_text(tools: Sequence[ToolConfig]) -> str:
-    """An agent's tools on one line, each with its slots."""
-    if not tools:
-        return "(none)"
-    return "; ".join(
-        f"{tool.name}({parameters_text(tool.parameters)})"
-        if tool.parameters
-        else tool.name
-        for tool in tools
-    )
 
 
 def empty_complaint(text: str) -> str | None:
@@ -210,13 +208,31 @@ class Field:
     note: str = ""
     # The one-line complaint for a typed value; None accepts every text.
     check: Complaint | None = None
-    # The values a CHOICE takes, in the order Enter goes through them.
+    # The values a CHOICE takes, in the order Enter goes through them; for
+    # CHOICES, the values it is chosen among.
     choices: tuple[str, ...] = ()
 
     @property
     def editable(self) -> bool:
         """Whether the field writes a key of the definition."""
-        return self.kind in (TEXT, TOGGLE, MULTI_LINE, LIST, CHOICE)
+        return self.kind in (TEXT, TOGGLE, MULTI_LINE, LIST, CHOICE, CHOICES)
+
+    @property
+    def chosen(self) -> tuple[str, ...]:
+        """The values a CHOICES field holds now, in the order they were written."""
+        return tuple(split_list(self.text)) if self.kind == CHOICES else ()
+
+    def toggled(self, choice: str) -> list[str]:
+        """What a CHOICES field holds once `choice` is taken, or left when it was held.
+
+        The values it held keep their order, and a value newly taken goes last.
+        """
+        held = list(self.chosen)
+        if choice in held:
+            held.remove(choice)
+        else:
+            held.append(choice)
+        return held
 
     @property
     def text(self) -> str:
@@ -230,6 +246,8 @@ class Field:
         """The value on one line, as the field's row shows it."""
         if self.kind == CHOICE:
             return f"{self.text}  (one of: {', '.join(self.choices)})"
+        if self.kind == CHOICES:
+            return ", ".join(self.chosen) or NONE_CHOSEN
         if self.kind != MULTI_LINE:
             return self.text
         lines = self.text.splitlines()
@@ -251,6 +269,8 @@ class Field:
             return f"Enter turns {where} {turn}, written at once"
         if self.kind == CHOICE:
             return f"Enter changes {where} to {self.next_choice}, written at once"
+        if self.kind == CHOICES:
+            return f"Enter chooses {where} among the catalogue's, written at once"
         if self.kind == MULTI_LINE:
             return f"Enter opens the text; Esc closes it and writes {where}"
         if self.kind == SECRET:
@@ -288,6 +308,13 @@ class Field:
             return Change(TABLE, self.key, text, self.index)
         if self.kind == LIST:
             return Change(TABLE, self.key, split_list(text), self.index)
+        if self.kind == CHOICES:
+            # The values named, each one of the choices and named once.
+            names = split_list(text)
+            for name in names:
+                if name not in self.choices:
+                    raise ValueError(f"{self.label}: {name} is not one of the choices")
+            return Change(TABLE, self.key, list(dict.fromkeys(names)), self.index)
         if self.kind != TEXT:
             raise ValueError(f"{self.label} is not written to the config file")
         if isinstance(self.value, int):
@@ -332,12 +359,15 @@ def fields(
     index: int,
     routes: Sequence[RouteConfig] = (),
     personas: Sequence[str] = (PERSONA_REFLEX, PERSONA_MOTHER),
+    catalogue: Sequence[str] = (),
 ) -> list[Field]:
     """The editor view's rows for one agent, in order (AG-10).
 
     `index` is the number of the agent's `[[agents]]` table in the config
     file, `routes` the rules its commands are read from, and `personas` the
     keys of `[[voices]]`, which its `voice` is chosen among (MO-6).
+    `catalogue` is the names of the `[[tools]]` catalogue, which its `tools`
+    are chosen among (TK-15).
     """
     rows = [
         Field("Name", READ_ONLY, definition.name),
@@ -365,11 +395,14 @@ def fields(
             parameters_text(definition.parameters),
             note=TABLES_NOTE.format(key="parameters"),
         ),
+        # The tools the agent carries: any of the catalogue's names (TK-15).
         Field(
             "Tools",
-            READ_ONLY,
-            tools_text(definition.tools),
-            note=TABLES_NOTE.format(key="tools"),
+            CHOICES,
+            f"{LIST_SEPARATOR} ".join(definition.tools),
+            "tools",
+            index,
+            choices=tuple(catalogue),
         ),
     ]
     if agent.uses_model or agent.name == AGENT_INTRODUCE:

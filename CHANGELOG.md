@@ -34,6 +34,9 @@ provenance:
   - written: schiele/build-the-configuration-board-plan
     at: 2026-11-30T01:50:06Z
     mode: revise
+  - written: schiele/build-the-kitchen-store-plan
+    at: 2026-12-08T18:10:17Z
+    mode: revise
 ---
 
 # Changelog — autobot
@@ -47,6 +50,14 @@ Unlike the other starter documents, the entry below is not tutorial text to swee
 ## Unreleased
 
 ### Added
+
+- The kitchen store (2026-12-08), built from `docs/plans/active/the-kitchen-store-PLAN.md` against `docs/specs/active/the-kitchen-store-household-recipes-pantry-and-the-week-on-the-nuc-SPEC.md` (KS-1 to KS-27). It is the first agent state autobot keeps: the household, its people and their presence, the recipes, the pantry and the week's dinner plan, as JSON documents under `data/kitchen/` on the NUC, git-ignored and never leaving it. The package `src/autobot/kitchen/` does no drawing, opens no network connection and calls no model. No tool, page or daemon wiring uses it yet.
+  - **The domain model** (`models.py`): `Household`, `Person` with presence rules, `Ingredient`, `Recipe`, `PantryItem` holding observations and no current level, and `Week` with goals, overrides, seven slots and extra items. Each validates on reading and refuses with one line naming the first fault.
+  - **The store** (`store.py`): the `KitchenStore` protocol and `FileKitchenStore`. One file per collection, each with a `version` that rises by one on every write; a write built from a stale version refuses. Every write goes to a temporary file and is renamed into place, then appends one line to `journal.jsonl`, which is never rewritten. `AUTOBOT_KITCHEN_DIR` replaces `data/kitchen/`.
+  - **The derived views** (`views.py`), computed on every call and never stored: `attendance` (override, then away range, then alternate weeks, then the default), `shopping_list` (the week's recipes scaled and summed, less what is on hand, plus every pantry item below target, plus the extra items, split into a delivery list and a produce list) and `pantry_status` (the newest observation and its age in days, in the household's timezone).
+  - **The operations** (`operations.py`), the only way anything changes the store. `set_slot` refuses a locked slot and a recipe whose trigger tags meet the restrictions of anyone eating that night, and writes a dislike into the rationale instead of refusing. `resolve_ingredient` returns an ingredient at a `difflib` ratio of 0.85 or above and three candidates below it. `observe_pantry` makes a pantry item on first mention. `accept_week` re-checks every slot and freezes the week. `undo` reverts the newest write of one session, one step. `import_seed` writes every collection from a seed.
+  - **The command line**, `python -m autobot.kitchen`, with `import`, `export` and `status`, and the targets `make kitchen-import SEED=<path>`, `make kitchen-export DIR=<path>` and `make kitchen-status`. `import` refuses while the daemon runs, `export` refuses a directory inside the repository that is not git-ignored, and both run on the NUC only on the default directory.
+  - **Tests** on an in-memory fake store and a fake clock (`tests/kitchen/kitchen_fakes.py`) and on a temporary directory seeded from `tests/fixtures/kitchen/seed.json`, an invented household of three people and twelve recipes. A boundary test fails on any import of the interface, the daemon, the agents, Google Cloud, the inference server client, a network module, `sounddevice` or `curses` under `src/autobot/kitchen/`.
 
 - Tones (2026-11-29): autobot plays a brief synthetic tone where he used to speak, made on the NUC from numbers (`src/autobot/tones.py`). Each step is a verb played on one pair of notes (A, B): `open` (A B) on a wake, `close` (B A) when a session ends, and `heard` (A) when a command is handed to an agent other than Mother or a reflex acts. The `[tones]` table holds the sound (one of ten synthetic blips, each note an eighth of a second or less: blip, chirp, zap, acid, fm ping, 8-bit, crush, laser, tick, robot), the notes and the volume. A new **Tones** screen in panel 2 Sound picks them and plays each verb through `python -m autobot.listener.ack open|close|heard`. A device's wake plays the open tone on the device.
 

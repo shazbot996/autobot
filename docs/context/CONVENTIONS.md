@@ -3,11 +3,17 @@ type: conventions
 title: "autobot — Conventions"
 authority: prescriptive
 status: active
+provenance:
+  - written: schiele/build-the-kitchen-store-plan
+    at: 2026-12-08T18:10:17Z
+    mode: revise
 ---
 
 # autobot — Conventions
 
 Conventions are the house rules for how autobot is written: the choices that are reasonable either way but must be made one way, so that the codebase reads as if one person wrote it. The intake asked for a stack recommendation rather than naming one; `docs/decisions/0001-python-for-the-listener-and-agent-host-ADR.md` proposed Python, and `docs/decisions/0004-accept-python-and-the-local-speech-stack-ADR.md` records its acceptance. The code conventions below are the mainstream Python defaults and are in force. A rule that must never be broken belongs in `CONSTRAINTS.md`, not here.
+
+Revised 2026-12-08: "Layout" gains `data/kitchen/`, the kitchen store, as the kitchen store spec asks of this document (KS-1).
 
 ## One section per area, each convention with its reason
 
@@ -25,6 +31,7 @@ Conventions are the house rules for how autobot is written: the choices that are
 - Configuration lives in one file, `config/autobot.toml`, read with the standard library's `tomllib`. Nothing else stores configuration; a tool that changes a setting writes it back to that file. Reason: the project already uses TOML for `pyproject.toml`, reading it needs no dependency, and a second store would drift from the first.
 - Model files live under `models/` and runtime state (the pid file, the log, the socket, a requested snapshot) under `run/`. Neither is committed. Reason: models are large binaries that are fetched or trained, not written, and runtime state belongs to one machine.
 - The voice dataset, the owner's recordings and their manifest `manifest.jsonl`, lives under `data/voice/`. The whole of `data/` is git-ignored: the recordings are never committed and never leave the NUC. Reason: they are the owner's voice in his own house, to which the reasoning of `CN-1` applies as it does to the live stream, and they are neither fetched nor trained, so they do not belong under `models/` (TS-4, TS-5).
+- The kitchen store, the household's people, recipes, pantry and week as JSON documents, lives under `data/kitchen/`, beside `data/voice/`. It is under the same git-ignore and the same rule: it is never committed and never leaves the NUC. `AUTOBOT_KITCHEN_DIR` replaces it for a run that must not touch the owner's. Reason: the household's medical restrictions, who is away when, and what is in the cupboards are the house's own affairs, to which the reasoning for the recordings applies (KS-1, ADR 0002).
 - A committed audio fixture under `tests/fixtures/audio/` is written only by the deliberate export of one chosen clip from the Dataset screen. Nothing writes a fixture as a side effect of recording. Reason: a fixture is committed and therefore public, so what goes into it is chosen clip by clip (TS-5).
 
 ### Naming

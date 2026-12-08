@@ -300,6 +300,8 @@ def test_without_routes_each_agent_has_its_default_rules() -> None:
         ("camera", "camera", ""),
         ("cameras", "camera", ""),
         ("introduce", "introduce", ""),
+        ("list", "lists", ""),
+        ("lists", "lists", ""),
         ("echo", "echo", ""),
     ]
 
@@ -356,8 +358,8 @@ def test_the_committed_config_routes_the_default_rules(
             r"\[routes #1\] command must not be empty",
         ),
         (
-            with_routes({"command": "list", "agent": "lists"}),
-            r"\[routes #1\] agent = 'lists' is not one of: echo, question, weather",
+            with_routes({"command": "timer", "agent": "timers"}),
+            r"\[routes #1\] agent = 'timers' is not one of: echo, question, weather",
         ),
         (
             with_routes({"command": "echo", "agent": "echo", "word": "x"}),

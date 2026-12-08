@@ -219,7 +219,7 @@ The kitchen store is the first agent state autobot keeps: the household, its peo
 ## Not in this spec
 
 - **Tools, the keyword agent and Mother's prompt:** the kitchen skill spec, which depends on TK-1 to TK-6 being built.
-- **Pages, the API and the display:** the kitchen pages spec.
+- **Pages, the API and the display:** the kitchen pages spec, and how they look, the kitchen's design (`docs/design/active/the-kitchen-s-design-parchment-light-and-clear-DESIGN.md`). The store gives words and values, a refusal's line or a pantry age, and never says how they are drawn (KS-27).
 - **Fulfilment:** no `fulfillment`, `oauth_ref` or `product_mapping`, no Kroger. Acting as the owner through a grocer's OAuth cuts across GC-4 and needs its own decision first.
 - **Breakfast, lunch, nutrition and multi-household service:** the draft's own non-goals.
 - **Authentication:** DK-12 stands; a person is the `[[devices]]` entry's `person`.

@@ -805,7 +805,13 @@ def test_the_prompts_screen_shows_the_two_texts_and_the_nucs_prompt_whole(
     assert '{"summary": "...", "detail": ["...", "..."]}' in core
     assert '"handoff": {"agent": "<name>"' in core and "{{" not in core
     assert "- question: " in core and "{agents}" not in core
-    assert shown["core_tools"] == []
+    assert [tool["name"] for tool in shown["core_tools"]] == [
+        "list_lists",
+        "create_list",
+        "add_item",
+        "remove_item",
+        "read_list",
+    ]
     assert "does not reach the NUC" in shown["note"]
 
 

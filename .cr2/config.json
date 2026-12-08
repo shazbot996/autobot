@@ -20,6 +20,12 @@
           "id": "agents",
           "path": "AGENTS.md",
           "type": "agents"
+        },
+        {
+          "id": "design",
+          "path": "DESIGN.md",
+          "type": "design",
+          "optional": true
         }
       ]
     },
@@ -66,6 +72,24 @@
         }
       ],
       "dir": "docs/context"
+    },
+    {
+      "id": "knowledge",
+      "title": "Knowledge",
+      "kind": "collection",
+      "dir": "docs/knowledge",
+      "type": "knowledge",
+      "suffix": "KNOWLEDGE",
+      "lifecycle": false
+    },
+    {
+      "id": "design",
+      "title": "Design",
+      "kind": "collection",
+      "dir": "docs/design",
+      "type": "design",
+      "suffix": "DESIGN",
+      "lifecycle": true
     },
     {
       "id": "decisions",
@@ -652,6 +676,33 @@
         "Administration Workflows and Runbooks",
         "Configuration Matrix and Environment Variables",
         "Security, Access Permissions, and Compliance",
+        "Open Questions"
+      ]
+    },
+    "knowledge": {
+      "authority": "descriptive",
+      "guide": "prompts/builtin/types/knowledge.md",
+      "example": "prompts/builtin/examples/knowledge.md",
+      "sections": [
+        "A one-paragraph summary under the title",
+        "Open Knowledge Resource and Metadata Descriptor",
+        "Schema and Field Definitions",
+        "Access Patterns, Queries, and Domain Invariants",
+        "Open Questions"
+      ]
+    },
+    "design": {
+      "authority": "prescriptive",
+      "guide": "prompts/builtin/types/design.md",
+      "example": "prompts/builtin/examples/design.md",
+      "sections": [
+        "A one-paragraph summary under the title",
+        "Design Philosophy & Core Invariants",
+        "Color System & Theme Tokens",
+        "Typography Scale & Hierarchy",
+        "Spacing, Layout Grid & Elevation",
+        "Component Styling Conventions",
+        "Accessibility & Compliance Invariants",
         "Open Questions"
       ]
     }

@@ -1,0 +1,991 @@
+{
+  "household": {
+    "name": "The Lindqvist house",
+    "timezone": "America/Chicago",
+    "week_start": "mon",
+    "produce_source": "The Saturday market on Elm Street",
+    "owner": "Marta"
+  },
+  "people": [
+    {
+      "display_name": "Marta",
+      "restrictions": [
+        "reflux"
+      ],
+      "dislikes": [
+        "mushrooms"
+      ],
+      "likes": [
+        "soup",
+        "fish"
+      ],
+      "presence": [
+        {
+          "kind": "away_range",
+          "from": "2026-12-17",
+          "until": "2026-12-19",
+          "note": "work trip"
+        }
+      ]
+    },
+    {
+      "display_name": "Tobias",
+      "restrictions": [],
+      "dislikes": [
+        "cilantro"
+      ],
+      "likes": [
+        "mexican",
+        "grill"
+      ],
+      "presence": [
+        {
+          "kind": "recurring",
+          "pattern": "alternate_weeks",
+          "anchor_date": "2026-12-07",
+          "note": "home every other week"
+        }
+      ]
+    },
+    {
+      "display_name": "Ines",
+      "restrictions": [],
+      "dislikes": [],
+      "likes": [
+        "italian"
+      ],
+      "presence": [
+        {
+          "kind": "default_home",
+          "home": false,
+          "note": "away at college"
+        }
+      ]
+    }
+  ],
+  "ingredients": [
+    {
+      "canonical_name": "chicken thighs",
+      "aliases": [
+        "chicken"
+      ],
+      "category": "protein",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "ground beef",
+      "aliases": [
+        "minced beef"
+      ],
+      "category": "protein",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "salmon fillets",
+      "aliases": [
+        "salmon"
+      ],
+      "category": "protein",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "eggs",
+      "aliases": [],
+      "category": "dairy",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "cheddar cheese",
+      "aliases": [
+        "cheddar"
+      ],
+      "category": "dairy",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "butter",
+      "aliases": [],
+      "category": "dairy",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "rice",
+      "aliases": [
+        "white rice"
+      ],
+      "category": "pantry",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "spaghetti",
+      "aliases": [],
+      "category": "pantry",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "black beans",
+      "aliases": [],
+      "category": "pantry",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "canned tomatoes",
+      "aliases": [
+        "tinned tomatoes",
+        "crushed tomatoes"
+      ],
+      "category": "pantry",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "chicken stock",
+      "aliases": [
+        "chicken broth"
+      ],
+      "category": "pantry",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "olive oil",
+      "aliases": [],
+      "category": "pantry",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "tortillas",
+      "aliases": [
+        "flour tortillas"
+      ],
+      "category": "bakery",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "cumin",
+      "aliases": [
+        "ground cumin"
+      ],
+      "category": "spice",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "garlic powder",
+      "aliases": [
+        "granulated garlic"
+      ],
+      "category": "spice",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "garlic salt",
+      "aliases": [],
+      "category": "spice",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "chili powder",
+      "aliases": [],
+      "category": "spice",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "onions",
+      "aliases": [
+        "yellow onions"
+      ],
+      "category": "produce",
+      "is_produce": true
+    },
+    {
+      "canonical_name": "bell peppers",
+      "aliases": [
+        "sweet peppers"
+      ],
+      "category": "produce",
+      "is_produce": true
+    },
+    {
+      "canonical_name": "lemons",
+      "aliases": [],
+      "category": "produce",
+      "is_produce": true
+    },
+    {
+      "canonical_name": "potatoes",
+      "aliases": [],
+      "category": "produce",
+      "is_produce": true
+    },
+    {
+      "canonical_name": "spinach",
+      "aliases": [
+        "baby spinach"
+      ],
+      "category": "produce",
+      "is_produce": true
+    },
+    {
+      "canonical_name": "mushrooms",
+      "aliases": [],
+      "category": "produce",
+      "is_produce": true
+    },
+    {
+      "canonical_name": "cilantro",
+      "aliases": [
+        "coriander leaves"
+      ],
+      "category": "produce",
+      "is_produce": true
+    },
+    {
+      "canonical_name": "frozen peas",
+      "aliases": [
+        "peas"
+      ],
+      "category": "frozen",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "parchment paper",
+      "aliases": [
+        "baking paper"
+      ],
+      "category": "household",
+      "is_produce": false
+    },
+    {
+      "canonical_name": "dish soap",
+      "aliases": [
+        "washing-up liquid"
+      ],
+      "category": "household",
+      "is_produce": false
+    }
+  ],
+  "recipes": [
+    {
+      "name": "Chicken tacos",
+      "cuisine_tags": [
+        "mexican"
+      ],
+      "effort": "quick",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "chicken thighs",
+          "qty": 1.5,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "tortillas",
+          "qty": 8,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "cumin",
+          "qty": 2,
+          "unit": "tsp",
+          "optional": false
+        },
+        {
+          "ingredient": "chili powder",
+          "qty": 1,
+          "unit": "tsp",
+          "optional": false
+        },
+        {
+          "ingredient": "onions",
+          "qty": 1,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "cilantro",
+          "qty": 0.5,
+          "unit": "bunch",
+          "optional": true
+        }
+      ],
+      "steps": [
+        {
+          "text": "Season the chicken with the cumin and chili powder."
+        },
+        {
+          "text": "Cook the chicken in a hot pan.",
+          "timer_seconds": 600
+        },
+        {
+          "text": "Slice it and serve in warm tortillas with the onion."
+        }
+      ],
+      "trigger_tags": [
+        "reflux"
+      ],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Spaghetti with meat sauce",
+      "cuisine_tags": [
+        "italian"
+      ],
+      "effort": "normal",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "ground beef",
+          "qty": 1,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "spaghetti",
+          "qty": 1,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "canned tomatoes",
+          "qty": 2,
+          "unit": "can",
+          "optional": false
+        },
+        {
+          "ingredient": "onions",
+          "qty": 1,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "garlic powder",
+          "qty": 1,
+          "unit": "tsp",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Brown the beef with the onion."
+        },
+        {
+          "text": "Add the tomatoes and garlic powder and simmer.",
+          "timer_seconds": 1200
+        },
+        {
+          "text": "Boil the spaghetti.",
+          "timer_seconds": 600
+        },
+        {
+          "text": "Serve the sauce over the spaghetti."
+        }
+      ],
+      "trigger_tags": [
+        "reflux"
+      ],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Lemon salmon with rice",
+      "cuisine_tags": [
+        "fish"
+      ],
+      "effort": "quick",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "salmon fillets",
+          "qty": 4,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "lemons",
+          "qty": 2,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "rice",
+          "qty": 2,
+          "unit": "cup",
+          "optional": false
+        },
+        {
+          "ingredient": "butter",
+          "qty": 2,
+          "unit": "tbsp",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Start the rice.",
+          "timer_seconds": 1080
+        },
+        {
+          "text": "Pan-fry the salmon in the butter.",
+          "timer_seconds": 480
+        },
+        {
+          "text": "Squeeze the lemon over it."
+        }
+      ],
+      "trigger_tags": [],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Chicken and rice soup",
+      "cuisine_tags": [
+        "soup"
+      ],
+      "effort": "normal",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "chicken thighs",
+          "qty": 1,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "rice",
+          "qty": 1,
+          "unit": "cup",
+          "optional": false
+        },
+        {
+          "ingredient": "chicken stock",
+          "qty": 6,
+          "unit": "cup",
+          "optional": false
+        },
+        {
+          "ingredient": "onions",
+          "qty": 1,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "frozen peas",
+          "qty": 1,
+          "unit": "cup",
+          "optional": true
+        }
+      ],
+      "steps": [
+        {
+          "text": "Soften the onion."
+        },
+        {
+          "text": "Add the stock, chicken and rice and simmer.",
+          "timer_seconds": 1500
+        },
+        {
+          "text": "Shred the chicken back in."
+        }
+      ],
+      "trigger_tags": [],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Black bean chili",
+      "cuisine_tags": [
+        "mexican",
+        "soup"
+      ],
+      "effort": "project",
+      "servings_base": 6,
+      "ingredients": [
+        {
+          "ingredient": "black beans",
+          "qty": 3,
+          "unit": "can",
+          "optional": false
+        },
+        {
+          "ingredient": "canned tomatoes",
+          "qty": 2,
+          "unit": "can",
+          "optional": false
+        },
+        {
+          "ingredient": "chili powder",
+          "qty": 2,
+          "unit": "tbsp",
+          "optional": false
+        },
+        {
+          "ingredient": "cumin",
+          "qty": 1,
+          "unit": "tbsp",
+          "optional": false
+        },
+        {
+          "ingredient": "onions",
+          "qty": 2,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "bell peppers",
+          "qty": 2,
+          "unit": "count",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Soften the onions and peppers."
+        },
+        {
+          "text": "Add the spices, beans and tomatoes."
+        },
+        {
+          "text": "Simmer.",
+          "timer_seconds": 3600
+        }
+      ],
+      "trigger_tags": [
+        "reflux"
+      ],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Mushroom omelette",
+      "cuisine_tags": [
+        "eggs"
+      ],
+      "effort": "quick",
+      "servings_base": 2,
+      "ingredients": [
+        {
+          "ingredient": "eggs",
+          "qty": 4,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "mushrooms",
+          "qty": 4,
+          "unit": "oz",
+          "optional": false
+        },
+        {
+          "ingredient": "cheddar cheese",
+          "qty": 2,
+          "unit": "oz",
+          "optional": false
+        },
+        {
+          "ingredient": "butter",
+          "qty": 1,
+          "unit": "tbsp",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Fry the mushrooms in the butter."
+        },
+        {
+          "text": "Pour in the beaten eggs."
+        },
+        {
+          "text": "Fold over the cheese."
+        }
+      ],
+      "trigger_tags": [],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Roast chicken and potatoes",
+      "cuisine_tags": [
+        "roast"
+      ],
+      "effort": "project",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "chicken thighs",
+          "qty": 2,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "potatoes",
+          "qty": 2,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "olive oil",
+          "qty": 2,
+          "unit": "tbsp",
+          "optional": false
+        },
+        {
+          "ingredient": "garlic powder",
+          "qty": 1,
+          "unit": "tsp",
+          "optional": false
+        },
+        {
+          "ingredient": "lemons",
+          "qty": 1,
+          "unit": "count",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Toss everything in the oil and garlic powder."
+        },
+        {
+          "text": "Roast at 425 F.",
+          "timer_seconds": 2700
+        }
+      ],
+      "trigger_tags": [],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Cheese quesadillas",
+      "cuisine_tags": [
+        "mexican"
+      ],
+      "effort": "quick",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "tortillas",
+          "qty": 8,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "cheddar cheese",
+          "qty": 8,
+          "unit": "oz",
+          "optional": false
+        },
+        {
+          "ingredient": "bell peppers",
+          "qty": 1,
+          "unit": "count",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Fill the tortillas with cheese and peppers."
+        },
+        {
+          "text": "Crisp each side in a dry pan.",
+          "timer_seconds": 180
+        }
+      ],
+      "trigger_tags": [],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Beef and pepper stir-fry",
+      "cuisine_tags": [
+        "asian"
+      ],
+      "effort": "normal",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "ground beef",
+          "qty": 1,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "bell peppers",
+          "qty": 2,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "onions",
+          "qty": 1,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "rice",
+          "qty": 2,
+          "unit": "cup",
+          "optional": false
+        },
+        {
+          "ingredient": "olive oil",
+          "qty": 1,
+          "unit": "tbsp",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Start the rice.",
+          "timer_seconds": 1080
+        },
+        {
+          "text": "Brown the beef in the oil."
+        },
+        {
+          "text": "Add the peppers and onion and toss."
+        }
+      ],
+      "trigger_tags": [],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Spinach and potato frittata",
+      "cuisine_tags": [
+        "eggs"
+      ],
+      "effort": "normal",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "eggs",
+          "qty": 8,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "potatoes",
+          "qty": 1,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "spinach",
+          "qty": 5,
+          "unit": "oz",
+          "optional": false
+        },
+        {
+          "ingredient": "cheddar cheese",
+          "qty": 4,
+          "unit": "oz",
+          "optional": false
+        },
+        {
+          "ingredient": "olive oil",
+          "qty": 1,
+          "unit": "tbsp",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Fry the sliced potatoes in the oil."
+        },
+        {
+          "text": "Wilt the spinach in."
+        },
+        {
+          "text": "Pour over the eggs and cheese and bake.",
+          "timer_seconds": 900
+        }
+      ],
+      "trigger_tags": [],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Grilled salmon tacos",
+      "cuisine_tags": [
+        "mexican",
+        "grill"
+      ],
+      "effort": "normal",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "salmon fillets",
+          "qty": 4,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "tortillas",
+          "qty": 8,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "lemons",
+          "qty": 1,
+          "unit": "count",
+          "optional": false
+        },
+        {
+          "ingredient": "cilantro",
+          "qty": 0.5,
+          "unit": "bunch",
+          "optional": false
+        },
+        {
+          "ingredient": "cumin",
+          "qty": 1,
+          "unit": "tsp",
+          "optional": false
+        }
+      ],
+      "steps": [
+        {
+          "text": "Rub the salmon with the cumin."
+        },
+        {
+          "text": "Grill it.",
+          "timer_seconds": 480
+        },
+        {
+          "text": "Flake into tortillas with cilantro and lemon."
+        }
+      ],
+      "trigger_tags": [],
+      "source": "family",
+      "ratings": []
+    },
+    {
+      "name": "Baked potato bar",
+      "cuisine_tags": [
+        "comfort"
+      ],
+      "effort": "normal",
+      "servings_base": 4,
+      "ingredients": [
+        {
+          "ingredient": "potatoes",
+          "qty": 3,
+          "unit": "lb",
+          "optional": false
+        },
+        {
+          "ingredient": "cheddar cheese",
+          "qty": 6,
+          "unit": "oz",
+          "optional": false
+        },
+        {
+          "ingredient": "butter",
+          "qty": 4,
+          "unit": "tbsp",
+          "optional": false
+        },
+        {
+          "ingredient": "frozen peas",
+          "qty": 1,
+          "unit": "cup",
+          "optional": true
+        }
+      ],
+      "steps": [
+        {
+          "text": "Bake the potatoes.",
+          "timer_seconds": 3600
+        },
+        {
+          "text": "Split them and set out the toppings."
+        }
+      ],
+      "trigger_tags": [],
+      "source": "experiment",
+      "ratings": []
+    }
+  ],
+  "pantry": [
+    {
+      "ingredient": "cumin",
+      "tracking": "level",
+      "target": "half",
+      "observations": [
+        {
+          "level": "half",
+          "at": "2026-12-01T18:00:00-06:00",
+          "source": "voice",
+          "person": "Marta"
+        }
+      ]
+    },
+    {
+      "ingredient": "rice",
+      "tracking": "level",
+      "target": "half",
+      "observations": [
+        {
+          "level": "full",
+          "at": "2026-11-20T17:30:00-06:00",
+          "source": "voice",
+          "person": "Marta"
+        },
+        {
+          "level": "1/4",
+          "at": "2026-12-05T17:45:00-06:00",
+          "source": "voice",
+          "person": "Marta"
+        }
+      ]
+    },
+    {
+      "ingredient": "olive oil",
+      "tracking": "level",
+      "target": "1/4",
+      "observations": [
+        {
+          "level": "full",
+          "at": "2026-12-02T09:10:00-06:00",
+          "source": "web",
+          "person": "Tobias"
+        }
+      ]
+    },
+    {
+      "ingredient": "eggs",
+      "tracking": "count",
+      "target": 6,
+      "observations": [
+        {
+          "level": 12,
+          "at": "2026-12-06T08:00:00-06:00",
+          "source": "voice",
+          "person": "Marta"
+        }
+      ]
+    },
+    {
+      "ingredient": "garlic powder",
+      "tracking": "level",
+      "target": "half",
+      "observations": []
+    },
+    {
+      "ingredient": "dish soap",
+      "tracking": "level",
+      "target": "1/4",
+      "observations": [
+        {
+          "level": "full",
+          "at": "2026-11-28T12:00:00-06:00",
+          "source": "display",
+          "person": "Tobias"
+        }
+      ]
+    }
+  ]
+}

@@ -7,11 +7,14 @@ provenance:
   - written: schiele/edge-control-plane-step-3-and-leftovers
     at: 2026-11-28T18:33:53Z
     mode: revise
+  - written: schiele/build-the-kitchen-store-plan
+    at: 2026-12-08T18:10:59Z
+    mode: revise
 ---
 
 # autobot — Schema
 
-The schema document records the data shapes that more than one part of autobot depends on, where each is defined, and its fields. The built shapes are described from the code: the configuration file and the wake phrase configuration inside it; the listener's events (`WakeEvent`, `ScoreEvent`, and the `transcript`, `reflex`, `turn` and `level` lines), its snapshot hand-off and its request hand-off; the manifest line of the voice dataset; and the evaluation file a training run writes beside a model. The shapes of the parts not yet built (rules, agent definitions, agent memory) are still the sketch the Smart Start intake implies, listed with only the fields the intake supports, so that the specs and plans have a shared name for each.
+The schema document records the data shapes that more than one part of autobot depends on, where each is defined, and its fields. The built shapes are described from the code: the configuration file and the wake phrase configuration inside it; the listener's events (`WakeEvent`, `ScoreEvent`, and the `transcript`, `reflex`, `turn` and `level` lines), its snapshot hand-off and its request hand-off; the manifest line of the voice dataset; and the evaluation file a training run writes beside a model. The kitchen store's collections and its journal line are described from the code too, and are the first shape of agent memory. The shapes of the parts not yet built (rules, agent definitions, the memory of any other agent) are still the sketch the Smart Start intake implies, listed with only the fields the intake supports, so that the specs and plans have a shared name for each.
 
 ## One section per shape: where it is defined, and its fields as a table
 
@@ -206,7 +209,105 @@ How an ADK agent's model, instructions and tools are declared is not given by th
 
 ### Agent memory
 
-Not yet defined. The persistent state an agent keeps between sessions, saved locally. The intake gives the example of a list-making agent's lists and says saving agent state locally is a core purpose of the server. No fields are given; its shape is per agent.
+The persistent state an agent keeps between sessions, saved locally. Its shape is per agent. The first one built is the kitchen store, below: JSON document files under `data/kitchen/`, written atomically and journalled, behind the `KitchenStore` protocol. No other agent's memory is defined yet.
+
+### Kitchen store collections
+
+Defined in `src/autobot/kitchen/models.py` (the documents) and `src/autobot/kitchen/store.py` (the files), under `data/kitchen/` on the NUC, or the directory `AUTOBOT_KITCHEN_DIR` names. Git-ignored, never committed and never off the NUC (KS-1). Shared by the operations of `src/autobot/kitchen/operations.py`, the derived views and the command line; the kitchen skill and the kitchen pages will reach it only through the operations.
+
+| File | Envelope | Holds |
+|---|---|---|
+| `household.json` | `{version, item}` | The one `Household`. |
+| `people.json` | `{version, items}` | The `Person` list. |
+| `ingredients.json` | `{version, items}` | The `Ingredient` list. |
+| `recipes.json` | `{version, items}` | The `Recipe` list. |
+| `pantry.json` | `{version, items}` | The `PantryItem` list. |
+| `weeks/<start_date>.json` | `{version, item}` | One `Week`, named by its `start_date` as `YYYY-MM-DD`. `item` is `null` after the undo of the week's creation, and such a week is not listed. |
+| `journal.jsonl` | none | The journal, one line per write. Not a collection: it is appended to and never rewritten. |
+
+`version` is a whole number that starts at 1 and rises by one on every write of that file. A missing file reads as version 0 and empty. A write built from any other version than the file's refuses (KS-2). Every write is a temporary file in the same directory, then a rename (KS-3).
+
+**`Household`** (KS-7)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | The household's name. |
+| `timezone` | string | An IANA zone name. Every "today" is computed in it. |
+| `week_start` | `mon` … `sun` | The day a planning week starts on. |
+| `produce_source` | string | A note on where produce is bought by hand. |
+| `owner` | string | The `display_name` of the person the room session speaks for. |
+
+**`Person`** (KS-8)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `display_name` | string | The person's name. Stands once, compared without regard to case, and is the `person` of their `[[devices]]` entries. |
+| `restrictions` | list of string | Hard tags: medical triggers and allergies. |
+| `dislikes`, `likes` | list of string | Soft tags. |
+| `presence` | list of presence rule | Each has a `kind` and may carry a `note`: `away_range` with `from` and `until` dates, inclusive; `recurring` with `pattern = "alternate_weeks"` and an `anchor_date`; `default_home` with `home`, true or false. |
+
+**`Ingredient`** (KS-9)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `canonical_name` | string | Stands once, compared without regard to case. |
+| `aliases` | list of string | Other names it is called by. |
+| `category` | `produce` \| `protein` \| `dairy` \| `pantry` \| `spice` \| `frozen` \| `bakery` \| `household` \| `other` | Where it sits on the shopping list. |
+| `is_produce` | boolean | Whether it goes on the produce list. |
+
+**`Recipe`** (KS-10)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | Stands once, compared without regard to case. |
+| `cuisine_tags` | list of string | Tags such as `mexican`, `grill`, `soup`. |
+| `effort` | `quick` \| `normal` \| `project` | How much work it is. |
+| `servings_base` | number | The servings the quantities are written for. |
+| `ingredients` | list | Each `ingredient` (a canonical name), `qty`, `unit` and `optional`. |
+| `steps` | list | Each `text`, with an optional `timer_seconds`. |
+| `trigger_tags` | list of string | The tags checked against a person's `restrictions`. |
+| `source` | `family` \| `experiment` | Where the recipe came from. |
+| `ratings` | list | Each `person` (optional), `week` (a `start_date`), `thumbs` (`up` or `down`) and `at`. |
+
+**`PantryItem`** (KS-11)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ingredient` | string | A canonical name. |
+| `tracking` | `level` \| `count` | How the item is tracked. |
+| `target` | level or whole number | What the pantry should hold. |
+| `observations` | list, newest last | Each `level` (`full`, `3/4`, `half`, `1/4`, `low` or `out`; a whole number for `count` tracking), `at`, `source` and `person`. |
+
+No field says what is in the pantry now.
+
+**`Week`** (KS-12)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `start_date` | date | A date on the household's `week_start` day. |
+| `goals` | object | `cuisines_yes`, `cuisines_no`, `chips` (lists of tags), `effort_by_day` (`mon` … `sun` to an effort) and `notes`. |
+| `overrides` | list | Attendance overrides: `person`, `date`, `home`. |
+| `slots` | list of exactly seven | One per date of the week: `date`, `kind` (`cook`, `leftovers`, `eat_out`, `not_home`), `recipe` (required for `cook`, allowed for `leftovers`, absent otherwise), `servings`, `rationale` and `locked`. |
+| `extra_items` | list | Additions to the shopping list: `text`, an optional `ingredient`, `category` (as an ingredient's, `other` by default) and `is_produce`. |
+| `status` | `draft` \| `accepted` | Whether the week is frozen. |
+
+Attendance, the shopping list and the pantry's status are computed from these on every call, in `src/autobot/kitchen/views.py`, and are stored nowhere (KS-13).
+
+### Kitchen journal line
+
+Defined in `src/autobot/kitchen/models.py` as `JournalLine`. One JSON object per line of `data/kitchen/journal.jsonl`, UTF-8, appended after the write's rename succeeds (KS-4). It is the audit trail, the pantry's history and what `undo` reads.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `at` | ISO 8601 string | When, with seconds and the UTC offset. |
+| `source` | `voice` \| `web` \| `display` \| `agent` \| `import` | Who asked. |
+| `person` | string | The person who asked; empty for an `import`. |
+| `device` | string | The session the write was made in: `room`, or a device's MAC; empty for an `import`. |
+| `operation` | object | `name`, the operation's name, and `args`, its arguments. |
+| `collection` | object | `file`, the file the write changed; `version`, the version it left it at; and `key`, the document's name, ingredient or `start_date`, by which `undo` finds it again. |
+| `replaced` | object, list or `null` | What the write replaced, as it was before; `null` when it made a new document. An `import` holds the collection's previous contents. |
+
+An `undo` is journalled as `{"name": "undo", "args": {"line": n}}`, where `n` is the 1-based number of the line it reverted (KS-23).
 
 ### Document frontmatter
 
@@ -224,4 +325,5 @@ Defined in the YAML block at the top of every managed markdown file under `docs/
 - In what format are rules and agent definitions stored on the local machine? Wake phrases are TOML in `config/autobot.toml`; whether rules and agent definitions join that file or get their own is not decided.
 - How does a wake phrase's `target` name an agent or a rule set? It is a plain string today, and `ack` is its only value.
 - What is the storage form of agent memory: files, a local database, or the ADK's own session storage pointed at local disk?
+  Its first answer is the kitchen store: JSON document files under `data/kitchen/`, written atomically and journalled, behind the `KitchenStore` protocol (KS-1 to KS-5). Whether every later agent's memory takes the same form is still open.
 - Does a session have a persisted shape of its own, or only the memory it leaves behind?

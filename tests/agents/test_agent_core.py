@@ -564,12 +564,13 @@ model = "local"
 fallback = ["gemini", "the server is away"]
 prompt = """
 {MOTHER_PROMPT}"""
+tools = ["set_timer"]
 
-[[agents.tools]]
+[[tools]]
 name = "set_timer"
 description = "Starts a timer on the NUC that rings when it ends."
 
-[[agents.tools.parameters]]
+[[tools.parameters]]
 name = "minutes"
 type = "integer"
 required = true

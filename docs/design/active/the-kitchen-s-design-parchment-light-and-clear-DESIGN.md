@@ -161,9 +161,7 @@ No inset shadow, no border on a border, no third level.
 
 ## Changes needed elsewhere
 
-- **docs/specs/active/the-kitchen-pages-the-planner-on-a-phone-and-the-display-on-the-pixel-tablet-SPEC.md.** KW-11 says the planner's style is "the deck's family (the tier colours and type of DK-22)" and KW-17 says the display has "the contrast of the deck's dark theme"; both now disagree with this document. Each should refer to this design (light parchment, `--k-` tokens, Fraunces and Inter) and keep only its measures (44px/360px; 28px/48px/64px, nothing scrolls on Home). KW-1's "the same style" should name this document as the style.
 - **docs/specs/active/autobot-the-deck-a-browser-game-console-on-branch-local-and-the-daemon-behind-it-SPEC.md.** DK-22's fonts list gains the two kitchen faces served from the same `fonts/` directory, or notes that the kitchen pages carry their own faces under this design.
-- **AGENTS.md.** The context map should name this document as the design the kitchen interfaces follow, so an agent building a kitchen page reads it before `deck.css`.
 - **docs/context/GLOSSARY.md.** Add "parchment" as the kitchen's theme name, and distinguish the kitchen's design from the deck's console and the terminal's themes.
 - **CHANGELOG.md.** Under Unreleased, record the kitchen design system.
 

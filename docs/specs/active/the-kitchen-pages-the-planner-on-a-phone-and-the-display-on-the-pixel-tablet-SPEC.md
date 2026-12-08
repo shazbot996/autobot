@@ -18,6 +18,9 @@ provenance:
   - run: schiele/0315
     at: 2026-12-08T18:20:24.703Z
     mode: revise
+  - run: schiele/0317
+    at: 2026-12-08T18:24:57.379Z
+    mode: revise
 ---
 
 # The kitchen pages: the planner on a phone and the display on the Pixel Tablet
@@ -69,6 +72,7 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
    | `/kitchen/api/weeks` | The `start_date` and `status` of every week that exists. |
    | `/kitchen/api/weeks/<start_date>` | The `Week` (KS-12), its version, the attendance of each night (KS-14), the shopping list split into delivery and produce (KS-14), and the week's ratings. `current` stands for the week that holds today in the household's timezone. |
    | `/kitchen/api/weeks/<start_date>/alternatives/<date>` | The candidates of KA-6 for that night, `?n=` at most 5. Writes nothing. |
+   | `/kitchen/api/journal/newest` | The newest journal line, cut to its text and its person (KW-9). |
    | `/kitchen/api/versions` | Every collection's version and the current week's, in one object (KW-7). |
 
    **Writes (`POST`),** each calling the operation named with the body's arguments and KW-3's three fields, and returning either the written document with its new version or the operation's one-line refusal as `409` with `{"refused": "<the line>"}`:
@@ -117,7 +121,7 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
 
 8. **KW-8. Every refusal on a page is the store's one line, drawn where the action was.** A `409` from a write is shown beside the control that asked, in the operation's words ("Tuesday is locked"; "Tacos: Sam's reflux, tag tomato"), and the page refetches what it showed. A KS-20 low-confidence resolution comes back as a `409` carrying `candidates`, and the page draws the three as buttons; tapping one repeats the write with that `ingredient`. The page never retries on its own and never rewords a refusal. Reason: KS-16's reason is that a mistyped page meets the same refusal a confused model does; showing the line as written is how the household learns the rules, and the candidate buttons are the page's form of KA-15's one question.
 
-9. **KW-9. The API serves one household and never a file.** No endpoint returns a path, a journal line, the raw `journal.jsonl`, an export, or the `[[devices]]` list; `import` and `export` of KS-24 are the command line's except KW-12's seed upload. Reason: DK-36's shape for the daemon's log and KS-24's export refusal are both about keeping the house's data from leaking by habit; a page that could download the journal would be the leak.
+9. **KW-9. The API serves one household and never a file, and serves one line of the journal.** No endpoint returns a path, the raw `journal.jsonl`, an export, journal history, or the `[[devices]]` list; `import` and `export` of KS-24 are the command line's except KW-12's seed upload. The one exception is `GET /kitchen/api/journal/newest`, which returns the newest journal line cut to its text and its person, with no MAC, no path and nothing older, so the display can show the voice-write toast (KW-18). Reason: DK-36's shape for the daemon's log and KS-24's export refusal are both about keeping the house's data from leaking by habit; a page that could download the journal would be the leak. The toast is the reason the one line is served, and the rest of the journal stays unserved.
 
 10. **KW-10. The pages and the API are NUC only, as the daemon is.** They are served by the daemon, which refuses to start off the NUC (DK-7, TS-11), and they read the store at `data/kitchen/` or `AUTOBOT_KITCHEN_DIR` (KS-1). Reason: the store is on the NUC and nowhere else (KS-1), and the daemon is its one writer (KS-6).
 
@@ -158,7 +162,7 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
 
 17. **KW-17. The display is `/kitchen/display`, for the Pixel Tablet in kiosk mode, readable at two metres.** Body type is at least 28 CSS pixels and headings at least 48; no control is smaller than 64 CSS pixels; nothing scrolls on the home view. It is drawn in the kitchen's design (KW-1), the display's type scale and layout, in the same light theme as the planner. It has four views, each reached by a tap on a fixed bottom bar: **Home**, **Recipe**, **Lists**, and **Timers** as a strip visible across the other three (KW-19). Reason: the tablet is docked on a counter and read from the stove; the outside draft's "readable at two metres" is the brief, and the measures are this spec's choice.
 
-18. **KW-18. Home is tonight's card, who's eating, servings, the week strip and the list counts.** Tonight's slot of the current week (KS-12) as the API gives it: the recipe or the kind in words, the attendees' first names, `servings`, and the rationale in one line; a strip of the seven days with each night's dish; the counts of the delivery list and the produce list. Tomorrow's dish is named beneath tonight's after 20:00 in the household's timezone. A tap on tonight's card opens Recipe mode for it. Reason: "what's for dinner" is the kitchen's question, and the display answers it without being asked.
+18. **KW-18. Home is tonight's card, who's eating, servings, the week strip and the list counts.** Tonight's slot of the current week (KS-12) as the API gives it: the recipe or the kind in words, the attendees' first names, `servings`, and the rationale in one line; a strip of the seven days with each night's dish; the counts of the delivery list and the produce list. Tomorrow's dish is named beneath tonight's after 20:00 in the household's timezone. A tap on tonight's card opens Recipe mode for it. When a write arrives by voice (`source = "voice"`), Home shows a one-line toast for 8 s ("Sam: we're out of eggs"), built from the `version` event (KW-7) plus one refetch of `/kitchen/api/journal/newest` (KW-9), because the house should see what autobot heard. Reason: "what's for dinner" is the kitchen's question, and the display answers it without being asked.
 
 19. **KW-19. Recipe mode is large type, ingredients scaled, step by step, with one-tap concurrent timers that run in the page and sound through WebAudio.**
     - **Ingredients** scaled by `servings / servings_base` (the API scales them; the page draws the numbers), with an optional ingredient marked.
@@ -190,6 +194,7 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
 25. **KW-25. Tests drive `DeckApp.handle` as a pure function with the fake gate and the fake `KitchenStore` for every route, every refusal and the Origin check; no browser, no port (DK-40).**
     - Every `GET` endpoint of KW-5 against the in-memory `KitchenStore` of KS-5 seeded from `tests/fixtures/kitchen/seed.json` (KS-26), with a fixed clock; every `POST` endpoint writing and returning the version; every refusal of KS-17 to KS-23 passing through as `409` in the operation's words; KS-2's stale-version refusal; KW-3's `405` on every other path, `400` and `415` on bad bodies, the Origin `403`, and the device gate's `403` with the fakes of `tests/daemon/daemon_fakes.py`.
     - KW-3's filling of `source`, `person` and `device` from the admitted device, discarding the body's; KW-4's `display` header; KW-21's empty person.
+    - KW-9's newest journal line: text and person only, no MAC and no path in the response.
     - KW-6's `plan` and `ask` with the fake language model of `tests/agents/agent_fakes.py` answering scripted tool calls, and the `plan` events in order; the `409` on a second turn.
     - KW-7's stream: the `version` event on a write by a tool, by the keyword agent and by a page, read from the publisher without a socket.
     - The pages' JavaScript holds only what it draws; the review of the page is that no function of it computes attendance, a list, a candidate or a check.
@@ -199,10 +204,9 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
 
 ## Not in this spec
 
-- **Fulfilment:** no ordering, no cart, no grocer integration of any kind, and no particular grocer: the owner shops at Giant Eagle in Columbus, Ohio, and the application may one day serve many grocers, so when fulfilment comes it is a modular part, not built around one store. For now the pages do list-making and gathering only: a list always at hand, and workflows to manage acquiring that list and confirming what has been bought so the household knows what it has. Lists (KW-20) carries a plain mark that a grocer will someday connect, and nothing behind it. Acting as the owner through a grocer's OAuth would cut across GC-4 and needs its own ADR first.
+- **Fulfilment:** no ordering, no cart, no grocer integration of any kind, and no particular grocer: the owner shops at Giant Eagle in Columbus, Ohio, and the application may one day serve many grocers, so when fulfilment comes it is a modular part, not built around one store. For now the pages do list-making and gathering only: a list always at hand, which the owner can copy to make an order by hand. Lists (KW-20) carries a plain mark that a grocer will someday connect, and nothing behind it. There is no workflow here for acquiring the list or confirming what was bought, and no pantry confirmation from a receipt; those are a later feature. Acting as the owner through a grocer's OAuth would cut across GC-4 and needs its own ADR first.
 - **Authentication** of people on a page: DK-12 stands for everything but KW-3's writes; a person is the device's `person`.
 - **Timers on the daemon or by voice:** not built (KW-19).
-- **A toast for voice writes:** wanted, not built. When a write arrives by voice (`source = "voice"`), the display will show a one-line toast for 8 s ("Sam: we're out of eggs"), built from the `version` event plus one refetch of the journal's newest line through a new read endpoint, because the house should see what autobot heard. It waits on KW-9, since that endpoint would be the first to return a journal line (Open Questions).
 - **Breakfast, lunch, nutrition:** the kitchen store's non-goals.
 - **A kitchen screen in the terminal user interface:** none (KS-6).
 - **A new content kind** for the projection: the kitchen page is framed as DK-30's `page`.
@@ -220,7 +224,7 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
 - **Derived (KA-6).** Swap's three alternatives are `propose_alternatives`, restrictions already excluded (KW-14).
 - **Derived (DK-29, IC-23).** The JavaScript holds only what it draws (KW-7, KW-25).
 - **Derived (DK-32).** The kitchen page is framed through the `kitchen` agent's `pages` entry, `https` only (KW-1).
-- **Derived (DK-36, KS-24).** No endpoint serves the journal, an export, a path or the device list (KW-9).
+- **Derived (DK-36, KS-24).** No endpoint serves the journal beyond its newest line, an export, a path or the device list (KW-9).
 - **Derived (DK-7, TS-11, KS-1).** NUC only, store at `data/kitchen/` or `AUTOBOT_KITCHEN_DIR` (KW-10).
 - **Derived (KS-22, KS-23).** Accept freezes; undo of the acceptance is one step for the device that accepted (KW-15).
 - **Derived (KS-13).** Produce check-off is not written to the store; it is a reading aid in `localStorage` keyed to the week's version (KW-20).
@@ -241,6 +245,7 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
 - **Default.** A swap on review writes the rationale "chosen on review"; the direct editor's pick writes none (KW-14, KW-16).
 - **Default.** The display's rating carries no `person`, because the tablet is everyone's (KW-21).
 - **Default.** Timers survive a reload through `localStorage` end times, and repeat their tone every 10 s until tapped (KW-19).
+- **Default.** The newest-journal-line endpoint is `GET /kitchen/api/journal/newest`, and the voice-write toast shows for 8 s (KW-9, KW-18).
 
 ## Changes needed elsewhere
 
@@ -249,7 +254,7 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
 - **docs/context/BRIEF.md.** "What it is not": "It is not a web application" no longer excludes a web application for the household; it becomes "It is not a web service: its pages, the deck and the kitchen, are served inside the house to approved devices and never from the internet". "Who it is for" names the people of the house on approved devices, the deck spec's change made good.
 - **docs/context/INFRASTRUCTURE.md.** The Pixel Tablet as an approved device (its label, its person, that it uses a hardware or static MAC on the house Wi-Fi), its kiosk setup (the house certificate authority installed as a user certificate, Fully Kiosk or app pinning on `/kitchen/display`, screen kept on while docked), all done by the owner by hand.
 - **AGENTS.md.** The kitchen pages: `/kitchen/` and `/kitchen/display` on the daemon, `src/autobot/daemon/kitchen_api.py`, the static pages, and that the kitchen API is the one place the deck accepts `POST`. Under "What not to touch": agents never approve the tablet, never install the certificate authority on it, and never install or pin a kiosk app.
-- **docs/context/SCHEMA.md.** The kitchen API's shapes: each `GET` response (the collection with its `version`; the week with attendance, lists and ratings; the alternatives), each `POST` body and its `409 {"refused": ...}` with optional `candidates`, the `X-Kitchen-Surface` header, the `202 {"turn": ...}`; and the server-sent events `version`, `plan`, `ask`; the daemon socket line `kitchen-version`; the `kitchen` agent's `pages` entry; the journal's `source` values `web` and `display` with their first writers.
+- **docs/context/SCHEMA.md.** The kitchen API's shapes: each `GET` response (the collection with its `version`; the week with attendance, lists and ratings; the alternatives; the newest journal line with its text and person only), each `POST` body and its `409 {"refused": ...}` with optional `candidates`, the `X-Kitchen-Surface` header, the `202 {"turn": ...}`; and the server-sent events `version`, `plan`, `ask`; the daemon socket line `kitchen-version`; the `kitchen` agent's `pages` entry; the journal's `source` values `web` and `display` with their first writers.
 - **docs/specs/active/the-kitchen-store-household-recipes-pantry-and-the-week-on-the-nuc-SPEC.md.** KS-4's `web` and `display` sources now have their writers (KW-4); KS-6's "the kitchen pages, in their own spec" now has one; the open question "Where trigger tags are curated" is answered by KW-12.
 - **docs/specs/active/the-kitchen-skill-mother-plans-the-week-and-keeps-the-pantry-SPEC.md.** The open question "Ratings by voice or by display" is answered by KW-21: the display asks. KA-12's workflow is also started from a page (KW-6).
 - **config/autobot.toml.** The `kitchen` `[[agents]]` table gains `pages = ["https://branch.local:8443/kitchen/"]`.
@@ -259,5 +264,4 @@ The kitchen pages are the third of three kitchen specs. The kitchen store (KS-1 
 
 ## Open Questions
 
-- **Journal lines on the toast.** Should KW-9 admit one read endpoint that returns the newest journal line, cut to its text and its person, with no MAC, no path and no history, so the display can show the voice-write toast? Recommended: yes, for that one line only, because the toast is the reason the endpoint exists and the rest of the journal stays unserved; but KW-9 is not amended until the household has weighed it.
-- **Acquiring and confirming the list.** The owner wants workflows that manage the acquisition of the shopping list and its confirmation, so autobot knows what the household has, without any grocer integration. What form do they take? Not settled beyond that intent: today the delivery list has no check box (KW-20) and the produce check-off is only a reading aid in the page. Recommended: a confirm step that writes a pantry observation (`observe_pantry`, KS-21) for each line marked bought, so the list's own arithmetic stays derived; but whether that is a new screen of the planner or a mode of Lists, and whether it covers the delivery list, produce list or both, is not decided.
+None.

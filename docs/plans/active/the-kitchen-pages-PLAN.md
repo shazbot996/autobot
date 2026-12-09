@@ -36,11 +36,33 @@ provenance:
   - run: schiele/0321
     at: 2026-12-08T18:35:44.657Z
     mode: revise
+  - written: schiele/build-the-kitchen-pages-plan
+    at: 2026-12-08T20:50:00Z
+    mode: apply
+  - run: schiele/0335
+    at: 2026-12-09T17:06:58.054Z
+    mode: revise
+steps:
+  total: 10
+  completed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  status:
+    1: { state: "completed", written: "schiele/build-the-kitchen-pages-plan", at: "2026-12-08T20:50:00Z" }
+    2: { state: "completed", written: "schiele/build-the-kitchen-pages-plan", at: "2026-12-08T20:50:00Z" }
+    3: { state: "completed", written: "schiele/build-the-kitchen-pages-plan", at: "2026-12-08T20:50:00Z" }
+    4: { state: "completed", written: "schiele/build-the-kitchen-pages-plan", at: "2026-12-08T20:50:00Z" }
+    5: { state: "completed", written: "schiele/build-the-kitchen-pages-plan", at: "2026-12-08T20:50:00Z" }
+    6: { state: "completed", written: "schiele/build-the-kitchen-pages-plan", at: "2026-12-08T20:50:00Z" }
+    7: { state: "completed", written: "schiele/revise-the-kitchen-pages-plan", at: "2026-12-09T00:00:00Z" }
+    8: { state: "completed", written: "schiele/revise-the-kitchen-pages-plan", at: "2026-12-09T00:00:00Z" }
+    9: { state: "completed", written: "schiele/revise-the-kitchen-pages-plan", at: "2026-12-09T00:00:00Z" }
+    10: { state: "completed", written: "schiele/revise-the-kitchen-pages-plan", at: "2026-12-09T00:00:00Z" }
 ---
 
 # The Kitchen Pages — Implementation Plan
 
 Implements the The kitchen pages: the planner on a phone and the display on the Pixel Tablet spec (`docs/specs/active/the-kitchen-pages-the-planner-on-a-phone-and-the-display-on-the-pixel-tablet-SPEC.md`), under the kitchen's design (`docs/design/active/the-kitchen-s-design-parchment-light-and-clear-DESIGN.md`).
+
+All ten steps are built. Steps 1 to 6 were checked by their tests; steps 7 to 10, whose "Done when" needs a person looking at the pages, were checked by the owner and are complete. What the kitchen skill alone can supply (the alternatives route's candidates, Mother's planning turn and the `slot` events) still waits on it, as step 6 and choice 11 say.
 
 This is an initial plan. What exists: the kitchen store with every operation of KS-16 and the views of KS-13 (`src/autobot/kitchen/`), the in-memory fake and the seed (`tests/kitchen/kitchen_fakes.py`, `tests/fixtures/kitchen/seed.json`); the daemon's pure dispatch `DeckApp.handle` with the Host, Origin and gate checks in DK-37's order, answering every non-`GET` with `405` and never reading a body; the TLS handler that writes one `Content-Length` body per response; `DaemonPublisher` on `run/daemon.sock`; `Sessions` with one session per device and `say()` putting a typed turn to a session; `AgentConfig.pages` and the projection's `page` kind. What does not exist: `src/autobot/daemon/kitchen_api.py`, `src/autobot/deck/static/kitchen/`, a `KitchenStore` held by the daemon (`DaemonServices` has none), a streaming response, the two kitchen faces in `fonts/`, and the whole of the kitchen skill: `src/autobot/kitchen/planning.py` (`propose_alternatives`, KA-6), the kitchen tools and Mother's planning workflow (KA-12), and the `kitchen` agent (`ROUTE_AGENTS` does not admit the name). The alternatives endpoint and the `plan` and `ask` turns stand on that unbuilt work; step 6 builds the daemon's side of them against a seam and says what lands only with the kitchen skill.
 
@@ -229,23 +251,6 @@ This step stands on the kitchen skill, which is not built. It builds the daemon'
 - A kitchen screen in the terminal user interface.
 - Approving the tablet, installing the certificate authority, pinning a kiosk app.
 - A dark mode or a night mode for the display.
-
-## Settled without asking
-
-- **Derived (KW-1, KW-5).** The API is `src/autobot/daemon/kitchen_api.py` and the pages are under `src/autobot/deck/static/kitchen/`, served through `DeckApp` at `/kitchen/static/*` so `_plain_name` keeps refusing a path with a slash.
-- **Derived (KW-3, DK-37).** The check order is unchanged; the `POST` exception is tested after the Origin check, as `_dispatch` is laid out today.
-- **Derived (KW-4).** The surface header's two values and the `400` on any other.
-- **Derived (KW-7).** The daemon's `KitchenStore` publishes after each write; `DaemonServices` gains the store because KS-6 makes the daemon its one writer and it holds none today.
-- **Derived (KW-10, KS-1).** `FileKitchenStore(kitchen_dir())` honours `AUTOBOT_KITCHEN_DIR`.
-- **Derived (the design record, "Color System", "Typography", "Components").** Every token, step, radius, shadow and component class in `kitchen.css` is the record's; the spec's 44/64 px and 28/48 px are floors it meets.
-- **Derived (the design record, "Accessibility").** `<button>`, `<label for>`, `<nav aria-current>`, `aria-pressed` tiles, the attendance `<table>`, `role="alert"` on the refusal line, `aria-live="assertive"` for a timer at zero.
-- **Derived (KW-9).** The newest journal line is cut to text, person and source; the `source` is needed for KW-18's `voice` test and is not a MAC or a path.
-- **Derived (KW-25, DK-40).** Tests on `handle` with `FakeGate`, the seeded `InMemoryKitchenStore` and `FakeClock`; the fonts and the real page are not read by a test except the two reading tests of the stylesheet and the script.
-- **Default.** `KitchenEvents` closes a subscription past 256 unread events, as the publisher drops a slow reader.
-- **Default.** The deck's link to `/kitchen/` sits in the projection header beside HOME, in the deck's look.
-- **Default.** The thumbs prompt's "gone for the night" is kept in `sessionStorage` by date, because `localStorage` holds only the timers and the produce marks (KW-19, KW-22).
-- **Default.** The faces are committed woff2 files obtained by the developer, as the deck's three were; nothing downloads them at run time.
-- **Default.** Choices 1 to 12 above.
 
 ## Changes needed elsewhere
 

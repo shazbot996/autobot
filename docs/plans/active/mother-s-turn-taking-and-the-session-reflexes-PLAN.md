@@ -36,6 +36,9 @@ provenance:
   - run: schiele/0354
     at: 2026-12-10T14:36:27.897Z
     mode: revise
+  - run: schiele/0355
+    at: 2026-12-10T14:41:25.867Z
+    mode: revise
 ---
 
 # Mother's turn-taking and the session reflexes — Implementation Plan
@@ -190,7 +193,7 @@ Implements the Mother's turn-taking and the session reflexes spec (`docs/specs/a
 
 ## 12. Choices the spec leaves open
 
-1. **The yes and no words are restored as `[words] yes` and `[words] no`.** TT-7 answers "More?" with the `[words]` yes and no words, but the loader refuses those keys today (`_CONFIRMATION_WORDS`, "autobot no longer asks for a confirmation"). The plan restores them as plain word lists, used only by the composing prompt, and the Word lists screen edits them. See the open question.
+1. **The yes and no words are restored as `[words] yes` and `[words] no`.** TT-7 answers "More?" with the `[words]` yes and no words, but the loader refuses those keys today (`_CONFIRMATION_WORDS`, "autobot no longer asks for a confirmation"). The plan restores them as plain word lists, used only by the composing prompt, and the Word lists screen edits them. TT-19 already treats `[words]` as the one home of spoken switches the owner renames there, so the pair is not a committed pair in `core.py`.
 2. **The semantic check asks `chat`, not `/v1/route`.** TT-4 asks for a `/v1/route`-sized request; `/v1/route` takes a transcript and a closed list of agents, not a yes/no question. A one-message non-streaming `chat` is the same size and reaches the same model.
 3. **The router forwards the five verbs**, as it forwards `quiet`: the running experience the reflex reaches is the router, and Mother is its agent.
 4. **The `caught` row is timed by `Core`** as a detail line, since the row starts at a stretch's end rather than at a reflex, and `Core` has the stretch's `speech_ended_at`; the reflex rows stay in `Reflexes.timings`.
@@ -226,4 +229,4 @@ Implements the Mother's turn-taking and the session reflexes spec (`docs/specs/a
 
 ## Open Questions
 
-- **The yes and no words.** TT-7 reuses `[words] yes`/`no`, which the project removed when confirmations went (the loader refuses the keys by name). Restore them as word lists, or answer "More?" with a committed pair in `core.py`? Recommended: restore them, because the spec says so and TT-19 already treats `[words]` as the one home of spoken switches the owner renames on the Word lists screen.
+None.

@@ -811,6 +811,16 @@ def test_the_prompts_screen_shows_the_two_texts_and_the_nucs_prompt_whole(
         "add_item",
         "remove_item",
         "read_list",
+        "get_week_context",
+        "search_recipes",
+        "propose_alternatives",
+        "set_slot",
+        "swap_slots",
+        "add_experiment_recipe",
+        "add_extra_item",
+        "set_pantry_level",
+        "pantry_query",
+        "explain_plan",
     ]
     assert "does not reach the NUC" in shown["note"]
 

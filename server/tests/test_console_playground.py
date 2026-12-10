@@ -393,7 +393,7 @@ def test_a_dry_run_through_the_server_and_with_the_core_agents_own_tools(
     assert sent["stream"] is False
     assert sent["tools"] == [Tool.from_json(TIMER).to_json()]
     assert trial.desk.link.replies[-1].closed
-    # Without a typed schema, the core agent's own tools go: the five list tools (TK-13).
+    # Without a typed schema, the core agent's own tools go: her fifteen (TK-13, KA-8).
     trial.desk.link.chat_lines = [
         json.dumps({"message": {"role": "assistant", "content": "{}"}}).encode()
     ]
@@ -406,6 +406,16 @@ def test_a_dry_run_through_the_server_and_with_the_core_agents_own_tools(
         "add_item",
         "remove_item",
         "read_list",
+        "get_week_context",
+        "search_recipes",
+        "propose_alternatives",
+        "set_slot",
+        "swap_slots",
+        "add_experiment_recipe",
+        "add_extra_item",
+        "set_pantry_level",
+        "pantry_query",
+        "explain_plan",
     ]
     assert plain["tool_calls"] == []
     with pytest.raises(BadRequest, match="the tool schema is not a tool"):
@@ -528,8 +538,9 @@ def test_the_screen_says_what_can_be_tried_and_that_the_nuc_shares_the_card(
     assert shown["displaces"] is True and shown["confirm"] == CONFIRM
     assert "may wait or time out" in shown["note"]
     assert (
-        [tool["name"] for tool in shown["core_tools"]]
+        [tool["name"] for tool in shown["core_tools"]][:5]
         == ["list_lists", "create_list", "add_item", "remove_item", "read_list"]
+        and len(shown["core_tools"]) == 15
         and shown["nuc_error"] == ""
         and shown["held"] is False
     )

@@ -29,6 +29,7 @@ from autobot.config import (
     AGENT_CAMERA,
     AGENT_ECHO,
     AGENT_INTRODUCE,
+    AGENT_KITCHEN,
     AGENT_LISTS,
     AGENT_MOTHER,
     AGENT_QUESTION,
@@ -47,6 +48,7 @@ AGENT_NOTES = {
     AGENT_INTRODUCE: "says who autobot is and how he works",
     AGENT_MOTHER: "Mother talks with you, by name or when no command matches",
     AGENT_LISTS: "adds to a list, removes from one, reads one, or makes one",
+    AGENT_KITCHEN: "says what is for dinner, and keeps the pantry and the list",
 }
 
 _APOSTROPHES = re.compile(r"['’]")

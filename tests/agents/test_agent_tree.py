@@ -61,6 +61,7 @@ def test_the_root_is_the_wake_phrase_and_the_agents_stand_in_rule_order() -> Non
         "camera",
         "introduce",
         "lists",
+        "kitchen",
         "echo",
     ]
     # Mother is not on the agents' level: she is the boss at the end of the

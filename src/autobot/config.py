@@ -57,6 +57,8 @@ AGENT_INTRODUCE = "introduce"
 AGENT_MOTHER = "mother"
 # The lists skill's keyword door: a few fixed sentences, no model (TK-12).
 AGENT_LISTS = "lists"
+# The kitchen skill's keyword door: dinner, the pantry and the list, no model (KA-9).
+AGENT_KITCHEN = "kitchen"
 # What the core agent was named before it was Mother: refused, with a hint.
 _OLD_CORE_NAME = "core"
 ROUTE_AGENTS = (
@@ -68,6 +70,7 @@ ROUTE_AGENTS = (
     AGENT_INTRODUCE,
     AGENT_MOTHER,
     AGENT_LISTS,
+    AGENT_KITCHEN,
 )
 # The mode the `forecast` rule hands the weather agent (AG-7).
 MODE_FORECAST = "forecast"
@@ -169,6 +172,30 @@ class TonesConfig:
     sound: str = DEFAULT_SOUND
     notes: tuple[str, str] = DEFAULT_NOTES
     volume: float = DEFAULT_VOLUME
+    # Mother's own family, `[tones.mother]` (TT-14).
+    mother: MotherTonesConfig = field(default_factory=lambda: MotherTonesConfig())
+
+
+# Mother's tones when `[tones.mother]` is absent: lower notes on a plain
+# sine, plainly not autobot's `tick` on `E5 A5` (TT-14).
+DEFAULT_MOTHER_SOUND = "sine"
+DEFAULT_MOTHER_NOTES = ("C4", "G4")
+DEFAULT_MOTHER_VOLUME = 0.3
+# The one line a `[tones.mother]` equal to `[tones]` is refused with (TT-14).
+TONES_MUST_DIFFER = "[tones.mother] must differ from [tones] in its sound or its notes"
+
+
+@dataclass(frozen=True)
+class MotherTonesConfig:
+    """The `[tones.mother]` table: the tones Mother plays (TT-13, TT-14).
+
+    The keys of `[tones]`. Her verbs are `caught` A, `taken` A B, `waiting`
+    B and `fallback` B A A. A `volume` of 0 turns her tones off (TT-17).
+    """
+
+    sound: str = DEFAULT_MOTHER_SOUND
+    notes: tuple[str, str] = DEFAULT_MOTHER_NOTES
+    volume: float = DEFAULT_MOTHER_VOLUME
 
 
 # The personas: who speaks (MO-5). autobot himself, Tier 1, is `reflex`;
@@ -221,15 +248,47 @@ class VoicesConfig:
         return self.voice(PERSONA_MOTHER)
 
 
+# Mother's two listening modes (TT-1): a pause takes the turn in `quick`;
+# only the `submit` reflex does in `composing`.
+LISTENING_MODE_QUICK = "quick"
+LISTENING_MODE_COMPOSING = "composing"
+LISTENING_MODES = (LISTENING_MODE_QUICK, LISTENING_MODE_COMPOSING)
+
+
 @dataclass(frozen=True)
 class TimingConfig:
     """The `[timing]` table: timings tuned once the face is running (MO-12)."""
 
-    # The silence Mother waits for before she takes a later turn, in seconds.
-    turn_quiet_seconds: float = 1.2
+    # The standing listening mode, one of `LISTENING_MODES`: the mode Mother
+    # listens in when the daemon starts, and goes back to after every turn.
+    # The `compose` and `quick` reflexes ("long question", "short question")
+    # change the standing mode for as long as the daemon runs; this key is
+    # what it starts from, and the Reflexes and timing screen writes it.
+    listening_mode: str = LISTENING_MODE_QUICK
+    # The quick pause: the silence Mother waits for before she takes a turn,
+    # in seconds, above 0 and at most `TURN_QUIET_SECONDS_MAX` (TT-3).
+    turn_quiet_seconds: float = 0.9
     # The budget for her first spoken word after the owner stops speaking,
     # in seconds (IS-4). A turn over it is a detail line, not an error.
     first_word_budget_seconds: float = 2.0
+    # Whether the `caught` tone plays for each stretch in quick mode: a
+    # tuning aid for the quick pause (TT-13).
+    quick_caught_tone: bool = True
+    # Whether the semantic check may extend the quick pause once (TT-4).
+    endpoint_check: bool = False
+    # The semantic check's budget, in seconds (TT-4).
+    endpoint_check_seconds: float = 0.25
+    # The silence in composing before Mother asks "More?", in seconds (TT-7).
+    compose_prompt_seconds: float = 8.0
+    # How many times she asks before she waits quietly (TT-7).
+    compose_prompts: int = 3
+
+
+# The most seconds the quick pause may be (TT-3), any other timing of
+# `[timing]` may be, and the most prompts of composing (TT-18).
+TURN_QUIET_SECONDS_MAX = 5.0
+TIMING_SECONDS_MAX = 60.0
+COMPOSE_PROMPTS_MAX = 10
 
 
 @dataclass(frozen=True)
@@ -269,6 +328,27 @@ DEFAULT_ROUTES = (
     # The lists agent's two commands stand before the echo's (TK-12).
     RouteConfig(command="list", agent=AGENT_LISTS),
     RouteConfig(command="lists", agent=AGENT_LISTS),
+    # The kitchen agent's three commands, with the sentences of its forms (KA-9, KA-10).
+    RouteConfig(
+        command="dinner",
+        agent=AGENT_KITCHEN,
+        examples=("what's for dinner", "what are we having tonight"),
+    ),
+    RouteConfig(
+        command="pantry",
+        agent=AGENT_KITCHEN,
+        examples=(
+            "we're out of cumin",
+            "we're low on rice",
+            "how much rice do we have",
+            "what are we low on",
+        ),
+    ),
+    RouteConfig(
+        command="kitchen",
+        agent=AGENT_KITCHEN,
+        examples=("we're eating out friday", "undo that"),
+    ),
     RouteConfig(command="echo", agent=AGENT_ECHO),
 )
 
@@ -279,12 +359,31 @@ REFLEX_PROGRESS = "progress"
 REFLEX_QUIET = "quiet"
 REFLEX_REPEAT = "repeat"
 REFLEX_SERVER = "server"
+# The six that act on Mother's session, as buttons act on a form (TT-8).
+REFLEX_SUBMIT = "submit"
+REFLEX_HOLD = "hold"
+REFLEX_DROP_LAST = "drop_last"
+REFLEX_READ_BACK = "read_back"
+REFLEX_COMPOSE = "compose"
+REFLEX_QUICK = "quick"
+# The two of them that also set the standing listening mode, so they act
+# with no session running: `compose` makes it composing, `quick` quick.
+MODE_REFLEX_ACTIONS = (REFLEX_COMPOSE, REFLEX_QUICK)
+SESSION_REFLEX_ACTIONS = (
+    REFLEX_SUBMIT,
+    REFLEX_HOLD,
+    REFLEX_DROP_LAST,
+    REFLEX_READ_BACK,
+    REFLEX_COMPOSE,
+    REFLEX_QUICK,
+)
 REFLEX_ACTIONS = (
     REFLEX_CANCEL,
     REFLEX_PROGRESS,
     REFLEX_QUIET,
     REFLEX_REPEAT,
     REFLEX_SERVER,
+    *SESSION_REFLEX_ACTIONS,
 )
 
 
@@ -298,14 +397,20 @@ class ReflexConfig:
     action: str
 
 
-# The reflexes when the file has no `[[reflexes]]`: the five of EC-8. Each
-# acts at once: a reflex never asks first.
+# The reflexes when the file has no `[[reflexes]]`: the five of EC-8 and the
+# six session reflexes of TT-8. Each acts at once: a reflex never asks first.
 DEFAULT_REFLEXES = (
     ReflexConfig(phrase="cancel", action=REFLEX_CANCEL),
     ReflexConfig(phrase="check progress", action=REFLEX_PROGRESS),
     ReflexConfig(phrase="stop talking", action=REFLEX_QUIET),
     ReflexConfig(phrase="repeat that", action=REFLEX_REPEAT),
     ReflexConfig(phrase="server status", action=REFLEX_SERVER),
+    ReflexConfig(phrase="that's all", action=REFLEX_SUBMIT),
+    ReflexConfig(phrase="hold on", action=REFLEX_HOLD),
+    ReflexConfig(phrase="scratch that", action=REFLEX_DROP_LAST),
+    ReflexConfig(phrase="read it back", action=REFLEX_READ_BACK),
+    ReflexConfig(phrase="long question", action=REFLEX_COMPOSE),
+    ReflexConfig(phrase="short question", action=REFLEX_QUICK),
 )
 
 # The most seconds a session timing may be set to (EC-9).
@@ -450,6 +555,162 @@ LISTS_TOOLS = (
     TOOL_REMOVE_ITEM,
     TOOL_READ_LIST,
 )
+# The ten tools of the kitchen skill (KA-3). None names a `[[skills]]` table:
+# the kitchen store is on this machine and has no shared setting.
+TOOL_GET_WEEK_CONTEXT = "get_week_context"
+TOOL_SEARCH_RECIPES = "search_recipes"
+TOOL_PROPOSE_ALTERNATIVES = "propose_alternatives"
+TOOL_SET_SLOT = "set_slot"
+TOOL_SWAP_SLOTS = "swap_slots"
+TOOL_ADD_EXPERIMENT_RECIPE = "add_experiment_recipe"
+TOOL_ADD_EXTRA_ITEM = "add_extra_item"
+TOOL_SET_PANTRY_LEVEL = "set_pantry_level"
+TOOL_PANTRY_QUERY = "pantry_query"
+TOOL_EXPLAIN_PLAN = "explain_plan"
+KITCHEN_TOOLS = (
+    TOOL_GET_WEEK_CONTEXT,
+    TOOL_SEARCH_RECIPES,
+    TOOL_PROPOSE_ALTERNATIVES,
+    TOOL_SET_SLOT,
+    TOOL_SWAP_SLOTS,
+    TOOL_ADD_EXPERIMENT_RECIPE,
+    TOOL_ADD_EXTRA_ITEM,
+    TOOL_SET_PANTRY_LEVEL,
+    TOOL_PANTRY_QUERY,
+    TOOL_EXPLAIN_PLAN,
+)
+# What a kitchen tool's argument may be, as the kitchen store has them (KS-8
+# to KS-12). Written here and not imported, so the loader stands alone; a
+# test holds them equal to the store's.
+KITCHEN_EFFORTS = ("quick", "normal", "project")
+KITCHEN_RECIPE_SOURCES = ("family", "experiment")
+KITCHEN_SLOT_KINDS = ("cook", "leftovers", "eat_out", "not_home")
+KITCHEN_LEVELS = ("out", "low", "1/4", "half", "3/4", "full")
+
+
+def _slot(
+    name: str,
+    type: str = "string",
+    *,
+    required: bool = False,
+    values: tuple[ParameterValue, ...] = (),
+) -> ParameterConfig:
+    return ParameterConfig(name=name, type=type, values=values, required=required)
+
+
+KITCHEN_TOOL_ENTRIES = (
+    ToolEntry(
+        name=TOOL_GET_WEEK_CONTEXT,
+        description=(
+            "Gives everything needed to plan a week of dinners: the goals, who "
+            "eats each night, the seven slots, each person's restrictions and "
+            "dislikes, what the pantry is low on, and recent ratings. week is "
+            "the week's first date, YYYY-MM-DD; left out, it is this week."
+        ),
+        parameters=(_slot("week"),),
+    ),
+    ToolEntry(
+        name=TOOL_SEARCH_RECIPES,
+        description=(
+            "Finds recipes of the family's library, at most ten, by cuisine, "
+            "effort, source or part of the name."
+        ),
+        parameters=(
+            _slot("cuisine"),
+            _slot("effort", values=KITCHEN_EFFORTS),
+            _slot("source", values=KITCHEN_RECIPE_SOURCES),
+            _slot("text"),
+        ),
+    ),
+    ToolEntry(
+        name=TOOL_PROPOSE_ALTERNATIVES,
+        description=(
+            "Gives up to n recipes that may be cooked on a date, best first, "
+            "each with notes. It never offers a recipe somebody eating that "
+            "night must not eat. date is YYYY-MM-DD; n is 1 to 5."
+        ),
+        parameters=(_slot("date", required=True), _slot("n", "integer")),
+    ),
+    ToolEntry(
+        name=TOOL_SET_SLOT,
+        description=(
+            "Writes one night's dinner. kind cook needs a recipe by its name; "
+            "give a one-line rationale. Refuses a locked night, and a recipe "
+            "somebody eating that night must not eat. date is YYYY-MM-DD."
+        ),
+        parameters=(
+            _slot("date", required=True),
+            _slot("kind", required=True, values=KITCHEN_SLOT_KINDS),
+            _slot("recipe"),
+            _slot("rationale"),
+            _slot("servings", "integer"),
+        ),
+    ),
+    ToolEntry(
+        name=TOOL_SWAP_SLOTS,
+        description=(
+            "Exchanges two nights' dinners in the same week. Refuses a locked "
+            "night. Both dates are YYYY-MM-DD."
+        ),
+        parameters=(_slot("date_a", required=True), _slot("date_b", required=True)),
+    ),
+    ToolEntry(
+        name=TOOL_ADD_EXPERIMENT_RECIPE,
+        description=(
+            "Adds a new recipe to the library as an experiment. cuisine_tags, "
+            "steps and trigger_tags are lists written as one text with ; "
+            "between the items. ingredients is the same, each item written "
+            "as: quantity unit ingredient, for example 2 cup rice; 1 lemons."
+        ),
+        parameters=(
+            _slot("name", required=True),
+            _slot("cuisine_tags", required=True),
+            _slot("effort", required=True, values=KITCHEN_EFFORTS),
+            _slot("servings_base", "integer", required=True),
+            _slot("ingredients", required=True),
+            _slot("steps", required=True),
+            _slot("trigger_tags"),
+        ),
+    ),
+    ToolEntry(
+        name=TOOL_ADD_EXTRA_ITEM,
+        description=(
+            "Adds one item to this week's shopping list. is_produce is true "
+            "for fresh fruit and vegetables."
+        ),
+        parameters=(_slot("text", required=True), _slot("is_produce", "boolean")),
+    ),
+    ToolEntry(
+        name=TOOL_SET_PANTRY_LEVEL,
+        description=(
+            "Records how much of an ingredient the pantry holds now. When the "
+            "ingredient is uncertain it answers with the closest names and "
+            "writes nothing."
+        ),
+        parameters=(
+            _slot("ingredient", required=True),
+            _slot("level", required=True, values=KITCHEN_LEVELS),
+        ),
+    ),
+    ToolEntry(
+        name=TOOL_PANTRY_QUERY,
+        description=(
+            "Says what the pantry was last said to hold of an ingredient, and "
+            "how many days ago. With no ingredient, gives everything that is "
+            "below its target."
+        ),
+        parameters=(_slot("ingredient"),),
+    ),
+    ToolEntry(
+        name=TOOL_EXPLAIN_PLAN,
+        description=(
+            "Gives the week as it is planned: each night's dinner, who eats, "
+            "whether it is locked, and why. week is the week's first date, "
+            "YYYY-MM-DD; left out, it is this week."
+        ),
+        parameters=(_slot("week"),),
+    ),
+)
 # The catalogue entries used for any tool the file does not define.
 DEFAULT_TOOLS = (
     _list_tool(TOOL_LIST_LISTS, "Gives the names of every list the owner keeps."),
@@ -475,6 +736,7 @@ DEFAULT_TOOLS = (
         "Gives the items of a list, in the order they were added.",
         "list",
     ),
+    *KITCHEN_TOOL_ENTRIES,
 )
 # The settings used for any skill the file does not define.
 DEFAULT_SKILLS = (SkillConfig(name=SKILL_LISTS),)
@@ -580,6 +842,30 @@ managed with add_item, remove_item and read_list. A name that matches no
 list is made with create_list first. When the name is close to an existing
 one but not the same, or you cannot tell, ask before you act. When asked
 which lists there are, call list_lists and say them.
+You plan the household's dinners and keep its pantry with the kitchen tools.
+Choose from the family's recipes first. A new recipe is added with
+add_experiment_recipe before it is planned.
+Never move a locked night.
+Give a one-line rationale with every set_slot, made from the candidate's
+notes.
+When a tool answers that it is not sure which ingredient was meant, ask the
+owner which of the names it gave, and call the tool again. Never pick one
+yourself.
+A pantry answer always says how old it is, in days.
+When a tool refuses, say what was refused and why in one sentence, then
+offer the next candidate or ask.
+When your tools are unavailable, say so in one line and stop. Name no dish,
+no level and no night.
+To plan a week:
+1. Say one short line first, such as "Let me look at the week."
+2. Call get_week_context once.
+3. Call propose_alternatives for each open cook night, as many in one round
+   as there are nights.
+4. Call set_slot for each night. When one is refused, use the next candidate.
+5. Call explain_plan once, and say the week in two or three sentences.
+A week that needs more rounds than you have is finished next turn. Say so.
+When you have planned or been asked about the week, the screen shows the
+week.
 """
 # What the core agent says when neither the server nor Gemini can answer.
 CORE_AWAY_LINE = "the server is away"
@@ -589,6 +875,9 @@ CAMERA_COMMANDS = """\
 make fourway-server
 make fourway
 """
+
+# The kitchen's planner page, on the daemon's own address (KW-1).
+KITCHEN_PAGE = "https://branch.local:8443/kitchen/"
 
 # The definitions used for any agent the file does not define.
 DEFAULT_AGENTS = (
@@ -648,8 +937,9 @@ DEFAULT_AGENTS = (
         voice=PERSONA_MOTHER,
         model=MODEL_LOCAL,
         fallback=(MODEL_GEMINI, CORE_AWAY_LINE),
-        # The five tools of the lists skill (TK-13).
-        tools=LISTS_TOOLS,
+        # The five tools of the lists skill and the ten of the kitchen
+        # skill (TK-13, KA-8).
+        tools=(*LISTS_TOOLS, *KITCHEN_TOOLS),
         # She stays until the owner goes home or cancels.
         stays=True,
     ),
@@ -662,6 +952,18 @@ DEFAULT_AGENTS = (
         skill=SKILL_LISTS,
         # A list that was read stays a while.
         linger_seconds=5.0,
+    ),
+    AgentConfig(
+        name=AGENT_KITCHEN,
+        description=(
+            "Answers what is for dinner, keeps the pantry's levels, adds to "
+            "the shopping list and marks a night as eating out."
+        ),
+        listening=True,
+        # Tonight's dinner stays a while.
+        linger_seconds=5.0,
+        # The planner, which the deck's projection may show (KW-1).
+        pages=(KITCHEN_PAGE,),
     ),
 )
 
@@ -678,6 +980,17 @@ class WordsConfig:
     # The home words: said alone in a session, at any step, they end it and
     # take the screen home to the map, whatever runs (Mother included).
     home: tuple[str, ...] = ("go back", "go home")
+    # The composing phrases: said alone to Mother in quick mode, one enters
+    # composing and is not sent to the model (TT-5, TT-19).
+    compose: tuple[str, ...] = (
+        "I have a longer question",
+        "long question",
+        "let me think out loud",
+    )
+    # The yes and no words: they answer Mother's "More?" in composing, and
+    # nothing else (TT-7).
+    yes: tuple[str, ...] = ("yes", "yeah", "yep")
+    no: tuple[str, ...] = ("no", "nope", "that's it")
 
 
 @dataclass(frozen=True)
@@ -777,7 +1090,7 @@ class ServerConfig:
     # The most characters of hints sent with a transcription (IS-16).
     hint_chars: int = 500
     # The most rounds of tool calls in one turn (IS-21).
-    tool_rounds: int = 3
+    tool_rounds: int = 4
     # How long, in seconds, the core agent waits for the next turn (IS-19).
     core_listen_seconds: float = 10.0
     # The server's speech-to-text model, relative to its checkout (IS-10).
@@ -1054,6 +1367,7 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
     gcp = _gcp(data)
     skills = _skills(data, gcp.buckets)
     tools = _catalogue(data, skills)
+    reflexes = _reflexes(data, routes)
     return Config(
         host=host,
         audio=audio,
@@ -1067,9 +1381,9 @@ def parse_config(data: Mapping[str, object], path: Path | None = None) -> Config
         agents=_agents(data, voices, deck.hostnames, tools, skills),
         tools=tools,
         skills=skills,
-        words=_words(data),
+        words=_words(data, routes, reflexes),
         server=_server(data),
-        reflexes=_reflexes(data, routes),
+        reflexes=reflexes,
         session=_session(data),
         deck=deck,
         devices=_devices(data),
@@ -1408,14 +1722,58 @@ def _voices(data: Mapping[str, object]) -> VoicesConfig:
 def _timing(data: Mapping[str, object]) -> TimingConfig:
     """The `[timing]` table (MO-12); each timing its default when absent."""
     table = _table(data, "timing", required=False)
-    keys = ("turn_quiet_seconds", "first_word_budget_seconds")
-    _reject_unknown(table, "timing", keys)
+    seconds = {
+        "turn_quiet_seconds": TURN_QUIET_SECONDS_MAX,
+        "first_word_budget_seconds": TIMING_SECONDS_MAX,
+        "endpoint_check_seconds": TIMING_SECONDS_MAX,
+        "compose_prompt_seconds": TIMING_SECONDS_MAX,
+    }
+    flags = ("quick_caught_tone", "endpoint_check")
+    _reject_unknown(
+        table, "timing", (*seconds, *flags, "compose_prompts", "listening_mode")
+    )
     defaults = TimingConfig()
+    mode = table.get("listening_mode", defaults.listening_mode)
+    if not isinstance(mode, str) or mode.strip() not in LISTENING_MODES:
+        raise ConfigError(
+            f"[timing] listening_mode must be one of: {', '.join(LISTENING_MODES)}"
+        )
+    numbers: dict[str, float] = {}
+    for key, most in seconds.items():
+        value = table.get(key, getattr(defaults, key))
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not 0 < value <= most
+        ):
+            raise ConfigError(
+                f"[timing] {key} must be a number of seconds above 0 and at most "
+                f"{most:g}"
+            )
+        numbers[key] = float(value)
+    prompts = table.get("compose_prompts", defaults.compose_prompts)
+    if (
+        isinstance(prompts, bool)
+        or not isinstance(prompts, int)
+        or not 1 <= prompts <= COMPOSE_PROMPTS_MAX
+    ):
+        raise ConfigError(
+            f"[timing] compose_prompts must be a whole number from 1 to "
+            f"{COMPOSE_PROMPTS_MAX}"
+        )
     return TimingConfig(
-        **{
-            key: _positive_number(table, "timing", key, default=getattr(defaults, key))
-            for key in keys
-        }
+        listening_mode=mode.strip(),
+        turn_quiet_seconds=numbers["turn_quiet_seconds"],
+        first_word_budget_seconds=numbers["first_word_budget_seconds"],
+        quick_caught_tone=_bool(
+            table, "timing", "quick_caught_tone", default=defaults.quick_caught_tone
+        ),
+        endpoint_check=_bool(
+            table, "timing", "endpoint_check", default=defaults.endpoint_check
+        ),
+        endpoint_check_seconds=numbers["endpoint_check_seconds"],
+        compose_prompt_seconds=numbers["compose_prompt_seconds"],
+        compose_prompts=prompts,
     )
 
 
@@ -1954,11 +2312,48 @@ def url_complaint(text: str) -> str | None:
     return "an address looks like http://192.168.86.53:8300"
 
 
-def _words(data: Mapping[str, object]) -> WordsConfig:
+# The lists of `[words]`, in the order they are read and shown.
+WORD_LISTS = ("actions", "home", "compose", "yes", "no")
+
+
+def compose_clash(
+    phrase: str,
+    reflexes: Sequence[ReflexConfig],
+    routes: Sequence[RouteConfig],
+) -> str | None:
+    """Why `phrase` cannot be a composing phrase, or None (TT-8, TT-19).
+
+    One line, the loader's and the Word lists screen's alike: a composing
+    phrase may not be a reflex's phrase or a rule's command. The `compose`
+    reflex's own phrase is let through: said with the wake phrase or to
+    Mother, "long question" means the one thing.
+    """
+    key = _phrase_key(phrase)
+    for reflex in reflexes:
+        if reflex.action == REFLEX_COMPOSE:
+            continue
+        if _phrase_key(reflex.phrase) == key:
+            return (
+                f"[words] compose: {phrase!r} is the phrase of the {reflex.action} "
+                "reflex: one phrase cannot be both"
+            )
+    for route in routes:
+        if _phrase_key(route.command) == key:
+            return (
+                f"[words] compose: {phrase!r} is the command of the [[routes]] "
+                f"rule {route.command!r} (agent {route.agent})"
+            )
+    return None
+
+
+def _words(
+    data: Mapping[str, object],
+    routes: Sequence[RouteConfig] = (),
+    reflexes: Sequence[ReflexConfig] = (),
+) -> WordsConfig:
     """The `[words]` table; each list its default when absent."""
     table = _table(data, "words", required=False)
-    keys = ("actions", "home")
-    _reject_removed(table, "words", _CONFIRMATION_WORDS)
+    keys = WORD_LISTS
     _reject_unknown(table, "words", keys)
     defaults = WordsConfig()
     lists: dict[str, tuple[str, ...]] = {}
@@ -1971,7 +2366,7 @@ def _words(data: Mapping[str, object]) -> WordsConfig:
             raise ConfigError(f"[words] {key} must be a list of words")
         words = tuple(" ".join(str(word).split()) for word in raw)
         for word in words:
-            folded = word.lower()
+            folded = _phrase_key(word)
             if seen.get(folded) == key:
                 raise ConfigError(f"[words] {key} lists {word!r} more than once")
             if folded in seen:
@@ -1981,9 +2376,18 @@ def _words(data: Mapping[str, object]) -> WordsConfig:
                 )
             seen[folded] = key
         lists[key] = words
+    if not lists["compose"]:
+        raise ConfigError("[words] compose must list at least one phrase")
+    for phrase in lists["compose"]:
+        clash = compose_clash(phrase, reflexes, routes)
+        if clash is not None:
+            raise ConfigError(clash)
     return WordsConfig(
         actions=lists["actions"],
         home=lists["home"],
+        compose=lists["compose"],
+        yes=lists["yes"],
+        no=lists["no"],
     )
 
 
@@ -2064,37 +2468,74 @@ def _session(data: Mapping[str, object]) -> SessionConfig:
 
 
 def _tones(data: Mapping[str, object]) -> TonesConfig:
-    """The `[tones]` table; each key its default when absent."""
+    """The `[tones]` table and `[tones.mother]`; each key its default when absent."""
     table = _table(data, "tones", required=False)
-    _reject_unknown(table, "tones", ("sound", "notes", "volume"))
-    sound = _str(table, "tones", "sound", default=DEFAULT_SOUND).strip()
+    _reject_unknown(table, "tones", ("sound", "notes", "volume", "mother"))
+    sound, notes, volume = _tone_family(
+        table, "tones", (DEFAULT_SOUND, DEFAULT_NOTES, DEFAULT_VOLUME), silent=False
+    )
+    raw = table.get("mother", {})
+    if not isinstance(raw, dict):
+        raise ConfigError("[tones.mother] must be a table")
+    _reject_unknown(raw, "tones.mother", ("sound", "notes", "volume"))
+    hers = _tone_family(
+        raw,
+        "tones.mother",
+        (DEFAULT_MOTHER_SOUND, DEFAULT_MOTHER_NOTES, DEFAULT_MOTHER_VOLUME),
+        silent=True,
+    )
+    if (hers[0], hers[1]) == (sound, notes):
+        raise ConfigError(TONES_MUST_DIFFER)
+    return TonesConfig(
+        sound=sound,
+        notes=notes,
+        volume=volume,
+        mother=MotherTonesConfig(sound=hers[0], notes=hers[1], volume=hers[2]),
+    )
+
+
+def _tone_family(
+    table: Mapping[str, object],
+    where: str,
+    defaults: tuple[str, tuple[str, str], float],
+    *,
+    silent: bool,
+) -> tuple[str, tuple[str, str], float]:
+    """One family's sound, notes and volume; `silent` admits a volume of 0 (TT-17)."""
+    sound = _str(table, where, "sound", default=defaults[0]).strip()
     if sound not in SOUNDS:
         raise ConfigError(
-            f"[tones] sound = {sound!r} is not one of: {', '.join(SOUNDS)}"
+            f"[{where}] sound = {sound!r} is not one of: {', '.join(SOUNDS)}"
         )
-    raw = table.get("notes", list(DEFAULT_NOTES))
+    raw = table.get("notes", list(defaults[1]))
     if (
         not isinstance(raw, list)
         or len(raw) != 2
         or not all(isinstance(note, str) for note in raw)
     ):
         raise ConfigError(
-            '[tones] notes must be a pair of notes, as ["E5", "A5"]: the open '
+            f'[{where}] notes must be a pair of notes, as ["E5", "A5"]: the open '
             "tone plays them in order and the close tone the other way round"
         )
     notes = (str(raw[0]).strip(), str(raw[1]).strip())
     for note in notes:
         complaint = note_complaint(note)
         if complaint is not None:
-            raise ConfigError(f"[tones] notes: {complaint}")
-    volume = table.get("volume", DEFAULT_VOLUME)
-    if (
-        isinstance(volume, bool)
-        or not isinstance(volume, int | float)
-        or not 0 < volume <= 1
-    ):
-        raise ConfigError("[tones] volume must be a number above 0 and at most 1")
-    return TonesConfig(sound=sound, notes=notes, volume=float(volume))
+            raise ConfigError(f"[{where}] notes: {complaint}")
+    volume = table.get("volume", defaults[2])
+    low_enough = (
+        not isinstance(volume, bool)
+        and isinstance(volume, int | float)
+        and (0 <= volume <= 1 if silent else 0 < volume <= 1)
+    )
+    if not low_enough:
+        raise ConfigError(
+            f"[{where}] volume must be a number from 0 to 1"
+            if silent
+            else f"[{where}] volume must be a number above 0 and at most 1"
+        )
+    assert isinstance(volume, int | float)
+    return sound, notes, float(volume)
 
 
 def _wake_phrases(data: Mapping[str, object]) -> tuple[WakePhraseConfig, ...]:
@@ -2151,7 +2592,9 @@ _CONFIRMATION_AGENT_KEYS = (
     "confirm_request",
     "confirm_request_question",
 )
-_CONFIRMATION_WORDS = ("yes", "no")
+# The yes and no words are back as `[words] yes` and `no`, for the composing
+# prompt alone (TT-7), so no word list is refused by name any more.
+_CONFIRMATION_WORDS: tuple[str, ...] = ()
 
 
 def _reject_removed(

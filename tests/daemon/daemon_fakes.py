@@ -26,14 +26,24 @@ from agents.agent_fakes import (
     RigRunner,
     RigVoice,
 )
+from autobot.agents.tools.registry import ToolContext, give_tools
 from autobot.config import Config, DeviceConfig, parse_config
+from autobot.daemon.devices import Admitted, Refused
 from autobot.daemon.events import DaemonPublisher
+from autobot.daemon.kitchen_api import (
+    KitchenApi,
+    KitchenEvents,
+    PublishingKitchenStore,
+    TurnBusy,
+)
 from autobot.daemon.scratch import Scratch
 from autobot.daemon.sessions import Session, Sessions
+from autobot.daemon.web import DeckApp, Response
 from autobot.server.client import InFlight
 from autobot.tui.audio import AudioBackend
 from autobot.tui.face import Seams
 from autobot.tui.runner import FunctionTask
+from kitchen.kitchen_fakes import FakeClock, InMemoryKitchenStore, seeded
 from server.server_fakes import FakeWatch
 
 MAC = "aabbccddeeff"
@@ -150,6 +160,13 @@ class FakeServices:
         self.watch = FakeWatch()
         self._seams = seams
         self.made: list[Seams] = []
+        # Set to a configuration, every session's seams carry the real tools
+        # of its catalogue, over the fake kitchen store below.
+        self.tools_of: Config | None = None
+        self._tool_context: ToolContext | None = None
+        # The kitchen, seeded with the invented household (KS-26).
+        self.kitchen_clock = FakeClock()
+        self.kitchen_store: InMemoryKitchenStore = seeded(self.kitchen_clock)
 
     @property
     def runner(self) -> RigRunner:
@@ -190,6 +207,16 @@ class FakeServices:
             else Seams(wall_clock=lambda: NOON, watch=self.watch)
         )
         seams.in_flight = InFlight()
+        if self.tools_of is not None:
+            if self._tool_context is None:
+                self._tool_context = ToolContext(
+                    config=self.tools_of,
+                    repo=self._repo,
+                    wall_clock=lambda: NOON,
+                    kitchen=lambda: self.kitchen_store,
+                    kitchen_clock=self.kitchen_clock,
+                )
+            give_tools(seams, self.tools_of, self._tool_context)
         self.made.append(seams)
         return seams
 
@@ -203,10 +230,14 @@ class Bench:
         extra: str = "",
         seams: Callable[[], Seams] | None = None,
         sources_path: Path | None = None,
+        kitchen_events: KitchenEvents | None = None,
+        tools: bool = False,
     ) -> None:
         self.tmp_path = tmp_path
         self.config = make_config(extra)
         self.services = FakeServices(tmp_path, seams)
+        if tools:
+            self.services.tools_of = self.config
         self.lines: list[dict[str, Any]] = []
         self.publisher = _KeptPublisher(tmp_path / "daemon.sock", self.lines)
         self.scratch = Scratch(tmp_path / "run" / "deck")
@@ -216,6 +247,7 @@ class Bench:
             self.publisher,
             self.scratch,
             sources_path=sources_path,
+            kitchen_events=kitchen_events,
         )
 
     @property
@@ -320,3 +352,128 @@ def reflex(
     return event(
         "reflex", source, stretch=stretch, phrase=phrase, action=action, latency_ms=300
     )
+
+
+# --- the kitchen pages (KW-25) ------------------------------------------------------------
+
+PORT = 8443
+KITCHEN_HOST = {"Host": f"branch.local:{PORT}"}
+KITCHEN_ORIGIN = f"https://branch.local:{PORT}"
+# The address the kitchen tablet of `DEVICES` is seen at, and one of no device.
+TABLET_PEER = "192.168.86.31"
+PHONE_PEER = "192.168.86.32"
+STRANGER_PEER = "192.168.86.99"
+JSON_HEADERS = {"Origin": KITCHEN_ORIGIN, "Content-Type": "application/json"}
+KITCHEN_PAGE = (
+    '<!doctype html>\n<html lang="en"><body data-surface="{{surface}}"></body></html>\n'
+)
+
+
+class KitchenGate:
+    """A gate that admits the two devices of `DEVICES` by address, and no other."""
+
+    def __init__(self, config: Config) -> None:
+        self._peers = {TABLET_PEER: MAC, PHONE_PEER: OTHER_MAC}
+        self._config = config
+
+    def check(self, peer_address: str, user_agent: str = "") -> Admitted | Refused:
+        device = self._config.device(self._peers.get(peer_address, ""))
+        return Admitted(device) if device is not None else Refused("deadbeef0001")
+
+
+class FakeTurnRunner:
+    """A turn runner that starts nothing: it keeps what was asked, one turn per device."""
+
+    def __init__(self) -> None:
+        self.started: list[tuple[Any, ...]] = []
+        self.running: set[str] = set()
+
+    def start(self, *asked: Any) -> str:
+        device = str(asked[1])
+        if device in self.running:
+            raise TurnBusy("a turn is already running for this device")
+        self.running.add(device)
+        self.started.append(asked)
+        return f"turn-{len(self.started)}"
+
+
+class KitchenBench:
+    """The deck's app with the kitchen behind it, on fakes: no port, no disk but `tmp_path`."""
+
+    def __init__(self, tmp_path: Path, static: Path | None = None) -> None:
+        self.config = make_config()
+        self.clock = FakeClock()
+        self.raw: InMemoryKitchenStore = seeded(self.clock)
+        self.events = KitchenEvents()
+        self.lines: list[dict[str, Any]] = []
+        self.publisher = _KeptPublisher(tmp_path / "daemon.sock", self.lines)
+        self.store = PublishingKitchenStore(
+            self.raw, self.events, self.clock, self.publisher
+        )
+        self.turns = FakeTurnRunner()
+        self.api = KitchenApi(
+            self.store, self.config, self.events, self.clock, turns=self.turns
+        )
+        if static is None:
+            static = tmp_path / "static"
+            (static / "kitchen").mkdir(parents=True)
+            (static / "fonts").mkdir()
+            (static / "index.html").write_text("<!doctype html>\n", encoding="utf-8")
+            (static / "deck.js").write_text("'use strict';\n", encoding="utf-8")
+            kitchen = static / "kitchen"
+            (kitchen / "index.html").write_text(KITCHEN_PAGE, encoding="utf-8")
+            (kitchen / "kitchen.css").write_text(":root {}\n", encoding="utf-8")
+            (kitchen / "kitchen.js").write_text("'use strict';\n", encoding="utf-8")
+            (kitchen / "notes.txt").write_text("not served\n", encoding="utf-8")
+            (static / "fonts" / "inter.woff2").write_bytes(b"wOF2-font")
+            (static / "fonts" / "inter-OFL.txt").write_text("a licence\n", "utf-8")
+        self.logged: list[str] = []
+        self.app = DeckApp(
+            config=self.config,
+            gate=KitchenGate(self.config),
+            addresses=("192.168.86.20",),
+            static=static,
+            kitchen=self.api,
+            log=self.logged.append,
+        )
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        headers: Mapping[str, str] | None = None,
+        body: bytes = b"",
+        peer: str = TABLET_PEER,
+    ) -> Response:
+        return self.app.handle(
+            method, path, {**KITCHEN_HOST, **(headers or {})}, body, peer
+        )
+
+    def get(self, path: str, peer: str = TABLET_PEER) -> tuple[int, Any]:
+        """A `GET` of the kitchen API: the status and the JSON it answered."""
+        answer = self.request("GET", f"/kitchen/api/{path}", peer=peer)
+        return answer.status, json.loads(answer.body)
+
+    def post(
+        self,
+        path: str,
+        body: Mapping[str, Any] | None = None,
+        *,
+        peer: str = TABLET_PEER,
+        display: bool = False,
+    ) -> tuple[int, Any]:
+        """A `POST` of the kitchen API from its own page: the status and the JSON."""
+        headers = dict(JSON_HEADERS)
+        if display:
+            headers["X-Kitchen-Surface"] = "display"
+        answer = self.request(
+            "POST",
+            f"/kitchen/api/{path}",
+            headers,
+            json.dumps(dict(body or {})).encode("utf-8"),
+            peer,
+        )
+        return answer.status, json.loads(answer.body)
+
+    def journal(self) -> list[Any]:
+        return list(self.raw.read_journal())

@@ -14,7 +14,7 @@ def test_the_hints_are_the_wake_phrase_the_routes_and_the_word_lists(
     tmp_path: Path,
 ) -> None:
     hints = build_hints(config_with(tmp_path))
-    assert hints[:12] == (
+    assert hints[:15] == (
         "autobot",
         "mother",
         "question",
@@ -26,10 +26,13 @@ def test_the_hints_are_the_wake_phrase_the_routes_and_the_word_lists(
         "introduce",
         "lists",
         "list",
+        "kitchen",
+        "dinner",
+        "pantry",
         "echo",
     )
     # The action keywords and the home words; there are no yes or no words.
-    assert hints[12:15] == ("cancel", "go back", "go home")
+    assert hints[15:18] == ("cancel", "go back", "go home")
     assert list(hints).count("mother") == 1
     assert "yes" not in hints and "never mind" not in hints
     assert hints[-3:] == ("cancel", "go back", "go home")

@@ -163,6 +163,8 @@ class Progress:
     seconds: float
     # What it waits on: `you`, the home model, Gemini, a tool; empty for nothing.
     waiting_on: str = ""
+    # The stretches Mother has gathered into the turn she is composing (TT-9).
+    stretches: int = 0
 
 
 def _keyword(text: str, face: FaceContext) -> str | None:
@@ -273,7 +275,51 @@ class Router:
         """Where the session stands now; it changes nothing (EC-12)."""
         agent, stage, waiting_on = self._stage_now(face)
         since = self._stage_since if self._stage == (agent, stage) else face.clock()
-        return Progress(agent, stage, max(0.0, face.clock() - since), waiting_on)
+        stretches = getattr(self.agent, "stretches", 0)
+        return Progress(
+            agent,
+            stage,
+            max(0.0, face.clock() - since),
+            waiting_on,
+            stretches if isinstance(stretches, int) else 0,
+        )
+
+    # --- the session verbs (TT-8) ---------------------------------------------------
+
+    def _verb(self, name: str, *arguments: object) -> object:
+        """Hand a session verb to the running agent; False when it has none."""
+        method = getattr(self.agent, name, None)
+        if not callable(method):
+            return False
+        return method(*arguments)
+
+    def submit(self) -> bool:
+        """The `submit` reflex: the running agent takes the turn it holds now."""
+        return bool(self._verb("submit"))
+
+    def hold(self) -> bool:
+        """The `hold` reflex: the running agent keeps listening a little longer."""
+        return bool(self._verb("hold"))
+
+    def drop_last(self) -> bool:
+        """The `drop_last` reflex: the running agent drops the last stretch it gathered."""
+        return bool(self._verb("drop_last"))
+
+    def read_back(self, face: FaceContext) -> object:
+        """The `read_back` reflex: the running agent says what it has gathered.
+
+        Its answer is the agent's: the line being spoken, or False when no
+        agent that gathers is running.
+        """
+        return self._verb("read_back", face)
+
+    def compose(self, face: FaceContext) -> bool:
+        """The `compose` reflex: the running agent gathers until it is told."""
+        return bool(self._verb("compose", face))
+
+    def quick(self, face: FaceContext) -> bool:
+        """The `quick` reflex: the running agent lets a pause take the turn again."""
+        return bool(self._verb("quick", face))
 
     def tick(self, face: FaceContext) -> None:
         if self._done:

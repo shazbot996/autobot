@@ -10,10 +10,12 @@ goes on taking frames while it plays, so that a reflex said over the
 acknowledgement is still heard (edge control plane spec EC-13). Rendering once
 keeps the response immediate and keeps the always-on loop free of that work.
 
-`python -m autobot.listener.ack [open|close|heard]` renders one verb's tone,
-`open` when none is named, plays it once and exits; the terminal user
-interface runs it as a subprocess to let the owner hear each tone. Like
-every other audio command it runs on the NUC only.
+`python -m autobot.listener.ack [verb]` renders one verb's tone, `open` when
+none is named, plays it once and exits; the terminal user interface runs it
+as a subprocess to let the owner hear each tone. A verb of Mother's
+(`caught`, `taken`, `waiting`, `fallback`) is rendered from `[tones.mother]`
+(TT-16); the listener itself plays autobot's `open` and nothing of hers.
+Like every other audio command it runs on the NUC only.
 
 `sounddevice` is imported inside the functions that need it.
 """
@@ -29,9 +31,15 @@ import numpy as np
 import numpy.typing as npt
 
 from autobot.audio_check import AudioCheckError, resolve_device
-from autobot.config import ConfigError, DeviceSpec, TonesConfig, load_config
+from autobot.config import (
+    ConfigError,
+    DeviceSpec,
+    MotherTonesConfig,
+    TonesConfig,
+    load_config,
+)
 from autobot.listener.audio import AudioError, require_nuc
-from autobot.tones import SAMPLE_RATE, VERB_OPEN, VERBS
+from autobot.tones import ALL_VERBS, MOTHER_VERBS, SAMPLE_RATE, VERB_OPEN
 from autobot.tones import render as render_tone
 
 
@@ -47,7 +55,7 @@ class AckClip:
         return len(self.samples) / self.sample_rate
 
 
-def render(tones: TonesConfig, verb: str = VERB_OPEN) -> AckClip:
+def render(tones: TonesConfig | MotherTonesConfig, verb: str = VERB_OPEN) -> AckClip:
     """The tone of `verb`, `open` by default: the acknowledgement of a wake."""
     samples = render_tone(tones.sound, tones.notes, verb, volume=tones.volume)
     return AckClip(samples=samples, sample_rate=SAMPLE_RATE)
@@ -106,23 +114,27 @@ class Acknowledgement:
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     verb = args[0] if args else VERB_OPEN
-    if len(args) > 1 or verb not in VERBS:
-        print(f"usage: python -m autobot.listener.ack [{'|'.join(VERBS)}]")
+    if len(args) > 1 or verb not in ALL_VERBS:
+        print(f"usage: python -m autobot.listener.ack [{'|'.join(ALL_VERBS)}]")
         return 2
     try:
         config = load_config()
         require_nuc(config, "the tones")
-        clip = render(config.tones, verb)
+        hers = verb in MOTHER_VERBS
+        tones: TonesConfig | MotherTonesConfig = (
+            config.tones.mother if hers else config.tones
+        )
+        clip = render(tones, verb)
         acknowledgement = Acknowledgement(clip, config.audio.output_device)
         acknowledgement.play()
         acknowledgement.wait()
     except (ConfigError, AudioError) as error:
         print(error, file=sys.stderr)
         return 1
-    tones = config.tones
+    family = "Mother's" if hers else "autobot's"
     print(
         f"{verb} tone played: {tones.sound}, {' '.join(tones.notes)} "
-        f"({clip.seconds:.1f} s)"
+        f"({clip.seconds:.1f} s, {family})"
     )
     return 0
 

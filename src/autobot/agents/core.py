@@ -80,6 +80,46 @@ made once for an answer, and the detail panel says `voice: server` or
 server cannot say is said whole by piper, and so is the rest of the answer,
 with one line saying why (MV-15).
 
+**Two listening modes** (TT-1). She listens in `quick` mode or in
+`composing` mode. Every turn starts in the face's standing mode
+(`FaceContext.listening_mode`), which is `[timing] listening_mode` until the
+`compose` reflex ("long question") or the `quick` reflex ("short question")
+changes it: the owner picks the mode he wants to stay in with one command,
+in or out of a session, and a `[words] compose` phrase or `compose` inside a
+session still enters composing for one turn.
+
+- **Quick.** What the listener transcribes is gathered a stretch at a time,
+  and the turn is taken once the owner has paused for `[timing]
+  turn_quiet_seconds`. With `[timing] endpoint_check` on, a turn that does
+  not read as finished is first put to the home model, as text, with a
+  yes-or-no question (`ENDPOINT_PROMPT`); a "no" inside `[timing]
+  endpoint_check_seconds` extends the pause once, and anything else takes
+  the turn at once (TT-4).
+- **Composing.** Entered by a `[words] compose` phrase said alone as a
+  turn, or by the `compose` reflex. She says one line, gathers every
+  stretch, and never takes the turn on silence: no model is asked while she
+  gathers. After `[timing] compose_prompt_seconds` of silence she plays the
+  `waiting` tone and asks "More?", at most `[timing] compose_prompts`
+  times; a `[words] yes` word keeps composing, a `[words] no` word takes
+  the turn, and after the last prompt she says how to send it or leave and
+  waits quietly (TT-5, TT-6, TT-7). The turn is taken by the `submit`
+  reflex, its stretches joined with spaces, and she is in quick mode again.
+
+**The session verbs** (TT-8) reach her through the router: `submit()` takes
+the turn now, `hold()` gives it one more pause (or restarts the prompt's
+timer in composing), `drop_last()` drops the last stretch, `read_back(face)`
+says what she has gathered, `compose(face)` enters composing, after the
+answer under way when there is one, and `quick(face)` goes back to quick,
+keeping what she gathered for the next pause to take. Each answers whether
+it had anything to act on.
+
+**Her tones** (TT-13) are played through `FaceContext.chime` from
+`[tones.mother]`: `caught` for each stretch gathered (in quick mode only
+while `[timing] quick_caught_tone` is on), `taken` as a turn's first
+request leaves, `waiting` with "More?", and `fallback` once per answer as
+her chain passes to Gemini. The gathered turn is held in `_turn` only: it
+is never written anywhere, and a cancel drops it (TT-20).
+
 **Quiet.** The `quiet` reflex, "stop talking", ends the answer under way
 (EC-8, MV-13): the chat stream and the speech request are closed, the
 sentences waiting and their audio are dropped, and only the sentences she
@@ -126,6 +166,8 @@ from autobot.agents.models import (
 )
 from autobot.agents.personas import persona_of
 from autobot.agents.response import (
+    KIND_TEXT,
+    Content,
     Response,
     layout,
     other_kinds,
@@ -133,7 +175,18 @@ from autobot.agents.response import (
 )
 from autobot.agents.server_voice import PIPER, SERVER, StreamSpeaker, choose_voice
 from autobot.agents.speech import Speaker
-from autobot.config import AGENT_MOTHER, MODEL_GEMINI, MODEL_LOCAL, AgentConfig, Config
+from autobot.agents.words import said_alone
+from autobot.config import (
+    AGENT_MOTHER,
+    LISTENING_MODE_COMPOSING,
+    LISTENING_MODE_QUICK,
+    MODEL_GEMINI,
+    MODEL_LOCAL,
+    REFLEX_CANCEL,
+    REFLEX_SUBMIT,
+    AgentConfig,
+    Config,
+)
 from autobot.reflexes import ends_with_wake
 from autobot.server.client import InFlight
 from autobot.server.contract import (
@@ -146,11 +199,82 @@ from autobot.server.contract import (
     Tool,
     ToolCall,
 )
+from autobot.tones import VERB_CAUGHT, VERB_FALLBACK, VERB_TAKEN, VERB_WAITING
+from autobot.tui.chime import Chime
 from autobot.tui.face import FaceContext
 from autobot.tui.face_reactions import ReactionSet
 from autobot.tui.runner import FunctionTask
 
-type Stage = Literal["thinking", "handoff", "tools", "listening", "closing", "done"]
+type Stage = Literal[
+    "thinking", "handoff", "tools", "listening", "composing", "closing", "done"
+]
+
+# The two listening modes (TT-1), as `[timing] listening_mode` names them.
+MODE_QUICK = LISTENING_MODE_QUICK
+MODE_COMPOSING = LISTENING_MODE_COMPOSING
+# The header of her view's column while she listens (TT-2).
+HEADER_LISTENING = "LISTENING"
+HEADER_COMPOSING = "COMPOSING ({stretches})"
+# What she says as she starts composing: it names the configured phrase of
+# the `submit` reflex, read when the line is spoken (TT-5, TT-11).
+OPENING_LINE = "Go ahead. Say {wake}, {submit} when you're done."
+OPENING_LINE_ALONE = "Go ahead."
+# A submit with nothing gathered, and a read-back of nothing (TT-6, TT-8).
+NOTHING_YET_LINE = "I have nothing yet."
+READ_BACK_NOTHING = "Nothing yet."
+# The waiting prompt, and what she says after the last one (TT-7).
+MORE_LINE = "More?"
+KEEP_LINE = (
+    "I'll keep what you said. Say {wake}, {submit} to send it, or {wake}, {cancel}."
+)
+KEEP_LINE_ALONE = "I'll keep what you said. Say {wake}, {cancel} to leave."
+# The detail line when `[[reflexes]]` has no entry for an action she names (TT-11).
+NOT_CONFIGURED = "reflex action {action} is not configured"
+# The detail lines of composing and of the prompt's answers (TT-22).
+COMPOSING_BEGAN = "mode: composing"
+COMPOSING_STANDING = "mode: composing (the standing mode)"
+QUICK_AGAIN = "mode: quick"
+MODE_AGAIN = "mode: {mode} ({stretches} sent as one turn)"
+ANSWERED_YES = 'heard "{text}": more to come'
+ANSWERED_NO = 'heard "{text}": that is all'
+DROPPED = "dropped the last stretch: {left} left"
+HELD = "holding: one more pause"
+# From the end of a stretch to the start of its `caught` tone (TT-12).
+CAUGHT_AFTER = "caught tone after {seconds:.2f} s"
+CAUGHT_BUDGET_SECONDS = 0.5
+CAUGHT_OVER = "over budget: caught tone after {seconds:.1f} s (budget {budget:.1f} s)"
+
+# The semantic check (TT-4): what the home model is asked about a turn that
+# may not be finished. Tuned here, in the code.
+ENDPOINT_PROMPT = (
+    "You are checking whether a spoken request is finished. The user's message "
+    "is the transcript of what someone has said so far to a home assistant. "
+    "Answer with one word: yes if it reads as a complete request or question, "
+    "no if the speaker has clearly stopped part-way through a sentence."
+)
+# A turn that ends in one of these words is unlikely to be finished.
+CONTINUATION_WORDS = (
+    "and",
+    "or",
+    "but",
+    "the",
+    "a",
+    "to",
+    "of",
+    "with",
+    "in",
+    "on",
+    "for",
+    "that",
+    "so",
+    "because",
+    "if",
+    "when",
+)
+ENDPOINT_COMPLETE = "endpoint check: complete"
+ENDPOINT_EXTENDED = "endpoint check: not complete: pause extended"
+ENDPOINT_NO_ANSWER = "endpoint check: no answer in {seconds:g} s"
+ENDPOINT_FAILED = "endpoint check: no answer: {reason}"
 
 THINKING = "Thinking..."
 LISTENING = "Go on: I'm listening."
@@ -174,6 +298,13 @@ TOO_MANY_ROUNDS = "the model asked for tools more than {rounds} times in one tur
 NO_TOOL = "error: there is no tool named {name}"
 TOOL_FAILED = "error: {reason}"
 TOOL_RAN = "tool {name}: {result}"
+# What a Gemini request is told when the definition names tools: they are
+# offered on the inference server's path only (TK-13), and she says so (KA-2).
+TOOLS_UNAVAILABLE = (
+    "Your tools are unavailable now. If the owner asks about the kitchen or a "
+    "list, say in one line that you cannot reach it, and stop."
+)
+TOOLS_AWAY = "tools: unavailable on the gemini path"
 ENDED = "Talk to you later."
 
 # What each stage waits on, as `check progress` says it (EC-12).
@@ -335,6 +466,63 @@ class SummaryStream:
             self._held = sentence
             return
         sentences.append(sentence)
+
+
+def likely_unfinished(text: str) -> bool:
+    """Whether a turn ends in a way unlikely to be a sentence's end (TT-4).
+
+    It ends in a comma, or in a word of `CONTINUATION_WORDS`, or without a
+    `.`, `?` or `!`. A turn of one word is never checked: a yes or a no is
+    its likely meaning.
+    """
+    said = text.strip()
+    words = _words(said)
+    if len(words) < 2:
+        return False
+    if said.endswith(","):
+        return True
+    if words[-1] in CONTINUATION_WORDS:
+        return True
+    return not said.rstrip("\"')]").endswith((".", "?", "!"))
+
+
+# What a line of the turn-taking begins with: the lines an answer's detail keeps.
+TURN_TAKING_PREFIXES = (
+    "tone: ",
+    "caught tone after",
+    "over budget: caught",
+    "endpoint check:",
+)
+
+
+def _turn_taking(lines: list[str]) -> list[str]:
+    """The turn-taking lines written since the last answer was laid out."""
+    last = max(
+        (number for number, line in enumerate(lines) if line.startswith("voice: ")),
+        default=-1,
+    )
+    return [line for line in lines[last + 1 :] if line.startswith(TURN_TAKING_PREFIXES)]
+
+
+def phrase_of(config: Config, action: str) -> str:
+    """The configured phrase of the reflex that runs `action`; empty when none does (TT-11)."""
+    for reflex in config.reflexes:
+        if reflex.action == action:
+            return reflex.phrase
+    return ""
+
+
+@dataclass(frozen=True)
+class _Fallback:
+    """The chain has passed to Gemini: the frame plays the `fallback` tone (TT-13)."""
+
+
+@dataclass
+class _Check:
+    """A semantic check under way: its worker, and when it was asked."""
+
+    task: FunctionTask
+    asked_at: float
 
 
 @dataclass(frozen=True)
@@ -505,7 +693,7 @@ class Core:
         # Seconds from the last request to its first token; None before one came.
         self.first_token_seconds: float | None = None
         self._done = False
-        self._pieces: queue.SimpleQueue[Token | _End] = queue.SimpleQueue()
+        self._pieces: queue.SimpleQueue[Token | _End | _Fallback] = queue.SimpleQueue()
         self._task: FunctionTask | None = None
         self._stream = SummaryStream()
         self._end: _End | None = None
@@ -536,6 +724,34 @@ class Core:
         # The kind of the model the worker is asking, `local` or `gemini`:
         # written by the worker of the current generation, read by the frame.
         self._asking = ""
+        # What this turn's tools produced to show, one item of a kind
+        # (KA-16): code built it, and it stands before what the model chose.
+        self._kept: list[Content] = []
+        # The listening mode (TT-1): each turn starts in the face's standing one.
+        self.mode = MODE_QUICK
+        # The face, kept from `start`: the session verbs come without one.
+        self._face: FaceContext | None = None
+        # `compose` came during an answer: she composes once it has been said.
+        self._compose_after = False
+        # Quick mode: whether `hold` has given this turn its one more pause,
+        # and whether the semantic check has extended it (TT-4, TT-8).
+        self._held = False
+        self._extended = False
+        self._check: _Check | None = None
+        # Composing: the session clock when something last happened, the
+        # prompts given since the owner last spoke, whether one waits for
+        # its answer, and whether the last line has been said (TT-7).
+        self._quiet_since = 0.0
+        self._prompts = 0
+        self._prompted = False
+        self._keep_said = False
+        # Her own lines outside an answer: the opening line, "More?".
+        self._lines: deque[Speaker] = deque()
+        self._line: Speaker | None = None
+        # The `caught` tones not yet timed: each with its stretch's end (TT-12).
+        self._caught: list[tuple[Chime, float | None]] = []
+        # Whether this answer's `fallback` tone has been played (TT-13).
+        self._fallback_said = False
 
     @property
     def reactions(self) -> ReactionSet | None:
@@ -559,11 +775,17 @@ class Core:
             if self._handed or self._handoff is None:
                 return ""
             return WAITING_ON.get(self._handoff[0].model, "")
-        if self.stage == "listening":
+        if self.stage in ("listening", "composing"):
             return WAITING_OWNER
         return ""
 
+    @property
+    def stretches(self) -> int:
+        """How many stretches the turn being gathered holds (TT-2, TT-9)."""
+        return len(self._turn)
+
     def start(self, face: FaceContext) -> None:
+        self._face = face
         self._in_flight = face.in_flight
         reached = REACHED_BY_COMMAND if self._command else REACHED_BY_FALL_THROUGH
         if self._command and _words(self._first) == _words(self._command):
@@ -576,8 +798,24 @@ class Core:
         self._user(face, self._first, reached)
 
     def tick(self, face: FaceContext) -> None:
+        self._face = face
         if self._done:
+            face.mode_header = ""
             return
+        self._time_caught(face)
+        self._tick_lines(face)
+        self._tick(face)
+        face.mode_header = "" if self._done else self._header()
+
+    def _header(self) -> str:
+        """What heads her view's column: the mode, while she listens (TT-2)."""
+        if self.stage == "composing":
+            return HEADER_COMPOSING.format(stretches=len(self._turn))
+        if self.stage == "listening":
+            return HEADER_LISTENING
+        return ""
+
+    def _tick(self, face: FaceContext) -> None:
         if self.stage == "thinking":
             self._answering(face)
         elif self.stage == "handoff":
@@ -586,15 +824,30 @@ class Core:
             self._tools_ran(face)
         elif self.stage == "listening":
             self._listening(face)
+        elif self.stage == "composing":
+            self._composing(face)
         elif self.stage == "closing":
             self._closing(face)
 
     def cancel(self) -> None:
-        """The owner said `cancel`: the session ends, and an answer on its way is dropped."""
+        """The owner said `cancel`: the session ends, and an answer on its way is dropped.
+
+        So is a turn she was gathering: it is never sent and never joins
+        the conversation (TT-9).
+        """
         self._generation += 1
         self._task = None
         self._waiting.clear()
         self._speaking = None
+        self._turn = []
+        self._lines.clear()
+        self._line = None
+        self._check = None
+        self._caught = []
+        self._compose_after = False
+        self.mode = MODE_QUICK
+        if self._face is not None:
+            self._face.mode_header = ""
         self._done = True
 
     def quiet(self) -> None:
@@ -611,6 +864,9 @@ class Core:
                 speaker.abandon()
         self._waiting.clear()
         self._speaking = None
+        # A line of her own is cut too; the turn she gathers is kept (TT-9).
+        self._lines.clear()
+        self._line = None
         if self.stage == "thinking" or (self.stage == "handoff" and self._handed):
             # A worker of this answer hands nothing more on.
             self._generation += 1
@@ -634,14 +890,23 @@ class Core:
 
     # --- a turn ---------------------------------------------------------------------
 
-    def _user(self, face: FaceContext, text: str, reached: str = "") -> None:
+    def _user(
+        self, face: FaceContext, text: str, reached: str = "", *, composed: bool = False
+    ) -> None:
         said = " ".join(text.split())
-        self.messages.append(Message(role=ROLE_USER, content=said))
-        self._rounds = 0
-        self.first_word_seconds = None
         if reached:
             face.detail.append(reached)
         face.detail.append(HEARD.format(text=said))
+        if not composed and said_alone(said, face.config.words.compose) is not None:
+            # A composing phrase said alone: it is not sent to any model (TT-5).
+            self._enter_composing(face)
+            return
+        self.messages.append(Message(role=ROLE_USER, content=said))
+        self._rounds = 0
+        self._kept = []
+        self.first_word_seconds = None
+        # Her turn has left: the `taken` tone plays as the request goes (TT-17).
+        face.chime(VERB_TAKEN)
         self._ask(face)
 
     def _current(self, generation: int) -> Callable[[], bool]:
@@ -675,8 +940,9 @@ class Core:
         definition, seams = self._definition, face.seams
         config, repo = face.config, face.repo
         request = self.request(config)
-        pieces: queue.SimpleQueue[Token | _End] = queue.SimpleQueue()
+        pieces: queue.SimpleQueue[Token | _End | _Fallback] = queue.SimpleQueue()
         current = self._current(self._generation)
+        own = definition.model
 
         def run() -> None:
             """Ask each model of the chain in turn; hand its tokens to the frame."""
@@ -692,11 +958,17 @@ class Core:
                 text: list[str] = []
                 # Tools are offered on the inference server's path only: a
                 # Gemini choice is asked without them (TK-13).
-                asked = (
-                    dataclasses.replace(request, tools=())
-                    if choice.kind == MODEL_GEMINI
-                    else request
-                )
+                asked = request
+                if choice.kind == MODEL_GEMINI:
+                    if own != MODEL_GEMINI:
+                        # Her answer comes from her fallback (TT-13).
+                        pieces.put(_Fallback())
+                    asked = dataclasses.replace(request, tools=())
+                    if request.tools:
+                        # She is told, so that she says so and invents nothing (KA-2).
+                        asked = dataclasses.replace(
+                            asked, system=f"{request.system}{TOOLS_UNAVAILABLE}\n"
+                        )
                 try:
                     answer = model.chat(asked)
                     if not current():
@@ -739,6 +1011,7 @@ class Core:
         self._spoken = []
         self._fell_back = ""
         self._voice_said = False
+        self._fallback_said = False
         # The answer's voice, chosen once, from what the watcher last learned (MV-9).
         self.voice = choose_voice(face.config, seams.watch, self._persona)
         self._pieces = pieces
@@ -761,6 +1034,12 @@ class Core:
                 piece = self._pieces.get_nowait()
             except queue.Empty:
                 break
+            if isinstance(piece, _Fallback):
+                if not self._fallback_said:
+                    # Once per answer, before her first sentence (TT-13).
+                    self._fallback_said = True
+                    face.chime(VERB_FALLBACK, why="gemini")
+                continue
             if isinstance(piece, _End):
                 self._end = piece
                 self._ended(face, piece)
@@ -927,16 +1206,29 @@ class Core:
         """Lay the answer's detail out, with which model gave it and how fast."""
         face.last_summary = response.summary
         self._printed(face, response)
+        taking = _turn_taking(list(face.detail.lines))
         face.detail.clear()
         for line in layout(response, face.detail.page, face.detail.cols):
             face.detail.append(line)
-        # What she chose to show goes to the deck's projection; a screen of
-        # text draws each table as one line (DK-30).
+        # What her tools produced stands first, then what she chose to show.
+        # It goes to the deck's projection; a screen of text draws each
+        # table as one line (DK-30, KA-16).
+        for item in self._kept:
+            face.detail.append(item.line())
         for line in other_kinds(response):
             face.detail.append(line)
+        if self._kept:
+            own = tuple(
+                item
+                for item in response.projection()
+                if item.kind != KIND_TEXT or item.lines
+            )
+            response = dataclasses.replace(response, content=(*self._kept, *own))
         face.show(response, self._definition)
         name = f" ({final.model})" if final.model else ""
         face.detail.append(ANSWERED_BY.format(kind=choice.kind, name=name))
+        if choice.kind == MODEL_GEMINI and self._definition.tools:
+            face.detail.append(TOOLS_AWAY)
         if self.first_token_seconds is not None:
             face.detail.append(FIRST_TOKEN.format(seconds=self.first_token_seconds))
         if self.first_word_seconds is not None:
@@ -947,6 +1239,9 @@ class Core:
                 face.detail.append(OVER_BUDGET.format(seconds=seconds, budget=budget))
         # Which voice spoke the answer, and why piper took it over if it did.
         face.detail.append(VOICE.format(voice=self.voice))
+        # How this turn was taken: its tones and its check stay to be read (TT-22).
+        for line in taking:
+            face.detail.append(line)
         if self._fell_back:
             face.detail.append(FELL_BACK.format(reason=self._fell_back))
 
@@ -1015,8 +1310,24 @@ class Core:
             name = calls.get(message.tool_call_id, "?")
             face.detail.append(TOOL_RAN.format(name=name, result=message.content))
             self.messages.append(message)
+            self._keep(face, name, message.content)
         # The results go back in the next request of the same turn.
         self._ask(face)
+
+    def _keep(self, face: FaceContext, name: str, result: str) -> None:
+        """Keep what a tool's result shows, in place of an older item of its kind."""
+        build = face.seams.tool_content.get(name)
+        if build is None:
+            return
+        try:
+            item = build(result)
+        except Exception:  # noqa: BLE001
+            # A result that cannot be shown is still an answer to the model.
+            return
+        if item is None:
+            return
+        self._kept = [kept for kept in self._kept if kept.kind != item.kind]
+        self._kept.append(item)
 
     # --- the handoff (IS-20) ----------------------------------------------------------
 
@@ -1104,12 +1415,27 @@ class Core:
         """Wait for the owner's next turn: `core_listen_seconds` from now, or for good.
 
         `silent` leaves the "go on" line out: her session was opened by
-        her name alone (MO-14).
+        her name alone (MO-14). When the `compose` reflex came during the
+        answer just said, she composes instead (TT-9).
         """
+        if self._compose_after:
+            self._compose_after = False
+            face.heard.clear()
+            self._enter_composing(face)
+            return
         self.stage = "listening"
+        self.mode = MODE_QUICK
         # What was heard while autobot thought and spoke is not a turn.
         face.heard.clear()
         self._turn = []
+        self._held = False
+        self._extended = False
+        self._check = None
+        if face.listening_mode == MODE_COMPOSING:
+            # The standing mode is composing: she gathers, and says nothing
+            # of it, since this is how she listens every time (TT-1, TT-2).
+            self._enter_composing(face, announce=False)
+            return
         listen = face.config.server.core_listen_seconds
         self._listen_until = face.session_clock() + listen
         if not silent:
@@ -1121,21 +1447,365 @@ class Core:
         while face.heard:
             text = " ".join(face.heard.popleft().split())
             if text:
-                self._turn.append(text)
-                self._turn_at = now
+                self._gather(face, text, now)
+                # More came: a check of what stood before is of no use now.
+                self._check = None
         if self._turn:
             # The listener hears a sentence a piece at a time: wait for the pause.
-            if now - self._turn_at >= face.config.timing.turn_quiet_seconds:
-                said, self._turn = " ".join(self._turn), []
-                # A later turn is counted from the end of the owner's turn (MO-12).
-                self._speech_ended_at = face.speech_ended_at
-                self._user(face, said)
+            if now - self._turn_at < face.config.timing.turn_quiet_seconds:
+                return
+            if self._endpoint_checked(face):
+                self._take(face)
             return
         if not self._stays and now >= self._listen_until:
             face.summary.add(ENDED)
             face.react("done")
             self.stage = "done"
             self._done = True
+
+    def _gather(self, face: FaceContext, text: str, now: float) -> None:
+        """One more stretch of the turn; its `caught` tone, where one plays (TT-13)."""
+        self._turn.append(text)
+        self._turn_at = now
+        composing = self.mode == MODE_COMPOSING
+        if not composing and not face.config.timing.quick_caught_tone:
+            return
+        chime = face.chime(VERB_CAUGHT, why=f"stretch {len(self._turn)}")
+        if not chime.done:
+            self._caught.append((chime, face.speech_ended_at))
+
+    def _time_caught(self, face: FaceContext) -> None:
+        """Say how long after its stretch each `caught` tone began (TT-12)."""
+        waiting: list[tuple[Chime, float | None]] = []
+        for chime, ended in self._caught:
+            if chime.played_at is None:
+                if not chime.done:
+                    waiting.append((chime, ended))
+                continue
+            if ended is None:
+                continue
+            seconds = max(0.0, chime.played_at - ended)
+            face.detail.append(CAUGHT_AFTER.format(seconds=seconds))
+            if seconds > CAUGHT_BUDGET_SECONDS:
+                # One line, as a slow reflex is one line: not an error.
+                face.detail.append(
+                    CAUGHT_OVER.format(seconds=seconds, budget=CAUGHT_BUDGET_SECONDS)
+                )
+        self._caught = waiting
+
+    def _take(self, face: FaceContext) -> None:
+        """The gathered turn is the owner's turn now: joined, and sent (TT-6)."""
+        composed = self.mode == MODE_COMPOSING
+        stretches = len(self._turn)
+        said, self._turn = " ".join(self._turn), []
+        self._check = None
+        # A later turn is counted from the end of the owner's turn (MO-12).
+        self._speech_ended_at = face.speech_ended_at
+        if composed:
+            # Her next turn starts in the standing mode again (TT-1).
+            self.mode = MODE_QUICK
+            self._lines.clear()
+            face.detail.append(
+                MODE_AGAIN.format(mode=face.listening_mode, stretches=stretches)
+            )
+        self._user(face, said, composed=composed)
+
+    # --- the semantic check (TT-4) -----------------------------------------------------
+
+    def _endpoint_checked(self, face: FaceContext) -> bool:
+        """Whether the turn may be taken now: the pause has passed.
+
+        False while the home model is being asked whether the turn reads as
+        complete, and when its "no" has just extended the pause.
+        """
+        check = self._check
+        timing = face.config.timing
+        if check is None:
+            if self._extended or not self._may_check(face):
+                return True
+            self._check = self._ask_endpoint(face, " ".join(self._turn))
+            if self._check is None:
+                return True
+            check = self._check
+        result = check.task.poll()
+        if result is None:
+            if face.clock() - check.asked_at < timing.endpoint_check_seconds:
+                return False
+            # Too slow to be worth the wait: the request is closed (TT-4).
+            self._check = None
+            face.in_flight.close_all()
+            face.detail.append(
+                ENDPOINT_NO_ANSWER.format(seconds=timing.endpoint_check_seconds)
+            )
+            return True
+        self._check = None
+        answer = check.task.value if result.ok else None
+        if not isinstance(answer, str):
+            reason = result.summary() or "no answer"
+            face.detail.append(ENDPOINT_FAILED.format(reason=reason))
+            return True
+        if _words(answer)[:1] == ["no"]:
+            # One more pause, once: then the turn is taken whatever it says.
+            self._extended = True
+            self._turn_at += timing.turn_quiet_seconds
+            face.detail.append(ENDPOINT_EXTENDED)
+            return face.session_clock() - self._turn_at >= timing.turn_quiet_seconds
+        face.detail.append(ENDPOINT_COMPLETE)
+        return True
+
+    def _may_check(self, face: FaceContext) -> bool:
+        """Whether the semantic check runs for the turn as it stands (TT-4)."""
+        config = face.config
+        if not config.timing.endpoint_check or not config.server.stt_enabled:
+            return False
+        if self.mode != MODE_QUICK:
+            return False
+        watch = face.seams.watch
+        if watch is None or not watch.ready("chat"):
+            return False
+        said = " ".join(self._turn)
+        if said_alone(said, config.words.compose) is not None:
+            # A composing phrase is no request: it is hers to act on (TT-5).
+            return False
+        return likely_unfinished(said)
+
+    def _ask_endpoint(self, face: FaceContext, said: str) -> _Check | None:
+        """Ask the home model whether `said` reads as complete: text, and one message."""
+        make = face.seams.models.get(MODEL_LOCAL)
+        if make is None:
+            return None
+        config, repo = face.config, face.repo
+        request = ChatRequest(
+            system=ENDPOINT_PROMPT,
+            messages=(Message(role=ROLE_USER, content=said),),
+            stream=False,
+        )
+
+        def run() -> str:
+            answer = make(config, repo).chat(request)
+            if isinstance(answer, ChatAnswer):
+                return answer.content
+            return "".join(token.text for token in answer)
+
+        return _Check(face.spawn(run), face.clock())
+
+    # --- composing (TT-5, TT-6, TT-7) --------------------------------------------------
+
+    def _enter_composing(self, face: FaceContext, *, announce: bool = True) -> None:
+        """Start composing: one line in her voice, and no tone (TT-2, TT-5).
+
+        Without `announce` she says nothing: composing is the standing mode,
+        and the header and the `caught` tones are what say so.
+        """
+        self.mode = MODE_COMPOSING
+        self.stage = "composing"
+        self._turn = []
+        self._check = None
+        self._prompts = 0
+        self._prompted = False
+        self._keep_said = False
+        self._quiet_since = face.session_clock()
+        if not announce:
+            face.detail.append(COMPOSING_STANDING)
+            face.react("listening")
+            return
+        face.detail.append(COMPOSING_BEGAN)
+        config = face.config
+        submit = phrase_of(config, REFLEX_SUBMIT)
+        if submit:
+            line = OPENING_LINE.format(wake=self._wake(config), submit=submit)
+        else:
+            line = OPENING_LINE_ALONE
+            face.detail.append(NOT_CONFIGURED.format(action=REFLEX_SUBMIT))
+        self._say_line(face, line)
+        face.react("listening")
+
+    @staticmethod
+    def _wake(config: Config) -> str:
+        return config.wake_phrases[0].phrase
+
+    def _keep_line(self, face: FaceContext) -> str:
+        """What she says after the last prompt: how to send the turn, or leave (TT-7, TT-11)."""
+        config = face.config
+        wake = self._wake(config)
+        cancel = phrase_of(config, REFLEX_CANCEL) or next(
+            iter(config.words.actions), "cancel"
+        )
+        submit = phrase_of(config, REFLEX_SUBMIT)
+        if not submit:
+            face.detail.append(NOT_CONFIGURED.format(action=REFLEX_SUBMIT))
+            return KEEP_LINE_ALONE.format(wake=wake, cancel=cancel)
+        return KEEP_LINE.format(wake=wake, submit=submit, cancel=cancel)
+
+    def _say_line(self, face: FaceContext, text: str) -> None:
+        """Queue one line of her own, in her voice, outside an answer."""
+        self._lines.append(Speaker(text, persona=self._persona))
+        self._tick_lines(face)
+
+    def _tick_lines(self, face: FaceContext) -> None:
+        """Say her own lines, one at a time."""
+        while True:
+            if self._line is None:
+                if not self._lines:
+                    return
+                self._line = self._lines.popleft()
+                self._line.start(face)
+            line = self._line
+            line.tick(face)
+            if not line.done:
+                return
+            if line.error:
+                face.detail.append(f"voice: {line.error}")
+            self._line = None
+
+    def _composing(self, face: FaceContext) -> None:
+        """One frame of composing: gather, and prompt after a long silence."""
+        now = face.session_clock()
+        words = face.config.words
+        while face.heard:
+            text = " ".join(face.heard.popleft().split())
+            if not text:
+                continue
+            prompted = self._prompted
+            # The owner spoke: the prompts start over (TT-7).
+            self._prompted = False
+            self._keep_said = False
+            self._prompts = 0
+            self._quiet_since = now
+            if prompted and said_alone(text, words.yes) is not None:
+                # More is coming: the yes itself is not part of the turn.
+                face.detail.append(ANSWERED_YES.format(text=text))
+                continue
+            if prompted and said_alone(text, words.no) is not None:
+                face.detail.append(ANSWERED_NO.format(text=text))
+                self._submit_composed(face)
+                return
+            self._gather(face, text, now)
+        if self._line is not None or self._lines:
+            # She is speaking: the silence is counted from her last word.
+            self._quiet_since = now
+            return
+        timing = face.config.timing
+        if now - self._quiet_since < timing.compose_prompt_seconds:
+            return
+        if self._prompts < timing.compose_prompts:
+            self._prompts += 1
+            self._prompted = True
+            self._quiet_since = now
+            face.chime(VERB_WAITING, why=f"prompt {self._prompts}")
+            self._say_line(face, MORE_LINE)
+        elif not self._keep_said:
+            # After the last prompt: one line, then she waits quietly.
+            self._keep_said = True
+            self._say_line(face, self._keep_line(face))
+
+    def _submit_composed(self, face: FaceContext) -> None:
+        """Take the composed turn; with nothing gathered she says so and goes on (TT-6)."""
+        if not self._turn:
+            self._quiet_since = face.session_clock()
+            self._say_line(face, NOTHING_YET_LINE)
+            return
+        self._take(face)
+
+    # --- the session verbs (TT-8) -------------------------------------------------------
+
+    def submit(self) -> bool:
+        """Take the turn now; whether there was a turn to take, or she was composing."""
+        face = self._face
+        if face is None or self._done:
+            return False
+        if self.stage == "composing":
+            self._submit_composed(face)
+            return True
+        if self.stage == "listening" and self._turn:
+            self._take(face)
+            return True
+        return False
+
+    def hold(self) -> bool:
+        """Keep listening: one more pause in quick mode, once; the prompt's timer in composing."""
+        face = self._face
+        if face is None or self._done:
+            return False
+        if self.stage == "composing":
+            self._prompted = False
+            self._quiet_since = face.session_clock()
+            face.detail.append(HELD)
+            return True
+        if self.stage == "listening" and self._turn and not self._held:
+            self._held = True
+            self._check = None
+            self._turn_at = face.session_clock()
+            face.detail.append(HELD)
+            return True
+        return False
+
+    def drop_last(self) -> bool:
+        """Drop the last stretch gathered; False with nothing gathered (TT-8)."""
+        face = self._face
+        if face is None or self._done or not self._turn:
+            return False
+        if self.stage not in ("listening", "composing"):
+            return False
+        self._turn.pop()
+        self._check = None
+        now = face.session_clock()
+        self._turn_at = now
+        self._quiet_since = now
+        face.detail.append(DROPPED.format(left=len(self._turn)))
+        # The same note backwards: a stretch went out (TT-13).
+        face.chime(VERB_CAUGHT, reverse=True, why="dropped")
+        return True
+
+    def read_back(self, face: FaceContext) -> Speaker | bool:
+        """Say the gathered turn, joined as it would be sent, and go on gathering."""
+        if self._done:
+            return False
+        self._face = face
+        text = " ".join(self._turn) or READ_BACK_NOTHING
+        self._quiet_since = face.session_clock()
+        return face.aside(text, persona=self._persona)
+
+    def compose(self, face: FaceContext) -> bool:
+        """Enter composing: at once when she listens, else after the answer under way (TT-9)."""
+        if self._done or self.stage in ("closing", "done"):
+            return False
+        self._face = face
+        if self.mode == MODE_COMPOSING:
+            # Already composing: nothing happens and nothing is said (TT-5).
+            return True
+        if self.stage == "listening":
+            face.heard.clear()
+            self._enter_composing(face)
+        else:
+            self._compose_after = True
+        return True
+
+    def quick(self, face: FaceContext) -> bool:
+        """Back to quick: what she has gathered is taken after the next pause (TT-8).
+
+        During an answer a `compose` that waited for its end is forgotten;
+        her next turn starts in the standing mode, which the reflex has set.
+        """
+        if self._done or self.stage in ("closing", "done"):
+            return False
+        self._face = face
+        self._compose_after = False
+        if self.mode != MODE_COMPOSING:
+            # Already quick: nothing happens and nothing is said.
+            return True
+        self.mode = MODE_QUICK
+        self.stage = "listening"
+        # "More?" still queued is not asked; the gathered stretches stay.
+        self._lines.clear()
+        self._held = False
+        self._extended = False
+        self._check = None
+        now = face.session_clock()
+        self._turn_at = now
+        self._listen_until = now + face.config.server.core_listen_seconds
+        face.detail.append(QUICK_AGAIN)
+        return True
 
     # --- the end ---------------------------------------------------------------------------
 

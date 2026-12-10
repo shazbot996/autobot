@@ -43,7 +43,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 from typing import Any
@@ -51,10 +51,16 @@ from typing import Any
 from autobot.config import Config, ConfigError, load_config, repo_root
 from autobot.daemon.devices import DeviceGate
 from autobot.daemon.events import SOCKET_PATH, AlreadyRunningError, DaemonPublisher
+from autobot.daemon.kitchen_api import (
+    KitchenApi,
+    KitchenEvents,
+    PublishingKitchenStore,
+)
 from autobot.daemon.neighbours import IpNeigh
 from autobot.daemon.relay import SOURCES_SOCKET_PATH
 from autobot.daemon.scratch import SCRATCH_DIR, Scratch
 from autobot.daemon.sessions import Sessions
+from autobot.kitchen.store import FileKitchenStore, KitchenStore, kitchen_dir
 from autobot.tui.audio import AudioBackend, AudioError, Clip
 from autobot.tui.face import FaceModel, Seams
 from autobot.tui.face_voice import VOICES
@@ -132,6 +138,11 @@ class DaemonServices:
     gcp_connect: Any = None
     # What the tools are made with, once for the daemon (TK-11).
     _tool_context: Any = field(default=None, repr=False)
+    # The kitchen store, the one every door of the daemon writes through
+    # (KS-6): `Daemon.open` wraps it so that each write is published (KW-7).
+    kitchen_store: KitchenStore = field(default=None)  # type: ignore[assignment]
+    # The clock the kitchen's journal and its week are read on: aware.
+    kitchen_clock: Callable[[], datetime] = lambda: datetime.now(UTC).astimezone()
     # The watcher of the inference server: one for the daemon, shared.
     server_watch: Any = None
     # Makes a client of the inference server; one to a session, so that a
@@ -142,6 +153,8 @@ class DaemonServices:
         config = self.config
         if self.models_root is None:
             self.models_root = self.repo
+        if self.kitchen_store is None:
+            self.kitchen_store = FileKitchenStore(kitchen_dir())
         if self.audio is None:
             from autobot.tui.audio import SoundDeviceBackend
 
@@ -221,7 +234,7 @@ class DaemonServices:
             seams.in_flight = in_flight
         # The tools of the catalogue, from the tool registry (TK-3): one
         # context for the daemon, so one lists skill serves every session.
-        from autobot.agents.tools.registry import ToolContext, build_tools
+        from autobot.agents.tools.registry import ToolContext, give_tools
 
         if self._tool_context is None:
             self._tool_context = ToolContext(
@@ -229,9 +242,12 @@ class DaemonServices:
                 repo=self.repo,
                 wall_clock=self.wall_clock,
                 connect=self.gcp_connect,
+                # The one store that publishes, so a tool's write reaches the pages.
+                kitchen=lambda: self.kitchen_store,
+                kitchen_clock=lambda: self.kitchen_clock(),
             )
-        seams.tools = build_tools(config, self._tool_context)
-        seams.lists = self._tool_context.lists
+        # Each session's tools read its own tag and its own kitchen turn (KA-13).
+        give_tools(seams, config, self._tool_context)
         return seams
 
 
@@ -260,6 +276,17 @@ class Daemon:
         self.scratch = Scratch(run / SCRATCH_DIR.name)
         self._sources_path = run / SOURCES_SOCKET_PATH.name
         self.sessions: Sessions | None = None
+        # The kitchen: its event stream's fan-out, and the store wrapped so
+        # that every write, from whichever door, is published (KW-7).
+        self.kitchen_events = KitchenEvents()
+        self.kitchen_store = PublishingKitchenStore(
+            services.kitchen_store,
+            self.kitchen_events,
+            services.kitchen_clock,
+            self.publisher,
+        )
+        services.kitchen_store = self.kitchen_store
+        self.kitchen: KitchenApi | None = None
 
     def open(self) -> Sessions:
         """Take the socket, empty the scratch, and make the room's session."""
@@ -272,6 +299,14 @@ class Daemon:
             self.scratch,
             sources_path=self._sources_path,
             seen=lambda: self.gate.seen,
+            kitchen_events=self.kitchen_events,
+        )
+        self.kitchen = KitchenApi(
+            self.kitchen_store,
+            self.config,
+            self.kitchen_events,
+            self.services.kitchen_clock,
+            turns=self.sessions.kitchen_turns,
         )
         return self.sessions
 
@@ -283,6 +318,8 @@ class Daemon:
         sessions.feed(events, connected=self.events.connected)
         self.services.server_watch.tick()
         sessions.tick()
+        # The kitchen's writes since the last pass, on the daemon's socket.
+        self.kitchen_store.flush()
         self.publisher.poll()
 
     def reload(self, config: Config) -> None:
@@ -291,6 +328,8 @@ class Daemon:
         self.gate.reload(config)
         if self.sessions is not None:
             self.sessions.reload(config)
+        if self.kitchen is not None:
+            self.kitchen.reload(config)
 
     def close(self) -> None:
         if self.sessions is not None:
@@ -340,6 +379,7 @@ def run(
             addresses=addresses,
             status=sessions.status,
             scratch=daemon.scratch.path,
+            kitchen=daemon.kitchen,
             log=log,
         )
         server = tls.serve(app, config, addresses, sessions.arrive)

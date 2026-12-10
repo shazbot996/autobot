@@ -23,16 +23,20 @@ from autobot.agents.gemini import ChatAnswer
 from autobot.config import parse_config
 from autobot.server.contract import Message
 from autobot.tones import SAMPLE_RATE
-from autobot.tui.face import FaceModel, Seams, reflex_skill
+from autobot.tui.face import MEASURED_PREFIXES, FaceModel, Seams, reflex_skill
 from autobot.tui.reflex_actions import (
     CANCELLED,
+    LISTENING_MODE,
     NOT_BUILT,
     NOTHING_RUNNING,
+    NOTHING_TO,
     NOTHING_TO_REPEAT,
+    ROW_CHANGED,
     ROW_ENDED,
     ROW_RECOGNISED,
     ROW_SILENT,
     ROW_SPOKEN,
+    ROW_TAKEN,
     SERVER_UNWATCHED,
     SKILL_OFF,
     heard_from,
@@ -146,6 +150,14 @@ def reflex(
     }
 
 
+# Mother's tones are off here: these tests time her speech frame by frame,
+# and her tones have tests of their own (TT-17).
+MOTHER_SILENT = """
+[tones.mother]
+volume = 0
+"""
+
+
 class Rig:
     """The face running the router, with the core agent on a fake local model."""
 
@@ -167,7 +179,13 @@ class Rig:
             return made
 
         self.model = FaceModel(
-            parse_config(tomllib.loads(CONFIG_TEXT + extra)),
+            parse_config(
+                tomllib.loads(
+                    CONFIG_TEXT
+                    + extra
+                    + ("" if "[tones.mother]" in extra else MOTHER_SILENT)
+                )
+            ),
             experience=router,
             audio=self.audio,
             runner=self.runner,
@@ -541,4 +559,219 @@ def test_progress_lines() -> None:
     )
     assert progress_line(Progress("weather", "lookup", 0.4)) == (
         "The weather agent is at its lookup stage, for 0 seconds."
+    )
+
+
+# --- the session reflexes (TT-8, TT-12) ---------------------------------------------
+
+# Mother's tones on, as they ship: the session reflexes are timed by them.
+TONES_ON = """
+[tones.mother]
+volume = 0.3
+"""
+# The fake voice takes ten seconds over every line.
+LINE = SPOKEN + 1.0
+
+
+def composing_rig(tmp_path: Path) -> tuple[Rig, Core]:
+    """Mother composing, entered by the reflex, her opening line said."""
+    rig = Rig(tmp_path, TONES_ON)
+    rig.wake()
+    rig.feed(turn(SAID, rig.next_stretch()))
+    core = rig.router.agent
+    assert isinstance(core, Core)
+    until(rig, lambda: core.stage == "listening")
+    rig.feed(reflex("long question", "compose", rig.next_stretch()))
+    assert core.stage == "composing"
+    rig.frames(LINE)
+    return rig, core
+
+
+def said(rig: Rig, *stretches: str) -> None:
+    for text in stretches:
+        rig.feed(turn(text, rig.next_stretch()))
+        rig.frames(0.5)
+
+
+def tone_lines(rig: Rig) -> list[str]:
+    return [line for line in rig.model.detail.lines if line.startswith("tone: ")]
+
+
+def test_the_compose_reflex_changes_her_mode_and_is_timed(tmp_path: Path) -> None:
+    rig, core = composing_rig(tmp_path)
+    assert core.mode == "composing" and rig.model.state_name() == "composing"
+    # The phrase was a reflex: it is no turn of the owner's.
+    assert [m.content for m in core.messages if m.role == "user"] == [SAID]
+    assert rig.rows() == [("compose", ROW_RECOGNISED), ("compose", ROW_CHANGED)]
+    changed = rig.model.reflexes.timings[-1]
+    assert changed.budget == 1.0 and not changed.over
+    ready = {skill.key: skill.ready for skill in rig.model.skills()}
+    assert ready["reflex:submit"] and ready["reflex:drop_last"]
+
+
+def test_submit_sends_the_gathered_turn_and_is_timed_at_its_tone(
+    tmp_path: Path,
+) -> None:
+    rig, core = composing_rig(tmp_path)
+    said(rig, "buy milk", "and eggs")
+    rig.model.reflexes.timings.clear()
+    rig.feed(reflex("that's all", "submit", rig.next_stretch(), latency_ms=300))
+    assert core.mode == "quick"
+    assert [m.content for m in core.messages if m.role == "user"][-1] == (
+        "buy milk and eggs"
+    )
+    rig.frames(0.5)
+    assert rig.rows() == [("submit", ROW_RECOGNISED), ("submit", ROW_TAKEN)]
+    taken = rig.model.reflexes.timings[-1]
+    # From the reflex's last voiced frame to the start of the `taken` tone.
+    assert taken.budget == 1.0 and 0.29 <= taken.seconds <= 0.6 and not taken.over
+    assert tone_lines(rig)[-1] == "tone: taken"
+    # EC-7: no heard tone answers a reflex that acted.
+    assert "heard" not in rig.chimes()
+
+
+def test_scratch_hold_and_read_back_go_to_her(tmp_path: Path) -> None:
+    rig, core = composing_rig(tmp_path)
+    said(rig, "buy milk", "and eggs", "and a pony")
+    rig.model.reflexes.timings.clear()
+    rig.feed(reflex("scratch that", "drop_last", rig.next_stretch()))
+    rig.frames(0.5)
+    assert core.stretches == 2 and tone_lines(rig)[-1] == "tone: caught (dropped)"
+    rig.feed(reflex("hold on", "hold", rig.next_stretch()))
+    rig.feed(reflex("read it back", "read_back", rig.next_stretch()))
+    rig.frames(LINE)
+    assert rig.summary[-1] == "buy milk and eggs"
+    assert core.stage == "composing" and core.stretches == 2
+    assert rig.rows() == [
+        ("drop_last", ROW_RECOGNISED),
+        ("drop_last", ROW_CHANGED),
+        ("hold", ROW_RECOGNISED),
+        ("hold", ROW_CHANGED),
+        ("read_back", ROW_RECOGNISED),
+        ("read_back", ROW_SPOKEN),
+    ]
+
+
+def test_a_late_session_reflex_is_marked_over_its_budget(tmp_path: Path) -> None:
+    rig, _core = composing_rig(tmp_path)
+    said(rig, "buy milk")
+    rig.model.reflexes.timings.clear()
+    rig.feed(reflex("that's all", "submit", rig.next_stretch(), latency_ms=1300))
+    rig.frames(0.5)
+    over = [timing.row for timing in rig.model.reflexes.timings if timing.over]
+    assert over == [ROW_RECOGNISED, ROW_TAKEN]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "action", "verb"),
+    [
+        ("that's all", "submit", "submit"),
+        ("hold on", "hold", "hold"),
+        ("scratch that", "drop_last", "scratch"),
+        ("read it back", "read_back", "read back"),
+    ],
+)
+def test_a_session_reflex_with_no_session_says_so_with_the_heard_tone(
+    tmp_path: Path, phrase: str, action: str, verb: str
+) -> None:
+    rig = Rig(tmp_path, TONES_ON)
+    rig.feed(reflex(phrase, action, rig.next_stretch()))
+    assert rig.model.detail.lines[-1] == NOTHING_TO.format(verb=verb)
+    assert rig.chimes() == ["heard"]
+    assert not rig.model.running
+    assert rig.rows() == [(action, ROW_RECOGNISED)]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "action", "mode"),
+    [("long question", "compose", "composing"), ("short question", "quick", "quick")],
+)
+def test_a_mode_reflex_with_no_session_sets_the_standing_mode(
+    tmp_path: Path, phrase: str, action: str, mode: str
+) -> None:
+    # "autobot, long question" at the root: Mother's next turn starts
+    # composing, and the heard tone says the setting changed.
+    rig = Rig(tmp_path, TONES_ON)
+    rig.model.context.listening_mode = "quick" if mode == "composing" else "composing"
+    ready = {skill.key: skill.ready for skill in rig.model.skills()}
+    assert ready["reflex:compose"] and ready["reflex:quick"]
+    rig.feed(reflex(phrase, action, rig.next_stretch()))
+    assert rig.model.context.listening_mode == mode
+    assert rig.model.detail.lines[-1] == LISTENING_MODE.format(mode=mode)
+    assert NOTHING_TO.format(verb=action) not in rig.model.detail.lines
+    assert rig.chimes() == ["heard"]
+    assert not rig.model.running
+    assert rig.rows() == [(action, ROW_RECOGNISED), (action, ROW_CHANGED)]
+
+
+def test_the_standing_mode_begins_as_the_configured_one(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, TONES_ON + '\n[timing]\nlistening_mode = "composing"\n')
+    assert rig.model.context.listening_mode == "composing"
+
+
+def test_the_quick_reflex_brings_her_back_from_composing(tmp_path: Path) -> None:
+    rig, core = composing_rig(tmp_path)
+    said(rig, "buy milk", "and eggs")
+    rig.model.reflexes.timings.clear()
+    rig.feed(reflex("short question", "quick", rig.next_stretch()))
+    assert core.mode == "quick" and core.stage == "listening"
+    assert rig.model.context.listening_mode == "quick"
+    # What she gathered stays, and the next pause takes it.
+    assert core.stretches == 2
+    rig.frames(1.5)
+    assert [m.content for m in core.messages if m.role == "user"][-1] == (
+        "buy milk and eggs"
+    )
+    assert rig.rows()[:2] == [("quick", ROW_RECOGNISED), ("quick", ROW_CHANGED)]
+
+
+def test_a_session_reflex_does_nothing_to_another_agent(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, TONES_ON)
+    rig.wake()
+    rig.feed(turn("echo", rig.next_stretch()))
+    agent = rig.router.agent
+    assert agent is not None and not isinstance(agent, Core)
+    ready = {skill.key: skill.ready for skill in rig.model.skills()}
+    # The mode reflexes always have the standing mode to set (TT-8).
+    assert not ready["reflex:submit"] and ready["reflex:compose"]
+    rig.feed(reflex("that's all", "submit", rig.next_stretch()))
+    # Not hers to take: one line, and the heard tone, as for any reflex
+    # that found nothing to act on.
+    assert NOTHING_TO.format(verb="submit") in rig.model.detail.lines
+    assert rig.chimes()[0] == "heard"
+    assert rig.rows() == [("submit", ROW_RECOGNISED)]
+
+
+def test_submit_in_quick_mode_with_nothing_gathered_is_nothing_to_submit(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path, TONES_ON)
+    rig.wake()
+    rig.feed(turn(SAID, rig.next_stretch()))
+    core = rig.router.agent
+    assert isinstance(core, Core)
+    until(rig, lambda: core.stage == "listening")
+    rig.face.chimes.clear()
+    rig.feed(reflex("that's all", "submit", rig.next_stretch()))
+    assert rig.model.detail.lines[-1] == NOTHING_TO.format(verb="submit")
+    assert rig.chimes() == ["heard"] and core.stage == "listening"
+
+
+def test_the_measured_lines_carry_her_tones(tmp_path: Path) -> None:
+    rig, _core = composing_rig(tmp_path)
+    rig.face.speech_ended_at = rig.clock.now
+    said(rig, "buy milk")
+    measured = [
+        line for line in rig.model.detail.lines if line.startswith(MEASURED_PREFIXES)
+    ]
+    assert "tone: caught (stretch 1)" in measured
+    assert any(line.startswith("caught tone after ") for line in measured)
+
+
+def test_progress_says_she_is_composing_and_how_much(tmp_path: Path) -> None:
+    assert progress_line(Progress("mother", "composing", 12.2, "you", stretches=3)) == (
+        "Mother is composing, 3 stretches, for 12 seconds, waiting on you."
+    )
+    assert progress_line(Progress("mother", "composing", 2.0, "you", stretches=1)) == (
+        "Mother is composing, 1 stretch, for 2 seconds, waiting on you."
     )

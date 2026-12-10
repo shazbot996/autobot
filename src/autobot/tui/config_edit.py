@@ -58,7 +58,8 @@ class Change:
     """Set `key` in `table` to `value`.
 
     `index` is None for a `[table]`, and the zero-based entry number for an
-    `[[array of tables]]` such as `wake_phrases`.
+    `[[array of tables]]` such as `wake_phrases`. A `table` with dots names
+    a sub-table by its full header, as `tones.mother` for `[tones.mother]`.
     """
 
     table: str
@@ -267,7 +268,12 @@ def _expected(data: dict[str, object], changes: Sequence[Change]) -> dict[str, o
     result = copy.deepcopy(data)
     for change in changes:
         if change.index is None:
-            table = result.setdefault(change.table, {})
+            # A dotted name is walked: `tones.mother` is `[tones.mother]`.
+            table: object = result
+            for part in change.table.split("."):
+                if not isinstance(table, dict):
+                    break
+                table = table.setdefault(part, {})
         else:
             entries = result.get(change.table)
             if not isinstance(entries, list) or change.index >= len(entries):

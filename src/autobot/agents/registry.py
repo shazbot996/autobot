@@ -18,6 +18,7 @@ from autobot.config import (
     AGENT_CAMERA,
     AGENT_ECHO,
     AGENT_INTRODUCE,
+    AGENT_KITCHEN,
     AGENT_LISTS,
     AGENT_MOTHER,
     AGENT_QUESTION,
@@ -93,6 +94,12 @@ def _lists(launch: Launch) -> Experience:
     from autobot.agents.lists_agent import ListsAgent
 
     return ListsAgent(launch)
+
+
+def _kitchen(launch: Launch) -> Experience:
+    from autobot.agents.kitchen import KitchenAgent
+
+    return KitchenAgent(launch)
 
 
 def _by_name(*agents: Agent) -> Mapping[str, Agent]:
@@ -197,5 +204,23 @@ AGENTS: Mapping[str, Agent] = _by_name(
         uses_model=False,
         sends_requests=True,
         factory=_lists,
+    ),
+    BuiltAgent(
+        AGENT_KITCHEN,
+        "Answers a few fixed sentences about the kitchen, with no language "
+        "model: what's for dinner, we're out of something, we're low on "
+        "something, halfway through something, how much of something do we "
+        "have, what are we low on, add something to the list, we're eating "
+        "out on a day, and undo that. It reads and writes the kitchen store "
+        "on this machine, the same one Mother's kitchen tools and the kitchen "
+        "pages reach, and sends no request anywhere, so it answers while the "
+        "inference server is away. Each write is one operation of the store, "
+        "journalled as the voice of the session it was said in. When it is "
+        "not sure which ingredient was meant it asks once, and writes only on "
+        "a yes. A sentence it does not know is answered with the ones it "
+        "does, not passed to Mother.",
+        uses_model=False,
+        sends_requests=False,
+        factory=_kitchen,
     ),
 )

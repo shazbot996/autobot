@@ -372,7 +372,7 @@ def test_on_the_map_her_node_and_her_edges_are_in_tier_2s_colour(
     tmp_path: Path,
 ) -> None:
     # A terminal tall and wide enough to show the whole map at once.
-    harness, shots, attrs = run_mother(tmp_path, "sun", rows=60, cols=170)
+    harness, shots, attrs = run_mother(tmp_path, "sun", rows=60, cols=200)
     opened, grid = shots[0], attrs[0]
     theme = harness.app.canvas.theme
     lines = opened.splitlines()
@@ -431,3 +431,11 @@ def test_the_faces_map_has_no_keyword_beside_it(tmp_path: Path) -> None:
     assert "┌─ Map " in opened and "┌─ Skills " in opened
     assert "[cancel]" not in opened
     assert "● cancel" in opened
+
+
+def test_the_printout_is_headed_by_her_mode() -> None:
+    """The column's header says whether she listens or composes, and how much (TT-10)."""
+    rows = printout(CONTENT, 24, 80, mode="Composing (3)")
+    assert rows[2].strip() == "COMPOSING (3)"
+    assert printout(CONTENT, 24, 80, mode="listening")[2].strip() == "LISTENING"
+    assert all(len(row) == 80 for row in rows)

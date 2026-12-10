@@ -173,9 +173,10 @@ def test_the_ack_command_refuses_a_verb_it_does_not_know(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert ack.main(["ding"]) == 2
-    assert "usage: python -m autobot.listener.ack [open|close|heard]" in (
-        capsys.readouterr().out
-    )
+    assert (
+        "usage: python -m autobot.listener.ack "
+        "[open|close|heard|caught|taken|waiting|fallback]"
+    ) in capsys.readouterr().out
 
 
 def test_the_unit_is_rendered_from_the_template() -> None:

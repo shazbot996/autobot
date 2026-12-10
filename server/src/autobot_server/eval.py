@@ -134,8 +134,14 @@ SENTENCE_CHARS = 120
 TOOL_CALLS = Path("server/eval/tool_calls.jsonl")
 # What a case is labelled with when no tool should be called.
 NO_TOOL = "none"
-# The system prompt every case is asked under: the lists workflow of TK-13,
-# in few words. The cases are labelled against these words.
+# What a planning turn's chained cases are grouped under (KA-18).
+PLAN_GROUP = "plan-week"
+# An argument's label that stands for any text that is not blank, as a
+# rationale is: `{"nonempty": true}`.
+NONEMPTY = {"nonempty": True}
+# The system prompt every case is asked under: the lists workflow of TK-13
+# and the kitchen's of KA-11 and KA-12, in few words. The cases are labelled
+# against these words.
 TOOL_CALL_SYSTEM = """\
 You are Mother, the voice of the house. You talk with the owner out loud, one
 turn at a time. Keep each reply short and plain.
@@ -150,7 +156,19 @@ You keep the owner's lists with the tools you are given:
 - When the name is close to an existing one but not the same, or you cannot
   tell, ask before you act. Call no tool.
 - When the owner asks which lists there are, call list_lists.
-Call one tool at a time. Call no tool for anything that is not about a list.
+You plan the household's dinners and keep its pantry with the kitchen tools:
+- What is for dinner, or what the week is: call explain_plan.
+- The pantry: set_pantry_level records a level, pantry_query answers one.
+  Add something to the shopping list with add_extra_item.
+- A night out, or any one night: call set_slot. Never move a locked night.
+- To plan a week: call get_week_context once; then propose_alternatives for
+  an open cook night; then set_slot with a candidate, kind cook and a
+  one-line rationale; then explain_plan once.
+- When a tool refuses a recipe, call set_slot with the next candidate.
+- When a tool is not sure which ingredient was meant, ask the owner which.
+  Call no tool, and never pick one yourself.
+Call one tool at a time. Call no tool for anything that is not about a list
+or the kitchen.
 """
 # The arguments that name a list, compared as list names are (TK-8); every
 # other argument is compared as an item is.
@@ -278,6 +296,9 @@ class ToolCase:
     # arguments. A case has them where a second answer does no harm, as when
     # the model acts on the named list without looking the lists up first.
     also: tuple[tuple[str, dict[str, Any]], ...] = ()
+    # The chain the case is a step of, as the planning turn's cases are
+    # (`PLAN_GROUP`); empty for a case that stands alone.
+    group: str = ""
 
     @property
     def accepted(self) -> tuple[tuple[str, dict[str, Any]], ...]:
@@ -312,6 +333,8 @@ class ToolCallResult:
     seconds: float
     # Why the arguments do not fit, or why there is no answer; empty otherwise.
     error: str = ""
+    # The case's group; empty when it has none.
+    group: str = ""
 
     @property
     def right(self) -> bool:
@@ -474,9 +497,13 @@ def load_tool_cases(path: Path) -> list[ToolCase]:
             data = json.loads(line)
         except json.JSONDecodeError:
             raise EvalError(f"{where} is not valid JSON") from None
-        if not isinstance(data, dict) or set(data) != {"messages", "tools", "expect"}:
+        needed = {"messages", "tools", "expect"}
+        if not isinstance(data, dict) or not needed <= set(data) <= needed | {"group"}:
             raise EvalError(f"{where} must hold messages, tools and expect, only")
         messages, tools, expect = data["messages"], data["tools"], data["expect"]
+        group = data.get("group", "")
+        if not isinstance(group, str):
+            raise EvalError(f"{where}: group is not a name")
         if not isinstance(messages, list) or not messages:
             raise EvalError(f"{where} has no messages")
         if not isinstance(tools, list) or not tools:
@@ -515,12 +542,19 @@ def load_tool_cases(path: Path) -> list[ToolCase]:
                     f"{where} expects {name!r}, which is not a tool it offers"
                 )
             else:
-                wrong = argument_error(by_name[name], arguments)
+                # A label that stands for any text is checked as a text.
+                wrong = argument_error(
+                    by_name[name],
+                    {
+                        key: "text" if value == NONEMPTY else value
+                        for key, value in arguments.items()
+                    },
+                )
                 if wrong:
                     raise EvalError(f"{where}: {wrong}")
             labels.append((str(name), arguments))
         (name, arguments), also = labels[0], tuple(labels[1:])
-        cases.append(ToolCase(turns, offered, name, arguments, also))
+        cases.append(ToolCase(turns, offered, name, arguments, also, group))
     if not cases:
         raise EvalError(f"{path} holds no cases")
     return cases
@@ -542,11 +576,22 @@ def spoken_name(value: object, *, of_list: bool) -> object:
 
 
 def same_arguments(expected: Mapping[str, Any], given: Mapping[str, Any]) -> bool:
-    """Whether a call's arguments are the labelled ones, names compared as spoken (TK-8)."""
+    """Whether a call's arguments are the labelled ones, names compared as spoken (TK-8).
+
+    A label of `NONEMPTY` is met by any text that is not blank.
+    """
+
+    def same(name: str, value: Any) -> bool:
+        said = given[name]
+        if value == NONEMPTY:
+            return isinstance(said, str) and bool(said.strip())
+        of_list = name in LIST_NAME_ARGUMENTS
+        return bool(
+            spoken_name(value, of_list=of_list) == spoken_name(said, of_list=of_list)
+        )
+
     return set(expected) == set(given) and all(
-        spoken_name(value, of_list=name in LIST_NAME_ARGUMENTS)
-        == spoken_name(given[name], of_list=name in LIST_NAME_ARGUMENTS)
-        for name, value in expected.items()
+        same(name, value) for name, value in expected.items()
     )
 
 
@@ -589,6 +634,7 @@ def score_tool_call(
             valid=False,
             seconds=clock() - started,
             error=str(error),
+            group=case.group,
         )
     seconds = clock() - started
     first = answer.tool_calls[0] if answer.tool_calls else None
@@ -620,6 +666,7 @@ def score_tool_call(
         valid=first is not None and not wrong,
         seconds=seconds,
         error=wrong,
+        group=case.group,
     )
 
 
@@ -938,6 +985,16 @@ def tool_calls_report(results: Sequence[ToolCallResult]) -> dict[str, Any]:
         tally = by_tool.setdefault(result.expected, {"cases": 0, "right": 0})
         tally["cases"] += 1
         tally["right"] += result.tool_right
+    # Each chain of cases: how many of its steps were right, and in how many
+    # the model called a tool, which is the rounds a planning turn took (KA-18).
+    groups: dict[str, dict[str, int]] = {}
+    for result in results:
+        if not result.group:
+            continue
+        chain = groups.setdefault(result.group, {"cases": 0, "right": 0, "rounds": 0})
+        chain["cases"] += 1
+        chain["right"] += result.right
+        chain["rounds"] += result.called
     return {
         "cases": count,
         # The first tool called is the labelled one, or none was and none is.
@@ -951,6 +1008,7 @@ def tool_calls_report(results: Sequence[ToolCallResult]) -> dict[str, Any]:
         ),
         "seconds": _spread([result.seconds for result in results]),
         "by_tool": by_tool,
+        "groups": groups,
         "wrong": [
             {
                 "text": result.text,
@@ -1097,6 +1155,12 @@ def summary_lines(data: dict[str, Any]) -> list[str]:
             f"{tools['argument_validity']:.1%} of {tools['calls']} calls, "
             f"median {tools['seconds']['median']:g} s, p95 {tools['seconds']['p95']:g} s"
         )
+        plan = tools.get("groups", {}).get(PLAN_GROUP)
+        if plan is not None:
+            lines.append(
+                f"planning turn: {plan['rounds']} rounds, "
+                f"{plan['right']} of {plan['cases']} steps right"
+            )
     return lines
 
 

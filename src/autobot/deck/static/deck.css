@@ -710,6 +710,7 @@ button { font: inherit; color: inherit; }
   touch-action: manipulation;
 }
 
+a.key { color: inherit; text-decoration: none; }
 .key:active { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 #0d0d0f; }
 .key:focus-visible { outline: 2px solid var(--tier); outline-offset: 2px; }
 

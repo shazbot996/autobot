@@ -29,6 +29,7 @@ from autobot.agents.lists_store import ListError
 from autobot.agents.tools.registry import (
     TOOLS,
     ToolError,
+    build_content,
     build_tools,
     check_arguments,
     check_catalogue,
@@ -36,6 +37,7 @@ from autobot.agents.tools.registry import (
 from autobot.config import (
     AGENT_MOTHER,
     DEFAULT_TOOLS,
+    KITCHEN_TOOLS,
     LISTS_TOOLS,
     Config,
     ConfigError,
@@ -69,9 +71,10 @@ def test_naming_the_registry_imports_no_tool_module() -> None:
     code = (
         "import sys\n"
         "from autobot.agents.tools.registry import TOOLS\n"
-        "assert len(TOOLS) == 5, sorted(TOOLS)\n"
+        "assert len(TOOLS) == 15, sorted(TOOLS)\n"
         "loaded = [name for name in sys.modules if name in (\n"
         "    'autobot.agents.tools.lists_tools', 'autobot.agents.lists_gcs',\n"
+        "    'autobot.agents.tools.kitchen', 'autobot.kitchen.planning',\n"
         "    'autobot.gcp.client', 'requests', 'google.auth')]\n"
         "assert not loaded, loaded\n"
     )
@@ -81,10 +84,15 @@ def test_naming_the_registry_imports_no_tool_module() -> None:
     assert done.returncode == 0, done.stderr
 
 
-def test_the_registry_has_the_five_list_tools() -> None:
-    assert tuple(TOOLS) == LISTS_TOOLS
+def test_the_registry_has_the_list_tools_and_the_kitchen_tools() -> None:
+    assert tuple(TOOLS) == (*LISTS_TOOLS, *KITCHEN_TOOLS)
     assert [entry.name for entry in DEFAULT_TOOLS] == list(TOOLS)
-    assert all(tool.about and tool.sends_requests for tool in TOOLS.values())
+    assert all(tool.about for tool in TOOLS.values())
+    # The lists reach Cloud Storage; the kitchen is on this machine (KA-1).
+    assert all(TOOLS[name].sends_requests for name in LISTS_TOOLS)
+    assert not any(TOOLS[name].sends_requests for name in KITCHEN_TOOLS)
+    # The two tools that describe a week also show it (KA-16).
+    assert sorted(build_content(config_of())) == ["explain_plan", "get_week_context"]
 
 
 def test_an_entry_with_no_code_is_refused_in_one_line() -> None:
@@ -99,7 +107,7 @@ def test_an_entry_with_no_code_is_refused_in_one_line() -> None:
 def test_the_committed_config_passes_the_check() -> None:
     config = load_config(repo_root() / "config" / "autobot.toml")
     check_catalogue(config)
-    assert [entry.name for entry in config.tools] == list(LISTS_TOOLS)
+    assert [entry.name for entry in config.tools] == [*LISTS_TOOLS, *KITCHEN_TOOLS]
 
 
 def test_an_agent_carries_the_schemas_of_the_tools_it_names() -> None:
@@ -134,7 +142,7 @@ def test_the_runners_call_the_one_skill(tmp_path: Path) -> None:
     config = config_of()
     store = FakeListStore()
     tools = build_tools(config, lists_context(config, tmp_path, store=store))
-    assert list(tools) == list(LISTS_TOOLS)
+    assert list(tools) == [*LISTS_TOOLS, *KITCHEN_TOOLS]
     assert tools["create_list"]({"name": "camping"}) == "Made the camping list."
     assert tools["add_item"]({"list": "camping", "item": "tent"}) == (
         "Added tent to the camping list."
@@ -189,7 +197,7 @@ def test_a_tool_call_from_the_model_is_run_and_its_result_sent_back(
     assert store.lists["camping"] == ("camping", ["tent"])
     assert "tool add_item: Added tent to the camping list." in shown[1]
     first, second = local.chats
-    assert [tool.name for tool in first.tools] == list(LISTS_TOOLS)
+    assert [tool.name for tool in first.tools] == [*LISTS_TOOLS, *KITCHEN_TOOLS]
     assert second.messages[-1] == Message(
         role="tool", content="Added tent to the camping list.", tool_call_id="call-1"
     )

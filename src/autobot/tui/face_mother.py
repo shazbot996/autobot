@@ -132,12 +132,15 @@ def printout(
     status: Sequence[str] = (),
     job: int = 1,
     time: str = "",
+    mode: str = "",
 ) -> list[str]:
     """Her view as a printout `rows` by `cols`: her content, and the turn's status.
 
     `content` is the lines she chose to show beside what she says. `status`
     is what the face says of the turn (which model answered, how fast), kept
-    at the foot. Every row is exactly `cols` wide, and there are exactly
+    at the foot. `mode` heads the column in place of `CONTENT` while she
+    listens: `LISTENING`, or `COMPOSING (3)` with the stretches she has
+    gathered (TT-2). Every row is exactly `cols` wide, and there are exactly
     `rows` of them.
     """
     rows, cols = max(0, rows), max(0, cols)
@@ -146,7 +149,7 @@ def printout(
     banner = BANNER.format(header=HEADER, job=job)
     if time and len(banner) + len(time) + 2 <= cols:
         banner = banner + " " * (cols - len(banner) - len(time)) + time
-    out = [banner, "-" * cols, CONTENT, "-" * cols]
+    out = [banner, "-" * cols, mode.upper() or CONTENT, "-" * cols]
     body = max(0, rows - len(out))
     shown = _numbered(content, cols) or [NO_CONTENT]
     foot: list[str] = []

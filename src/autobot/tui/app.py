@@ -50,6 +50,7 @@ from autobot.agents.tools.registry import check_catalogue
 from autobot.config import (
     MODEL_GEMINI,
     MODEL_LOCAL,
+    ROOM,
     Config,
     ConfigError,
     config_path,
@@ -345,11 +346,12 @@ class Services:
             # The client's own registry, so that the face closes its requests.
             seams.in_flight = self.server_client.in_flight
         if config is not None:
-            from autobot.agents.tools.registry import build_tools
+            from autobot.agents.tools.registry import give_tools
+            from autobot.kitchen.models import Asker
 
-            context = self.tool_context(config)
-            seams.tools = build_tools(config, context)
-            seams.lists = context.lists
+            give_tools(seams, config, self.tool_context(config))
+            # The interface's face is the room, and what is said there is voice (KA-13).
+            seams.kitchen_asker = Asker(source="voice", device=ROOM)
         return seams
 
     def __post_init__(self) -> None:

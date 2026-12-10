@@ -52,6 +52,14 @@ def reply(summary: str, *detail: str, **more: object) -> ChatAnswer:
     )
 
 
+# Mother's tones are off here: these tests time her speech frame by frame,
+# and her tones have tests of their own (TT-17).
+MOTHER_SILENT = """
+[tones.mother]
+volume = 0
+"""
+
+
 class Voiced:
     """The rig with Mother's model, the fake server's voice and a watcher."""
 
@@ -75,7 +83,9 @@ class Voiced:
             in_flight=self.in_flight,
         )
         self.rig = AgentRig(
-            tmp_path, extra=(ENABLED if enabled else "") + extra, seams=seams
+            tmp_path,
+            extra=(ENABLED if enabled else "") + MOTHER_SILENT + extra,
+            seams=seams,
         )
         clock = self.rig.clock
 

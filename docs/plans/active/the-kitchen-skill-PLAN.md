@@ -41,6 +41,20 @@ provenance:
   - run: schiele/0343
     at: 2026-12-09T18:44:02.682Z
     mode: revise
+  - written: schiele/build-the-kitchen-skill-plan
+    at: 2026-12-09T21:00:00Z
+    mode: apply
+steps:
+  total: 7
+  completed: [1, 2, 3, 4, 5, 6, 7]
+  status:
+    1: { state: "completed", written: "schiele/build-the-kitchen-skill-plan", at: "2026-12-09T21:00:00Z" }
+    2: { state: "completed", written: "schiele/build-the-kitchen-skill-plan", at: "2026-12-09T21:00:00Z" }
+    3: { state: "completed", written: "schiele/build-the-kitchen-skill-plan", at: "2026-12-09T21:00:00Z" }
+    4: { state: "completed", written: "schiele/build-the-kitchen-skill-plan", at: "2026-12-09T21:00:00Z" }
+    5: { state: "completed", written: "schiele/build-the-kitchen-skill-plan", at: "2026-12-09T21:00:00Z" }
+    6: { state: "completed", written: "schiele/build-the-kitchen-skill-plan", at: "2026-12-09T21:00:00Z" }
+    7: { state: "completed", written: "schiele/build-the-kitchen-skill-plan", at: "2026-12-09T21:00:00Z" }
 ---
 
 # The Kitchen Skill — Implementation Plan

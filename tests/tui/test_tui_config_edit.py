@@ -385,3 +385,17 @@ def test_the_real_config_files_agents_and_words_round_trip() -> None:
     assert config.agent("camera").commands == "make one\nmake two\n"
     assert config.words.home == ("go back", "go home", "home")
     assert config.agent("introduce") == config_of(text).agent("introduce")
+
+
+def test_a_dotted_table_is_written_and_checked() -> None:
+    """`[tones.mother]`: a table inside a table (TT-16)."""
+    text = CONFIG_TEXT + '\n[tones.mother]\nsound = "sine"  # hers\nvolume = 0.3\n'
+    new = apply_changes(text, [Change("tones.mother", "volume", 0.0)])
+    assert 'sound = "sine"  # hers\nvolume = 0.0\n' in new
+    assert tomllib.loads(new)["tones"]["mother"] == {"sound": "sine", "volume": 0.0}
+    # autobot's own table is not touched.
+    assert tomllib.loads(new)["tones"]["sound"] == "blip"
+    # A file without the table gains it.
+    added = apply_changes(CONFIG_TEXT, [Change("tones.mother", "notes", ["C4", "A4"])])
+    assert tomllib.loads(added)["tones"]["mother"] == {"notes": ["C4", "A4"]}
+    assert parse_config(tomllib.loads(added)).tones.mother.notes == ("C4", "A4")

@@ -32,6 +32,7 @@ from autobot.agents.core import (
     REACHED_BY_FALL_THROUGH,
     THINKING,
     TOO_MANY_ROUNDS,
+    TOOLS_UNAVAILABLE,
     Core,
     SummaryStream,
     estimate_tokens,
@@ -46,6 +47,7 @@ from autobot.agents.gemini import ChatAnswer, ModelError, Token
 from autobot.agents.local_model import Cancelled, ServerModel
 from autobot.agents.models import first_answer
 from autobot.agents.registry import AGENTS
+from autobot.agents.response import KIND_TABLE, KIND_TEXT, Content, Response
 from autobot.config import AGENT_MOTHER, MOTHER_PROMPT, QUESTION_PROMPT, TimingConfig
 from autobot.server.contract import ChatRequest, Message, ToolCall
 from autobot.server.watch import DOWN
@@ -401,7 +403,7 @@ def test_old_turns_are_dropped_until_the_conversation_fits_the_context() -> None
 def test_a_long_conversation_is_trimmed_in_the_request(tmp_path: Path) -> None:
     rig = AgentRig(
         tmp_path,
-        extra="[server]\nllm_context = 2048\n",
+        extra="[server]\nllm_context = 4096\n",
         seams=Seams(models=fake_models(local=FakeModel()), watch=FakeWatch()),
     )
     agent = Core(rig.launch(AGENT_MOTHER, "hello"))
@@ -622,7 +624,7 @@ def test_tool_calls_stop_after_the_configured_rounds_with_a_trouble_line(
     tool = FakeTool()
     rig = rig_with(tmp_path, local=local, extra=WITH_TOOL, tools={"set_timer": tool})
     rounds = rig.config.server.tool_rounds
-    assert rounds == 3
+    assert rounds == 4
     agent = start(rig)
     until(rig, agent, "listening")
     assert len(tool.calls) == rounds
@@ -954,7 +956,8 @@ def test_her_answers_two_parts_go_to_her_view(tmp_path: Path) -> None:
 
 def test_stop_talking_keeps_only_the_sentences_she_finished(tmp_path: Path) -> None:
     local = FakeModel(replies=[reply("It is three. It is cold. Wear a coat.")])
-    rig = rig_with(tmp_path, local=local)
+    # Her tones are off: the frames below are counted from her first word.
+    rig = rig_with(tmp_path, local=local, extra="[tones.mother]\nvolume = 0\n")
     agent = start(rig)
     # The first sentence has been said, and the second is being said.
     rig.frames(0.4)
@@ -982,3 +985,94 @@ def test_stop_talking_while_she_listens_changes_nothing(tmp_path: Path) -> None:
     agent.quiet()
     rig.frames(FRAME)
     assert agent.stage == "listening" and agent.messages == before
+
+
+# --- the kitchen on her turn (KA-2, KA-16) ---------------------------------------------
+
+
+def test_on_the_gemini_path_she_is_told_her_tools_are_unavailable(
+    tmp_path: Path,
+) -> None:
+    local = FakeModel(replies=[reply("Fine.")])
+    gemini = FakeModel(replies=[reply("I cannot reach the kitchen now.")])
+    rig = rig_with(
+        tmp_path,
+        local=local,
+        gemini=gemini,
+        watch=FakeWatch(chat="loading"),
+        extra=WITH_TOOL,
+        tools={"set_timer": FakeTool()},
+    )
+    agent = start(rig, "what's for dinner")
+    until(rig, agent, "listening")
+    assert local.chats == []
+    (asked,) = gemini.chats
+    # No tool is offered to Gemini (TK-13), and she is told so in her prompt.
+    assert asked.tools == ()
+    assert asked.system.endswith(TOOLS_UNAVAILABLE + "\n")
+    assert asked.system.startswith(agent.request(rig.config).system)
+    assert "tools: unavailable on the gemini path" in rig.detail
+    assert rig.voice.said == ["I cannot reach the kitchen now."]
+
+
+def test_a_gemini_answer_of_a_definition_with_no_tools_is_told_nothing(
+    tmp_path: Path,
+) -> None:
+    gemini = FakeModel(replies=[reply("Hello.")])
+    rig = rig_with(
+        tmp_path,
+        gemini=gemini,
+        watch=FakeWatch(DOWN),
+        extra='\n[[agents]]\nname = "mother"\ntools = []\n',
+    )
+    agent = start(rig)
+    until(rig, agent, "listening")
+    assert TOOLS_UNAVAILABLE not in gemini.chats[0].system
+    assert "tools: unavailable on the gemini path" not in rig.detail
+
+
+def test_what_a_tool_produced_is_shown_before_what_she_chose(tmp_path: Path) -> None:
+    table = Content(
+        KIND_TABLE,
+        columns=("Day", "Dinner"),
+        rows=(("Monday", "Soup"),),
+        caption="week of 2026-12-07 (draft)",
+    )
+    built: list[str] = []
+
+    def build(result: str) -> Content | None:
+        built.append(result)
+        return table if result.startswith("{") else None
+
+    local = FakeModel(
+        replies=[
+            ChatAnswer("", (CALL,)),
+            reply("Soup on Monday.", "Monday: soup"),
+            reply("Nothing more."),
+        ]
+    )
+    seams = Seams(
+        models=fake_models(local=local),
+        watch=FakeWatch(),
+        tools={"set_timer": FakeTool(result='{"slots": []}')},
+        tool_content={"set_timer": build},
+    )
+    rig = AgentRig(tmp_path, extra=WITH_TOOL, seams=seams)
+    shown: list[Response] = []
+    rig.face.show = lambda response, definition=None: shown.append(response)  # type: ignore[method-assign]
+    agent = start(rig, "what is the week")
+    until(rig, agent, "listening")
+    assert built == ['{"slots": []}']
+    (answer,) = shown
+    # The table code built stands first; her own text follows it.
+    assert answer.projection() == (
+        table,
+        Content(KIND_TEXT, lines=("Monday: soup",)),
+    )
+    assert "[table: week of 2026-12-07 (draft)]" in rig.detail
+    # The next turn shows nothing of the last one's tools.
+    rig.hear("thank you")
+    rig.frames(TURN_QUIET_SECONDS + 0.2)
+    until(rig, agent, "listening")
+    assert len(shown) == 2
+    assert shown[-1].projection() == (Content(KIND_TEXT, lines=()),)

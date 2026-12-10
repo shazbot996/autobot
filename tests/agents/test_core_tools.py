@@ -14,7 +14,13 @@ from autobot.agents.core import Core
 from autobot.agents.gemini import ChatAnswer
 from autobot.agents.lists_agent import ListsAgent
 from autobot.agents.tools.registry import build_tools
-from autobot.config import AGENT_LISTS, AGENT_MOTHER, LISTS_TOOLS, MOTHER_PROMPT
+from autobot.config import (
+    AGENT_LISTS,
+    AGENT_MOTHER,
+    KITCHEN_TOOLS,
+    LISTS_TOOLS,
+    MOTHER_PROMPT,
+)
 from autobot.server.watch import DOWN
 from autobot.tui.face import Seams
 from server.server_fakes import FakeWatch
@@ -53,16 +59,16 @@ def test_her_prompt_carries_the_lists_workflow() -> None:
         assert word in MOTHER_PROMPT, word
 
 
-def test_with_the_home_model_up_her_request_carries_the_five_schemas(
+def test_with_the_home_model_up_her_request_carries_her_fifteen_schemas(
     tmp_path: Path,
 ) -> None:
     local, gemini = FakeModel(replies=[answer("Done.")]), FakeModel()
     rig = bench(tmp_path, local, gemini, FakeWatch())
     turn(rig)
     (sent,) = local.chats
-    assert [tool.name for tool in sent.tools] == list(LISTS_TOOLS)
+    assert [tool.name for tool in sent.tools] == [*LISTS_TOOLS, *KITCHEN_TOOLS]
     assert [tool.description for tool in sent.tools] == [
-        rig.config.tool(name).description for name in LISTS_TOOLS
+        rig.config.tool(name).description for name in (*LISTS_TOOLS, *KITCHEN_TOOLS)
     ]
     assert gemini.chats == []
 

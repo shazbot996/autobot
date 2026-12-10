@@ -791,7 +791,9 @@ function animate(name, length) {
 
 function drawState() {
   $("state").textContent = shown.state;
-  lamp("lamp-listening", shown.state === "listening" || shown.state === "confirming" ? "on" : "");
+  // Composing is listening too: Mother gathers a long turn until she is told.
+  const hearing = shown.state === "listening" || shown.state === "composing";
+  lamp("lamp-listening", hearing || shown.state === "confirming" ? "on" : "");
   // The question stands on the monitor while it waits for a yes or a no.
   const question = $("question");
   const asked = shown.summary[shown.summary.length - 1] || null;
@@ -1127,7 +1129,8 @@ function drawMother(pen, width, height, ratio, now, colour) {
   pen.fillStyle = colour.ink;
   pen.shadowBlur = 10 * ratio;
   const pitch = Math.max(2, Math.round(3 * ratio));
-  const breath = shown.state === "listening" ? 0.94 + 0.06 * Math.sin(now / 260) : 1;
+  const hearing = shown.state === "listening" || shown.state === "composing";
+  const breath = hearing ? 0.94 + 0.06 * Math.sin(now / 260) : 1;
   const radius = lens * breath;
   for (let row = -radius; row <= radius; row += pitch) {
     const half = Math.sqrt(Math.max(0, radius * radius - row * row));

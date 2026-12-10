@@ -71,7 +71,7 @@ target = "ack"
 # back" runs the echo). Rules are tried in this order, and the first that
 # matches wins. A command is heard only through a "text_match" wake phrase's
 # transcripts. The agents: "mother", "echo", "question", "weather", "time",
-# "camera" and "introduce", each defined by an [[agents]] table below. The
+# "camera", "introduce", "lists" and "kitchen", each defined by an [[agents]] table below. The
 # question agent has no rule, so it is not on the map: what no rule takes
 # goes to Mother, and she hands a hard question to it. A rule may carry
 # a `mode`, a word the agent receives with the command: two rules to one agent
@@ -121,6 +121,24 @@ agent = "lists"
 command = "lists"
 agent = "lists"
 
+# The kitchen agent's three commands: "dinner", "pantry" and "kitchen". It
+# knows a few fixed sentences and calls no model (KA-9, KA-10); the examples
+# are those sentences, so "what's for dinner" reaches it with no command said.
+[[routes]]
+command = "dinner"
+agent = "kitchen"
+examples = ["what's for dinner", "what are we having tonight"]
+
+[[routes]]
+command = "pantry"
+agent = "kitchen"
+examples = ["we're out of cumin", "we're low on rice", "how much rice do we have", "what are we low on"]
+
+[[routes]]
+command = "kitchen"
+agent = "kitchen"
+examples = ["we're eating out friday", "undo that"]
+
 [[routes]]
 command = "echo"
 agent = "echo"
@@ -132,11 +150,18 @@ agent = "echo"
 # map at once. Inside a session these words need no wake phrase, but while
 # autobot or Mother is speaking a word said alone is not heard: say the wake
 # phrase first ("autobot, go back", "autobot, cancel"), which is heard over
-# speech too. A word stands in one list only. The Word lists screen edits
-# these.
+# speech too. `compose` are the composing phrases: said alone to Mother, one
+# makes her gather everything you say into one turn and wait until you say
+# "autobot, that's all"; a composing phrase may not be a reflex phrase or a
+# [[routes]] command. `yes` and `no` answer her "More?" while she composes,
+# and nothing else. A word stands in one list only. The Word lists screen
+# edits these.
 [words]
 actions = ["cancel"]
 home = ["go back", "go home"]
+compose = ["I have a longer question", "long question", "let me think out loud"]
+yes = ["yes", "yeah", "yep"]
+no = ["no", "nope", "that's it"]
 
 # The shared timing of a session, in seconds, above 0 and at most 60:
 # `idle_seconds` is how long the session listens for a command before it
@@ -151,9 +176,17 @@ idle_seconds = 5.0
 # actions are built in: "cancel" (end the session and everything in flight),
 # "progress" (say what the session is doing), "quiet" (stop speaking and drop
 # what was queued; the session goes on listening), "repeat" (say the last
-# spoken summary again) and "server" (say the inference server's state). A
-# reflex never asks first: it plays the heard tone of [tones] and acts. A
-# phrase stands once only and may not be a [[routes]] command.
+# spoken summary again) and "server" (say the inference server's state).
+# Six more act on Mother's session, as buttons act on a form: "submit"
+# (take the turn now), "hold" (keep listening a little longer), "drop_last"
+# (drop the last stretch she gathered), "read_back" (she says what she has
+# gathered), "compose" (she gathers until told, see [words] compose) and
+# "quick" (a pause takes the turn again). "compose" and "quick" also set the
+# standing listening mode, which every later turn starts in, until the daemon
+# restarts with [timing] listening_mode; the other four say "nothing to ..."
+# on the face outside her session. A reflex never
+# asks first: it plays the heard tone of [tones] and acts. A phrase stands
+# once only and may not be a [[routes]] command.
 [[reflexes]]
 phrase = "cancel"
 action = "cancel"
@@ -173,6 +206,30 @@ action = "repeat"
 [[reflexes]]
 phrase = "server status"
 action = "server"
+
+[[reflexes]]
+phrase = "that's all"
+action = "submit"
+
+[[reflexes]]
+phrase = "hold on"
+action = "hold"
+
+[[reflexes]]
+phrase = "scratch that"
+action = "drop_last"
+
+[[reflexes]]
+phrase = "read it back"
+action = "read_back"
+
+[[reflexes]]
+phrase = "long question"
+action = "compose"
+
+[[reflexes]]
+phrase = "short question"
+action = "quick"
 
 # The agents' definitions, one [[agents]] table each. A definition is data:
 # the agent's code is not in it. Every agent has a `linger_seconds`: how long
@@ -294,12 +351,53 @@ managed with add_item, remove_item and read_list. A name that matches no
 list is made with create_list first. When the name is close to an existing
 one but not the same, or you cannot tell, ask before you act. When asked
 which lists there are, call list_lists and say them.
+You plan the household's dinners and keep its pantry with the kitchen tools.
+Choose from the family's recipes first. A new recipe is added with
+add_experiment_recipe before it is planned.
+Never move a locked night.
+Give a one-line rationale with every set_slot, made from the candidate's
+notes.
+When a tool answers that it is not sure which ingredient was meant, ask the
+owner which of the names it gave, and call the tool again. Never pick one
+yourself.
+A pantry answer always says how old it is, in days.
+When a tool refuses, say what was refused and why in one sentence, then
+offer the next candidate or ask.
+When your tools are unavailable, say so in one line and stop. Name no dish,
+no level and no night.
+To plan a week:
+1. Say one short line first, such as "Let me look at the week."
+2. Call get_week_context once.
+3. Call propose_alternatives for each open cook night, as many in one round
+   as there are nights.
+4. Call set_slot for each night. When one is refused, use the next candidate.
+5. Call explain_plan once, and say the week in two or three sentences.
+A week that needs more rounds than you have is finished next turn. Say so.
+When you have planned or been asked about the week, the screen shows the
+week.
 """
 listening = true
 linger_seconds = 3.0
-# The tools her model may call: the five of the lists skill (TK-13). They
-# are offered to the inference server's model only, never to Gemini.
-tools = ["list_lists", "create_list", "add_item", "remove_item", "read_list"]
+# The tools her model may call: the five of the lists skill and the ten of
+# the kitchen skill (TK-13, KA-8). They are offered to the inference server's
+# model only, never to Gemini.
+tools = [
+    "list_lists",
+    "create_list",
+    "add_item",
+    "remove_item",
+    "read_list",
+    "get_week_context",
+    "search_recipes",
+    "propose_alternatives",
+    "set_slot",
+    "swap_slots",
+    "add_experiment_recipe",
+    "add_extra_item",
+    "set_pantry_level",
+    "pantry_query",
+    "explain_plan",
+]
 # She stays until sent home with a home word, or cancelled. Off, her
 # session ends after [server] core_listen_seconds without a turn.
 stays = true
@@ -320,6 +418,21 @@ listening = true
 linger_seconds = 5.0
 model = "none"
 skill = "lists"
+
+# The kitchen agent is the kitchen skill's keyword door: a few fixed
+# sentences and no model. "what's for dinner", "we're out of X", "we're low
+# on X", "halfway through X", "how much X do we have", "what are we low on",
+# "add X to the list", "we're eating out friday", "undo that". It reads and
+# writes the kitchen store on this machine, so it works while the inference
+# server is away. `pages` is the planner, which the deck may show.
+[[agents]]
+name = "kitchen"
+description = "Answers what is for dinner, keeps the pantry's levels, adds to the shopping list and marks a night as eating out."
+listening = true
+linger_seconds = 5.0
+voice = "reflex"
+model = "none"
+pages = ["https://branch.local:8443/kitchen/"]
 
 # The tool catalogue, one [[tools]] table each (TK-4). A tool is one named
 # function an agent's model may call; the NUC runs it, and the inference
@@ -385,6 +498,176 @@ name = "list"
 type = "string"
 required = true
 
+# The ten tools of the kitchen skill (KA-3). They read and write the kitchen
+# store on this machine and name no skill table. A list argument of
+# add_experiment_recipe is one text with ; between its items.
+[[tools]]
+name = "get_week_context"
+description = "Gives everything needed to plan a week of dinners: the goals, who eats each night, the seven slots, each person's restrictions and dislikes, what the pantry is low on, and recent ratings. week is the week's first date, YYYY-MM-DD; left out, it is this week."
+
+[[tools.parameters]]
+name = "week"
+type = "string"
+
+[[tools]]
+name = "search_recipes"
+description = "Finds recipes of the family's library, at most ten, by cuisine, effort, source or part of the name."
+
+[[tools.parameters]]
+name = "cuisine"
+type = "string"
+
+[[tools.parameters]]
+name = "effort"
+type = "string"
+values = ["quick", "normal", "project"]
+
+[[tools.parameters]]
+name = "source"
+type = "string"
+values = ["family", "experiment"]
+
+[[tools.parameters]]
+name = "text"
+type = "string"
+
+[[tools]]
+name = "propose_alternatives"
+description = "Gives up to n recipes that may be cooked on a date, best first, each with notes. It never offers a recipe somebody eating that night must not eat. date is YYYY-MM-DD; n is 1 to 5."
+
+[[tools.parameters]]
+name = "date"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "n"
+type = "integer"
+
+[[tools]]
+name = "set_slot"
+description = "Writes one night's dinner. kind cook needs a recipe by its name; give a one-line rationale. Refuses a locked night, and a recipe somebody eating that night must not eat. date is YYYY-MM-DD."
+
+[[tools.parameters]]
+name = "date"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "kind"
+type = "string"
+values = ["cook", "leftovers", "eat_out", "not_home"]
+required = true
+
+[[tools.parameters]]
+name = "recipe"
+type = "string"
+
+[[tools.parameters]]
+name = "rationale"
+type = "string"
+
+[[tools.parameters]]
+name = "servings"
+type = "integer"
+
+[[tools]]
+name = "swap_slots"
+description = "Exchanges two nights' dinners in the same week. Refuses a locked night. Both dates are YYYY-MM-DD."
+
+[[tools.parameters]]
+name = "date_a"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "date_b"
+type = "string"
+required = true
+
+[[tools]]
+name = "add_experiment_recipe"
+description = "Adds a new recipe to the library as an experiment. cuisine_tags, steps and trigger_tags are lists written as one text with ; between the items. ingredients is the same, each item written as: quantity unit ingredient, for example 2 cup rice; 1 lemons."
+
+[[tools.parameters]]
+name = "name"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "cuisine_tags"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "effort"
+type = "string"
+values = ["quick", "normal", "project"]
+required = true
+
+[[tools.parameters]]
+name = "servings_base"
+type = "integer"
+required = true
+
+[[tools.parameters]]
+name = "ingredients"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "steps"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "trigger_tags"
+type = "string"
+
+[[tools]]
+name = "add_extra_item"
+description = "Adds one item to this week's shopping list. is_produce is true for fresh fruit and vegetables."
+
+[[tools.parameters]]
+name = "text"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "is_produce"
+type = "boolean"
+
+[[tools]]
+name = "set_pantry_level"
+description = "Records how much of an ingredient the pantry holds now. When the ingredient is uncertain it answers with the closest names and writes nothing."
+
+[[tools.parameters]]
+name = "ingredient"
+type = "string"
+required = true
+
+[[tools.parameters]]
+name = "level"
+type = "string"
+values = ["out", "low", "1/4", "half", "3/4", "full"]
+required = true
+
+[[tools]]
+name = "pantry_query"
+description = "Says what the pantry was last said to hold of an ingredient, and how many days ago. With no ingredient, gives everything that is below its target."
+
+[[tools.parameters]]
+name = "ingredient"
+type = "string"
+
+[[tools]]
+name = "explain_plan"
+description = "Gives the week as it is planned: each night's dinner, who eats, whether it is locked, and why. week is the week's first date, YYYY-MM-DD; left out, it is this week."
+
+[[tools.parameters]]
+name = "week"
+type = "string"
+
 # A skill's shared settings, kept once for its tools and its agent (TK-4).
 # The lists skill keeps every list but "shopping" as one object in `bucket`,
 # a Cloud Storage bucket named in [gcp] buckets, under `prefix`. `bucket`
@@ -406,7 +689,7 @@ minute_limit = 30
 # handed to an agent, or a reflex acts) the first alone. `sound` is the
 # timbre all of them are played in, like a ring tone, each a brief synthetic
 # blip: "blip", "chirp", "zap", "acid", "fm ping", "8-bit", "crush",
-# "laser", "tick" or "robot". A note is a letter, an optional # or b and an octave from 3 to
+# "laser", "tick", "robot" or "sine". A note is a letter, an optional # or b and an octave from 3 to
 # 7, as "E5" or "F#5". `volume` is the loudest sample, above 0 and at most
 # 1. The tones are made on this machine from numbers, never from a service.
 # The Tones screen (`make launch`, panel 2 Sound) picks these and plays
@@ -414,6 +697,18 @@ minute_limit = 30
 [tones]
 sound = "tick"
 notes = ["E5", "A5"]
+volume = 0.3
+
+# Mother's tones, a family of her own with the same keys: `caught` (a
+# stretch of what you said landed in her turn) plays the first note alone,
+# `taken` (your turn was sent) the first then the second, `waiting` (she is
+# waiting on you while composing) the second alone, and `fallback` (her
+# answer comes from Gemini) the second, the first, the first. The sound and
+# the notes may not both equal [tones]'s. A `volume` of 0 turns her tones
+# off. The Tones screen picks these too.
+[tones.mother]
+sound = "sine"
+notes = ["C4", "G4"]
 volume = 0.3
 
 # The personas: who speaks, and the piper-tts voice each speaks in. `reflex`
@@ -429,11 +724,29 @@ mother = "en_US-lessac-medium"
 
 # Timings that are tuned once the face is running.
 [timing]
-# The silence Mother waits for before she takes a later turn, in seconds.
-turn_quiet_seconds = 1.2
+# The standing listening mode Mother starts in and goes back to after every
+# turn: "quick" (a pause takes the turn) or "composing" (only "that's all"
+# does). The reflexes "long question" and "short question" change it for as
+# long as the daemon runs; this is what it starts from.
+listening_mode = "quick"
+# The quick pause: the silence Mother waits for before she takes a turn, in
+# seconds, above 0 and at most 5.
+turn_quiet_seconds = 0.9
 # The budget for Mother's first spoken word after the owner stops speaking,
 # in seconds. A turn over it is one line on the face, not an error.
 first_word_budget_seconds = 2.0
+# Whether Mother's `caught` tone plays for each stretch she hears in quick
+# mode: a tuning aid for the quick pause; turn it off once the pause is tuned.
+quick_caught_tone = true
+# Whether Mother may ask the home model if a turn reads as complete, and
+# wait one more quick pause when it does not; and the seconds she waits for
+# that answer. It needs [server] stt_enabled.
+endpoint_check = false
+endpoint_check_seconds = 0.25
+# While she composes: the seconds of silence before she asks "More?", and
+# how many times she asks (1 to 10) before she waits quietly.
+compose_prompt_seconds = 8.0
+compose_prompts = 3
 
 [tui]
 # The colour theme of the terminal user interface: "light", "dark" or "sun".
@@ -498,8 +811,10 @@ tier3_threshold = 0.7
 # The most characters of hints (agent names, commands, modes, yes and no
 # words, action keywords) sent with each transcription.
 hint_chars = 500
-# The most rounds of tool calls the NUC runs in one turn.
-tool_rounds = 3
+# The most rounds of tool calls the NUC runs in one turn. Four, because a
+# planning turn takes four: the week, the candidates, the writes, the
+# explanation (KA-12).
+tool_rounds = 4
 # How long, in seconds, the core agent waits for the next turn after it has
 # answered, before the session ends.
 core_listen_seconds = 10

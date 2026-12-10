@@ -28,7 +28,7 @@ DEFAULTS = WordsConfig()
 
 
 @pytest.mark.parametrize(("rows", "cols"), [(MIN_HEIGHT, MIN_WIDTH), (40, 120)])
-def test_the_screen_shows_the_two_lists_with_their_defaults(
+def test_the_screen_shows_the_five_lists_with_their_defaults(
     tmp_path: Path, rows: int, cols: int
 ) -> None:
     harness = make_harness(tmp_path, [*OPEN, -1, ESC, "q"], rows=rows, cols=cols)
@@ -42,14 +42,15 @@ def test_the_screen_shows_the_two_lists_with_their_defaults(
         "stands in one list only",
         "1  Global action keywords: cancel",
         "2  Home words: go back, go home",
-        "3  Try a word...",
-        "4  Back",
+        "3  Composing phrases: I have a longer question, long question",
+        "4  Yes words: yes, yeah, yep",
+        "5  No words: no, nope, that's it",
+        "6  Try a word...",
+        "7  Back",
         "Home words alone first, then the action keywords.",
         "(type a sentence to see which list it hits)",
     ):
         assert screen.saw(text), text
-    # There are no yes or no words: autobot never asks for a confirmation.
-    assert not screen.saw("Yes words") and not screen.saw("No words")
     assert all(
         len(row) <= cols for frame in screen.frames for row in frame.splitlines()
     )
@@ -135,7 +136,7 @@ def test_an_empty_list_is_refused(tmp_path: Path) -> None:
 def test_a_sentence_is_tried_against_the_lists(tmp_path: Path) -> None:
     keys: list[Key] = [*OPEN]
     for sentence in ("please cancel", "Go back.", "yes"):
-        keys += ["3", CLEAR, *typed(sentence), ENTER, -1]
+        keys += ["6", CLEAR, *typed(sentence), ENTER, -1]
     keys += [ESC, "q"]
     harness = make_harness(tmp_path, keys)
     assert harness.run() == 0
@@ -151,7 +152,7 @@ def test_a_sentence_is_tried_against_the_lists(tmp_path: Path) -> None:
 
 
 def test_back_returns_to_the_main_menu(tmp_path: Path) -> None:
-    harness = make_harness(tmp_path, [*OPEN, -1, "4", -1, "q"])
+    harness = make_harness(tmp_path, [*OPEN, -1, "7", -1, "q"])
     assert harness.run() == 0
     assert "Word lists: " not in harness.screen.frames[-1]
     assert "What each list is for" not in harness.screen.frames[-1]
@@ -197,3 +198,60 @@ def test_describe_says_which_list_a_sentence_hits() -> None:
     # A home word counts said alone, and not inside a sentence.
     assert describe("Go home!", DEFAULTS).startswith('home word "go home"')
     assert describe("go back to the weather", DEFAULTS) == NO_MATCH
+
+
+# --- the composing phrases and the yes and no words (TT-7, TT-19) ---------------
+
+
+def test_a_composing_phrase_may_not_be_a_reflex_phrase_or_a_command() -> None:
+    from autobot.config import ConfigError, parse_config
+
+    config = parse_config(
+        {
+            "audio": {"input_device": "pipewire", "output_device": "pipewire"},
+            "wake_phrases": [
+                {"phrase": "autobot", "kind": "text_match", "target": "ack"}
+            ],
+        }
+    )
+    words = config.words
+    # The loader's own words, for the same phrase.
+    refused = complaint("compose", "that's all", words, config)
+    assert refused == (
+        '[words] compose: "that\'s all" is the phrase of the submit reflex: '
+        "one phrase cannot be both"
+    )
+    with pytest.raises(ConfigError) as loader:
+        parse_config(
+            {
+                "audio": {"input_device": "pipewire", "output_device": "pipewire"},
+                "wake_phrases": [
+                    {"phrase": "autobot", "kind": "text_match", "target": "ack"}
+                ],
+                "words": {"compose": ["that's all"]},
+            }
+        )
+    assert str(loader.value) == refused
+    weather = complaint("compose", "weather", words, config)
+    assert weather is not None and "is the command of the [[routes]] rule" in weather
+    assert complaint("compose", "go home", words, config) == (
+        '"go home" is already a home word'
+    )
+    # The compose reflex's own phrase, and a new one, are let through.
+    assert complaint("compose", "long question, bear with me", words, config) is None
+    assert complaint("yes", "aye", words, config) is None
+    assert complaint("no", "yes", words, config) == '"yes" is already a yes word'
+    assert describe("Long question.", words) == (
+        'composing phrase "long question": said alone to Mother, she composes'
+    )
+    assert describe("a long question about bread", words) == NO_MATCH
+
+
+def test_the_composing_phrases_are_written_to_the_config_file(tmp_path: Path) -> None:
+    keys = [*OPEN, "3", CLEAR, *typed("that's all"), ENTER, -1]
+    keys += [CLEAR, *typed("bear with me, long question"), ENTER, -1, ESC, "q"]
+    harness = make_harness(tmp_path, keys)
+    assert harness.run() == 0
+    assert harness.screen.saw("is the phrase of the submit reflex")
+    assert 'compose = ["bear with me", "long question"]' in harness.config_text()
+    assert harness.app.config.words.compose == ("bear with me", "long question")

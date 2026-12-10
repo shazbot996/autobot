@@ -244,6 +244,9 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(method, response)
 
     def _send(self, method: str, response: Response) -> None:
+        if response.stream is not None:
+            self._send_stream(method, response)
+            return
         try:
             self.send_response(response.status)
             for name, value in response.headers:
@@ -255,6 +258,32 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             # The device hung up.
             self.close_connection = True
+
+    def _send_stream(self, method: str, response: Response) -> None:
+        """Write a body as it is produced, each chunk flushed, until the device hangs up."""
+        stream = response.stream
+        assert stream is not None
+        # It has no length, so the connection ends with it.
+        self.close_connection = True
+        try:
+            self.send_response(response.status)
+            for name, value in response.headers:
+                self.send_header(name, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if method == "HEAD":
+                return
+            self.wfile.flush()
+            for chunk in stream:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except OSError:
+            # The device hung up.
+            pass
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
 
     def _upgrade(self, response: Response, device: DeviceConfig) -> None:
         """Answer the handshake, then hand the socket to a `WebSocketConnection`."""

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kitchen</title>
+<link rel="stylesheet" href="/kitchen/static/kitchen.css">
+</head>
+<body data-surface="{{surface}}">
+<div id="reconnecting" class="k-reconnecting" hidden>reconnecting</div>
+<main id="app" class="k-app"></main>
+<div id="timers" class="k-timer-strip" hidden></div>
+<nav id="bar" class="k-bottom-bar" hidden></nav>
+<div id="sheet-root"></div>
+<div id="toast" class="k-toast" role="status" aria-live="polite" hidden></div>
+<div id="timer-alert" aria-live="assertive" class="k-visually-hidden"></div>
+<script src="/kitchen/static/kitchen.js" defer></script>
+</body>
+</html>

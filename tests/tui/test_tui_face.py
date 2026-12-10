@@ -593,6 +593,12 @@ def test_the_skills_are_the_reflexes_in_order_then_cancel_then_go_back(
         "reflex:quiet",
         "reflex:repeat",
         "reflex:server",
+        "reflex:submit",
+        "reflex:hold",
+        "reflex:drop_last",
+        "reflex:read_back",
+        "reflex:compose",
+        "reflex:quick",
         SKILL_CANCEL,
         SKILL_HOME,
     ]
@@ -602,6 +608,12 @@ def test_the_skills_are_the_reflexes_in_order_then_cancel_then_go_back(
         "stop talking",
         "repeat that",
         "server status",
+        "that's all",
+        "hold on",
+        "scratch that",
+        "read it back",
+        "long question",
+        "short question",
         "cancel",
         "go back / go home",
     ]
@@ -624,6 +636,14 @@ def test_a_skill_that_would_do_nothing_now_is_not_ready(tmp_path: Path) -> None:
         "reflex:quiet": False,
         "reflex:repeat": False,
         "reflex:server": False,
+        # The session reflexes act on Mother's session and on no other (TT-8);
+        # the two mode reflexes always have the standing mode to set.
+        "reflex:submit": False,
+        "reflex:hold": False,
+        "reflex:drop_last": False,
+        "reflex:read_back": False,
+        "reflex:compose": True,
+        "reflex:quick": True,
         SKILL_CANCEL: False,
         SKILL_HOME: False,
     }
@@ -631,6 +651,8 @@ def test_a_skill_that_would_do_nothing_now_is_not_ready(tmp_path: Path) -> None:
     assert rig.model.running
     ready = {skill.key: skill.ready for skill in rig.model.skills()}
     assert ready["reflex:cancel"] and ready[SKILL_CANCEL] and ready[SKILL_HOME]
+    # A session with no agent running yet is not Mother's.
+    assert not ready["reflex:submit"] and ready["reflex:compose"]
     # Not ready is not switched off: said aloud, the skill is still heard.
     assert not any(skill.disabled for skill in rig.model.skills())
 

@@ -12,12 +12,20 @@ checks, in this order:
 2. **Origin**, for a WebSocket upgrade and for every method but `GET`. It
    must be `https://<one of those>`, else `403`: another page open in the
    same browser cannot open the deck's socket. A method other than `GET`
-   that passes is then `405`, because the deck changes nothing (DK-12).
+   that passes is then `405`, because the deck changes nothing (DK-12),
+   with one exception: a `POST` whose path begins `/kitchen/api/`, which
+   changes the kitchen store and nothing else (KW-3).
 3. **The device gate** (DK-8). A device that is not on the list gets `403`
    and the one refusal page, which names the MAC it was seen as.
-4. **The routes**, all of them `GET`: the page, its files, a session's
-   scratch images for the device that owns the session (DK-31), the
-   WebSocket upgrade, and `/status` for the NUC itself.
+4. **The routes**: the page, its files, a session's scratch images for the
+   device that owns the session (DK-31), the WebSocket upgrade, `/status`
+   for the NUC itself, and the kitchen: its page at `/kitchen/` and
+   `/kitchen/display`, its files, its event stream at `/kitchen/events`
+   and its API under `/kitchen/api/` (`autobot.daemon.kitchen_api`).
+
+A request's body is read for the kitchen API only. The kitchen's event
+stream is answered as a `Response` with a `stream`, which
+`autobot.daemon.tls` writes as it is produced.
 
 The upgrade is answered as a `Response` of status `101` with the handshake
 headers and the admitted device; `autobot.daemon.tls` then hands the socket
@@ -37,7 +45,7 @@ import base64
 import binascii
 import json
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -45,6 +53,7 @@ from urllib.parse import urlsplit
 
 from autobot.config import Config, DeviceConfig
 from autobot.daemon.devices import Admitted, Refused, refusal_page
+from autobot.daemon.kitchen_api import KitchenApi
 from autobot.daemon.websocket import accept_key
 
 # Everything from the deck itself, and nothing from outside (DK-22, DK-37).
@@ -52,6 +61,15 @@ CSP = ("Content-Security-Policy", "default-src 'self'")
 # Where the page's files are: the `static` directory of `autobot.deck`.
 STATIC_DIR = Path(__file__).parent.parent / "deck" / "static"
 INDEX = "index.html"
+# The kitchen's files, inside the static directory, and where its routes begin.
+KITCHEN = "kitchen"
+KITCHEN_PAGES = {"/kitchen/": "planner", "/kitchen/display": "display"}
+KITCHEN_STATIC = "/kitchen/static/"
+KITCHEN_API = "/kitchen/api/"
+KITCHEN_EVENTS = "/kitchen/events"
+# Where the face goes in the kitchen's page: `planner` or `display` (KW-1).
+SURFACE_PLACEHOLDER = "{{surface}}"
+EVENT_STREAM_TYPE = "text/event-stream; charset=utf-8"
 # The directory of the served fonts, inside the static directory.
 FONTS = "fonts"
 
@@ -91,7 +109,8 @@ WEBSOCKET_VERSION = "13"
 
 REFUSED_HOST = "the deck answers its own names only"
 REFUSED_ORIGIN = "the deck's socket opens from the deck's own page only"
-REFUSED_METHOD = "the deck answers GET only"
+REFUSED_METHOD = "the deck answers GET only, and POST on /kitchen/api/"
+NO_KITCHEN = "this daemon serves no kitchen"
 
 
 class Gate(Protocol):
@@ -111,6 +130,8 @@ class Response:
     body: bytes = b""
     # Set on a 101: the device the gate admitted, for the handler to hand the socket on with.
     device: DeviceConfig | None = None
+    # A body written as it is produced, with no length: the kitchen's event stream.
+    stream: Iterator[bytes] | None = None
 
 
 def text_response(
@@ -142,6 +163,7 @@ class DeckApp:
         static: Path = STATIC_DIR,
         status: Callable[[], Mapping[str, Any]] = dict,
         scratch: Callable[[str, str], Path | None] = lambda session, name: None,
+        kitchen: KitchenApi | None = None,
         log: Callable[[str], None] = print,
         clock: Callable[[], float] = time.monotonic,
     ):
@@ -155,6 +177,7 @@ class DeckApp:
         self._static = static
         self._status = status
         self._scratch = scratch
+        self._kitchen = kitchen
         self._log = log
         self._clock = clock
 
@@ -168,13 +191,16 @@ class DeckApp:
     ) -> Response:
         """The response to one request, and its log line.
 
-        `body` is taken and never read: no route of the deck takes one.
+        `body` is read for the kitchen API only: no other route takes one.
         """
         started = self._clock()
-        endpoint = urlsplit(path).path or "/"
+        split = urlsplit(path)
+        endpoint = split.path or "/"
         lowered = {name.lower(): value for name, value in headers.items()}
         try:
-            response = self._dispatch(method, endpoint, lowered, peer)
+            response = self._dispatch(
+                method, endpoint, lowered, peer, split.query, body
+            )
         except Exception:  # noqa: BLE001
             # What failed is the daemon's to say, not the page's.
             response = text_response(500, "the deck failed")
@@ -196,7 +222,13 @@ class DeckApp:
         self._log(f"{method} {endpoint} {status} {seconds:.3f}")
 
     def _dispatch(
-        self, method: str, path: str, headers: Mapping[str, str], peer: str
+        self,
+        method: str,
+        path: str,
+        headers: Mapping[str, str],
+        peer: str,
+        query: str = "",
+        body: bytes = b"",
     ) -> Response:
         if headers.get("host", "").strip().lower() not in self._hosts:
             return text_response(403, REFUSED_HOST)
@@ -205,14 +237,24 @@ class DeckApp:
         # What could start something must come from the deck's own page.
         if (upgrade or method != "GET") and origin not in self._origins:
             return text_response(403, REFUSED_ORIGIN)
-        if method != "GET":
+        # The one exception to "the deck changes nothing": the kitchen API (KW-3).
+        writes = method == "POST" and path.startswith(KITCHEN_API)
+        if method != "GET" and not writes:
             return text_response(405, REFUSED_METHOD, (("Allow", "GET"),))
         admitted = self._gate.check(peer, headers.get("user-agent", ""))
         if isinstance(admitted, Refused):
             body = refusal_page(admitted.mac).encode("utf-8")
             return Response(403, (("Content-Type", HTML_TYPE), NO_STORE), body)
+        if path.startswith(KITCHEN_API):
+            return self._kitchen_api(method, path, query, headers, body, admitted)
         if path == "/":
             return self._page()
+        if path in KITCHEN_PAGES:
+            return self._kitchen_page(KITCHEN_PAGES[path])
+        if path == KITCHEN_EVENTS:
+            return self._kitchen_events(admitted)
+        if path.startswith(KITCHEN_STATIC):
+            return self._kitchen_file(path)
         if path == "/ws":
             return self._upgrade(upgrade, headers, admitted)
         if path == "/status":
@@ -234,6 +276,61 @@ class DeckApp:
         ).replace(FRAME_SAMPLES_PLACEHOLDER, str(self._audio.frame_samples))
         return Response(
             200, (("Content-Type", HTML_TYPE), NO_STORE), body.encode("utf-8")
+        )
+
+    # --- the kitchen (KW-1, KW-5, KW-7) -------------------------------------------------
+
+    def _kitchen_page(self, surface: str) -> Response:
+        """The kitchen's one page, told which face it is: the planner or the display."""
+        try:
+            page = (self._static / KITCHEN / INDEX).read_text(encoding="utf-8")
+        except OSError:
+            return text_response(500, "the kitchen's page is missing from the package")
+        body = page.replace(SURFACE_PLACEHOLDER, surface)
+        return Response(
+            200, (("Content-Type", HTML_TYPE), NO_STORE), body.encode("utf-8")
+        )
+
+    def _kitchen_file(self, path: str) -> Response:
+        """One of the kitchen page's files: a regular file of `static/kitchen/`."""
+        name = path.removeprefix(KITCHEN_STATIC)
+        content_type = STATIC_TYPES.get(Path(name).suffix.lower())
+        if content_type is None or not _plain_name(name):
+            return _not_found(path)
+        return self._serve(self._static / KITCHEN / name, content_type, path)
+
+    def _kitchen_api(
+        self,
+        method: str,
+        path: str,
+        query: str,
+        headers: Mapping[str, str],
+        body: bytes,
+        admitted: Admitted,
+    ) -> Response:
+        """The kitchen API's answer, as JSON (KW-5)."""
+        kitchen = self._kitchen
+        if kitchen is None:
+            return text_response(404, NO_KITCHEN)
+        answer = kitchen.handle(
+            method, path.removeprefix(KITCHEN_API), query, headers, body, admitted
+        )
+        allow = (("Allow", answer.allow),) if answer.allow else ()
+        return Response(
+            answer.status,
+            (("Content-Type", JSON_TYPE), NO_STORE, *allow),
+            answer.body(),
+        )
+
+    def _kitchen_events(self, admitted: Admitted) -> Response:
+        """The kitchen's server-sent event stream for one device (KW-7)."""
+        kitchen = self._kitchen
+        if kitchen is None:
+            return text_response(404, NO_KITCHEN)
+        return Response(
+            200,
+            (("Content-Type", EVENT_STREAM_TYPE), NO_STORE),
+            stream=kitchen.events(admitted),
         )
 
     def _file(self, path: str) -> Response:

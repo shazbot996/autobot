@@ -73,6 +73,7 @@ from autobot.agents.tree import (
     build_tree,
     layout,
 )
+from autobot.config import SESSION_REFLEX_ACTIONS
 from autobot.tui.app import App, View
 from autobot.tui.face import MARK_CANCELLED, SKILL_CANCEL, Skill
 from autobot.tui.face_meters import Bar
@@ -434,7 +435,13 @@ class FaceScreen(View):
         if inside.height <= 0 or inside.width <= 0:
             return
         width = inside.width
-        skills = self.model.skills()
+        # A session reflex is listed while it would act, in Mother's session,
+        # or when it was the one heard: outside her it is not a skill (TT-8).
+        skills = [
+            skill
+            for skill in self.model.skills()
+            if skill.action not in SESSION_REFLEX_ACTIONS or skill.ready or skill.heard
+        ]
         # Each status line of the reflex heard, wrapped to the panel; first,
         # why autobot does not hear a word said alone now, in a session.
         status: list[list[tuple[str, int]]] = []
@@ -450,7 +457,15 @@ class FaceScreen(View):
         rows: list[tuple[str, int]] = []
         if reflexes:
             rows.append((fit(SKILLS_REFLEXES, width), theme.heading))
-        for skill in skills[:count]:
+        hidden = len(skills) - count
+        listed = skills[:count]
+        if hidden and count >= 3:
+            # Cancel and Go back always stay: the reflexes above them give way.
+            listed = [*skills[: count - 2], *skills[-2:]]
+        for index, skill in enumerate(listed):
+            if hidden and count >= 3 and index == count - 2:
+                more = SKILLS_MORE.format(count=hidden)
+                rows.append((fit(more, width), theme.dim))
             if always and skill.kind == SKILL_CANCEL:
                 rows.append((fit(SKILLS_ALWAYS, width), theme.heading))
             if skill.disabled or not skill.spoken:
@@ -460,8 +475,8 @@ class FaceScreen(View):
             else:
                 attr = theme.normal
             rows.append((skill_row(skill, canvas.glyphs.bullet, width), attr))
-        if count < len(skills):
-            more = SKILLS_MORE.format(count=len(skills) - count)
+        if hidden and count < 3:
+            more = SKILLS_MORE.format(count=hidden)
             rows.append((fit(more, width), theme.dim))
         for line_rows in status[len(status) - shown :]:
             rows += [(fit(text, width), attr) for text, attr in line_rows]
@@ -610,6 +625,7 @@ class FaceScreen(View):
             status=status,
             job=max(1, len(face.narrative)),
             time=face.seams.wall_clock().strftime("%H:%M:%S"),
+            mode=face.mode_header,
         )
         for row, text in enumerate(rows):
             canvas.put_in(rect, row, 0, text, canvas.theme.normal)

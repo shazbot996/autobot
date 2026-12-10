@@ -1,9 +1,12 @@
-"""One of autobot's tones played on the face. No drawing.
+"""One of autobot's tones, or of Mother's, played on the face. No drawing.
 
-`Chime` plays the tone of one verb (`autobot.tones`: `open`, `close` or
-`heard`) the way `autobot.agents.speech.Speaker` plays a line, without the
-render, since a tone is made from `[tones]` at once. Each step runs in
-`tick`, which never blocks:
+`Chime` plays the tone of one verb (`autobot.tones`) the way
+`autobot.agents.speech.Speaker` plays a line, without the render, since a
+tone is made at once: autobot's `open`, `close` and `heard` from `[tones]`,
+and Mother's `caught`, `taken`, `waiting` and `fallback` from
+`[tones.mother]` (TT-14). With her `volume` at 0 a tone of hers is done at
+once: nothing is made, held or played (TT-17). `reverse` plays the tone
+backwards in time (TT-13). Each step runs in `tick`, which never blocks:
 
 1. **Wait.** The tone waits while autobot is playing something else, so it
    never cuts a line, and while an older tone has not finished.
@@ -12,7 +15,8 @@ render, since a tone is made from `[tones]` at once. Each step runs in
    because the listener is not running is not trouble; any other is one
    detail line, and the tone plays anyway (`speech.held`).
 3. **Play.** The clip plays on the output device, a device's speaker for a
-   device's session.
+   device's session. `played_at` is the clock at that moment (TT-12). The
+   hold is the clip's own length, with no tail after it (TT-15).
 4. **Done.** When playback ends the face hears again.
 
 A tone that cannot be made or played ends with its one-line reason in
@@ -24,7 +28,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from autobot.tones import SAMPLE_RATE
+from autobot.tones import MOTHER_VERBS, SAMPLE_RATE
 from autobot.tones import render as render_tone
 from autobot.tui.audio import Clip
 from autobot.tui.runner import Task
@@ -36,8 +40,13 @@ if TYPE_CHECKING:
 class Chime:
     """One tone, from the wait for silence to the end of its playback."""
 
-    def __init__(self, verb: str) -> None:
+    def __init__(self, verb: str, *, reverse: bool = False) -> None:
         self.verb = verb
+        self.reverse = reverse
+        # When playback began, on the face's clock; None before.
+        self.played_at: float | None = None
+        # True for a tone of Mother's with her volume at 0: nothing plays.
+        self.silent = False
         # The one-line reason the tone could not be played; empty otherwise.
         self.error = ""
         self._clip: Clip | None = None
@@ -52,10 +61,20 @@ class Chime:
 
     def start(self, face: FaceContext) -> None:
         """Make the tone; one that cannot be made ends at once, with its reason."""
-        tones = face.config.tones
+        if self.verb in MOTHER_VERBS:
+            hers = face.config.tones.mother
+            if hers.volume == 0:
+                # Her tones are off: no clip and no hold (TT-17).
+                self.silent = True
+                self._done = True
+                return
+            sound, notes, volume = hers.sound, hers.notes, hers.volume
+        else:
+            tones = face.config.tones
+            sound, notes, volume = tones.sound, tones.notes, tones.volume
         try:
             samples = render_tone(
-                tones.sound, tones.notes, self.verb, volume=tones.volume
+                sound, notes, self.verb, volume=volume, reverse=self.reverse
             )
         except ValueError as error:
             self._fail(face, str(error))
@@ -89,6 +108,7 @@ class Chime:
         except FaceError as error:
             self._fail(face, str(error))
             return
+        self.played_at = face.clock()
         self._playing = True
 
     def _fail(self, face: FaceContext, reason: str) -> None:

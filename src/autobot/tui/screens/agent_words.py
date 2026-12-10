@@ -1,13 +1,18 @@
-"""The Word lists screen: the action keywords and the home words.
+"""The Word lists screen: the action keywords, the home words and Mother's composing words.
 
 The `[words]` table of `config/autobot.toml` (`autobot.config.WordsConfig`)
-holds two lists every agent shares: the global action keywords, which act
-at every level of the tree and are tried before the rules (AG-14), and the
-home words, which said alone end the session and go home. There are no yes
-or no words: autobot never asks for a confirmation.
-This screen shows the two lists, edits one as a line of words separated by
+holds the lists of spoken switches: the global action keywords, which act
+at every level of the tree and are tried before the rules (AG-14); the
+home words, which said alone end the session and go home; the composing
+phrases, which said alone to Mother make her gather a long turn until she
+is told (TT-5, TT-19); and the yes and no words, which answer her "More?"
+while she composes and nothing else (TT-7).
+This screen shows the lists, edits one as a line of words separated by
 commas, and tries a typed sentence against them, as a session would hear it
-(`autobot.agents.words`). A word stands in one list only. Every change is written to the config file (TS-10).
+(`autobot.agents.words`). A word stands in one list only, and a composing
+phrase may not be a reflex's phrase or a rule's command: the loader's
+refusal, in the loader's words. Every change is written to the config file
+(TS-10).
 
 The splitting and the checking of a typed list do no drawing.
 """
@@ -17,7 +22,7 @@ from __future__ import annotations
 from functools import partial
 
 from autobot.agents.words import match_word, said_alone
-from autobot.config import WordsConfig
+from autobot.config import Config, WordsConfig, compose_clash
 from autobot.tui.app import MenuView
 from autobot.tui.config_edit import Change
 from autobot.tui.menu import MenuItem
@@ -29,11 +34,17 @@ TABLE = "words"
 LISTS: tuple[tuple[str, str, str], ...] = (
     ("actions", "Global action keywords", "a global action keyword"),
     ("home", "Home words", "a home word"),
+    ("compose", "Composing phrases", "a composing phrase"),
+    ("yes", "Yes words", "a yes word"),
+    ("no", "No words", "a no word"),
 )
 NAMES = {key: name for key, _, name in LISTS}
 HINTS = {
     "actions": "The words that act at every level, as cancel; Enter changes the list",
     "home": "Said alone, they end the session and go home; Enter changes the list",
+    "compose": "Said alone to Mother, she gathers a long turn; Enter changes the list",
+    "yes": 'They answer Mother\'s "More?" while she composes: more is coming',
+    "no": 'They answer Mother\'s "More?" while she composes: that is all',
 }
 EMPTY = "type at least one word, with commas between words"
 NOT_TRIED = "(type a sentence to see which list it hits)"
@@ -50,15 +61,23 @@ def split_words(text: str) -> list[str]:
     return words
 
 
-def complaint(key: str, text: str, words: WordsConfig) -> str | None:
+def complaint(
+    key: str, text: str, words: WordsConfig, config: Config | None = None
+) -> str | None:
     """The one line that refuses `text` as the list `key`; None when it is valid.
 
     A list needs a word, and a word that is in another list is refused with
-    that list's name.
+    that list's name. With `config`, a composing phrase that is a reflex's
+    phrase or a rule's command is refused in the loader's words (TT-19).
     """
     typed = split_words(text)
     if not typed:
         return EMPTY
+    if key == "compose" and config is not None:
+        for phrase in typed:
+            clash = compose_clash(phrase, config.reflexes, config.routes)
+            if clash is not None:
+                return clash
     for other, _, name in LISTS:
         if other == key:
             continue
@@ -73,7 +92,8 @@ def describe(sentence: str, words: WordsConfig) -> str:
     """Which list `sentence` hits, in one line, as a session would hear it.
 
     A home word said alone is tried first, as the router does; then the
-    global action keywords.
+    global action keywords; then a composing phrase said alone, which is
+    Mother's to hear.
     """
     home = said_alone(sentence, words.home)
     if home is not None:
@@ -81,13 +101,16 @@ def describe(sentence: str, words: WordsConfig) -> str:
     action = match_word(sentence, words.actions)
     if action is not None:
         return f'global action keyword "{action}": leaves what runs'
+    compose = said_alone(sentence, words.compose)
+    if compose is not None:
+        return f'composing phrase "{compose}": said alone to Mother, she composes'
     return NO_MATCH
 
 
 class WordListsScreen(MenuView):
     title = "Word lists"
     facts_title = "What each list is for"
-    panel_rows = 4
+    panel_rows = 3
 
     def enter(self) -> None:
         # The last sentence tried, and the list it hit.
@@ -102,7 +125,7 @@ class WordListsScreen(MenuView):
             label,
             f"{label}, separated by commas; a word is in one list only:",
             ", ".join(getattr(words, key)),
-            lambda text: complaint(key, text, words),
+            lambda text: complaint(key, text, words, self.app.config),
         )
         if typed is not None:
             self.app.save(Change(TABLE, key, split_words(typed)))
@@ -128,6 +151,11 @@ class WordListsScreen(MenuView):
         return [
             ("Action keywords", "act at every level, tried before the rules", "value"),
             ("Home words", "said alone, end the session and go home", "value"),
+            (
+                "Composing",
+                'Mother gathers a long turn; yes and no answer "More?"',
+                "value",
+            ),
             ("A word", "stands in one list only", "value"),
         ]
 
@@ -157,10 +185,6 @@ class WordListsScreen(MenuView):
         theme = canvas.theme
         width = rect.width - 2
         lines = [
-            (
-                "A word counts where it stands as whole words in what is heard.",
-                "normal",
-            ),
             ("Home words alone first, then the action keywords.", "dim"),
         ]
         if self.tried:

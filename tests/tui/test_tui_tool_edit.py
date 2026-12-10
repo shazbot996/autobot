@@ -27,6 +27,7 @@ from tui_fakes import (
 from autobot.agents.lists_store import ListError, NoSuchList
 from autobot.agents.tools.registry import TOOLS, ToolContext, ToolError
 from autobot.config import (
+    KITCHEN_TOOLS,
     Config,
     ConfigError,
     ParameterConfig,
@@ -58,6 +59,8 @@ from autobot.tui.tool_edit import (
 END = curses.KEY_END
 NOW = datetime(2026, 12, 8, 18, 0, 0, tzinfo=UTC)
 NAMES = ["list_lists", "create_list", "add_item", "remove_item", "read_list"]
+# The whole default catalogue: the five list tools, then the kitchen's ten.
+ALL_NAMES = [*NAMES, *KITCHEN_TOOLS]
 
 # A file that defines two of the five tools and the skill, with comments, and
 # one tool's parameters as the nested tables the shipped file has.
@@ -167,11 +170,12 @@ def stored(tmp_path: Path, text: str) -> ConfigStore:
 
 def test_the_catalogue_is_listed_with_each_tools_skill_and_carriers() -> None:
     made = config()
-    # A file that defines no tool has the five defaults, and Mother carries them.
-    assert [entry.name for entry in catalogue(made)] == NAMES
+    # A file that defines no tool has the fifteen defaults, and Mother carries them.
+    assert [entry.name for entry in catalogue(made)] == ALL_NAMES
     listed = lines(made)
-    assert [line.name for line in listed] == NAMES
-    assert {line.skill for line in listed} == {"lists"}
+    assert [line.name for line in listed] == ALL_NAMES
+    assert {line.skill for line in listed[:5]} == {"lists"}
+    assert len({line.skill for line in listed[5:]}) == 1
     assert {line.carried for line in listed} == {"carried by: mother"}
     assert listed[2].description == made.tool("add_item").description
     # The file's own tools come first, in the file's order.
@@ -321,8 +325,8 @@ def test_a_tool_the_file_does_not_define_gets_a_table_of_its_own(
     assert made.tool("add_item") == dataclasses.replace(
         old.tool("add_item"), description="Puts it on a list."
     )
-    assert {entry.name for entry in made.tools} == set(NAMES)
-    for name in NAMES:
+    assert {entry.name for entry in made.tools} == set(ALL_NAMES)
+    for name in ALL_NAMES:
         if name != "add_item":
             assert made.tool(name) == old.tool(name)
     assert carried_line(made, "add_item") == "carried by: mother"
@@ -583,7 +587,8 @@ def test_a_failed_try_is_shown_as_one_line(tmp_path: Path) -> None:
     store = Lists()
     keys: list[Key] = [
         open_entry("Tools"),
-        (END, ENTER),
+        # read_list is the fifth tool of the catalogue.
+        (*[DOWN] * 4, ENTER),
         -1,
         (END, ENTER, *typed("chores"), ENTER),
         -1,
@@ -617,7 +622,7 @@ def test_the_agent_editor_writes_an_agents_tools_as_a_list_of_names(
         (ESC, ESC, ESC, "q"),
     ]
     harness = make_harness(tmp_path, keys, config_text=CONFIG_TEXT + MOTHER)
-    assert harness.app.config.agent("mother").tools == tuple(NAMES)
+    assert harness.app.config.agent("mother").tools == tuple(ALL_NAMES)
     assert harness.run() == 0
     screen = harness.screen
     assert screen.saw("═ mother: Tools ")
@@ -625,6 +630,11 @@ def test_the_agent_editor_writes_an_agents_tools_as_a_list_of_names(
     assert screen.saw("[ ] list_lists")
     assert screen.saw("Enter takes or leaves one; Esc closes")
     after = tomllib.loads(harness.config_text())
-    assert after["agents"] == [{"name": "mother", "tools": [*NAMES[1:], NAMES[0]]}]
+    assert after["agents"] == [
+        {"name": "mother", "tools": [*ALL_NAMES[1:], ALL_NAMES[0]]}
+    ]
     assert "tools" not in {key for key in after if key != "agents"}
-    assert harness.app.config.agent("mother").tools == (*NAMES[1:], NAMES[0])
+    assert harness.app.config.agent("mother").tools == (
+        *ALL_NAMES[1:],
+        ALL_NAMES[0],
+    )

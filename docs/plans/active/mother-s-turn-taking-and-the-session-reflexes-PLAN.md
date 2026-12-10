@@ -39,6 +39,24 @@ provenance:
   - run: schiele/0355
     at: 2026-12-10T14:41:25.867Z
     mode: revise
+  - written: schiele/build-the-turn-taking-plan
+    at: 2026-12-10T19:30:00Z
+    mode: apply
+steps:
+  total: 11
+  completed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  status:
+    1: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
+    2: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T21:00:00Z" }
+    3: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
+    4: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
+    5: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T21:00:00Z" }
+    6: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
+    7: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
+    8: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
+    9: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
+    10: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
+    11: { state: "completed", written: "schiele/build-the-turn-taking-plan", at: "2026-12-10T19:30:00Z" }
 ---
 
 # Mother's turn-taking and the session reflexes — Implementation Plan

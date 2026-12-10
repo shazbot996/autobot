@@ -112,6 +112,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from autobot.audio_check import AudioCheckError, resolve_device
 from autobot.config import (
     AGENT_MOTHER,
+    MODE_REFLEX_ACTIONS,
     PERSONA_MOTHER,
     PERSONA_REFLEX,
     REFLEX_CANCEL,
@@ -120,6 +121,7 @@ from autobot.config import (
     REFLEX_REPEAT,
     REFLEX_SERVER,
     ROOM,
+    SESSION_REFLEX_ACTIONS,
     AgentConfig,
     Config,
     ReflexConfig,
@@ -153,11 +155,13 @@ if TYPE_CHECKING:
     from autobot.agents.gemini import Model
     from autobot.agents.hearing import Hearing
     from autobot.agents.lists_skill import ListsSkill
-    from autobot.agents.response import Response
+    from autobot.agents.response import Content, Response
     from autobot.agents.speech import Speaker
     from autobot.agents.weather_api import Lookup
     from autobot.embedding import Embedder
     from autobot.gcp.client import GoogleCloud
+    from autobot.kitchen.models import Asker
+    from autobot.kitchen.store import KitchenStore
     from autobot.server.client import ServerClient
     from autobot.server.watch import ServerWatch
     from autobot.tui.app import Services
@@ -183,17 +187,30 @@ STATE_IDLE = "idle"
 STATE_LISTENING = "listening"
 STATE_THINKING = "thinking"
 STATE_SPEAKING = "speaking"
+# Mother gathers a long turn and waits to be told (TT-2).
+STATE_COMPOSING = "composing"
 STATES = (
     STATE_IDLE,
     STATE_LISTENING,
     STATE_THINKING,
     STATE_SPEAKING,
+    STATE_COMPOSING,
 )
 # How much of each panel a published event carries.
 PUBLISHED_SUMMARY_LINES = 12
 PUBLISHED_DETAIL_LINES = 60
 # The detail lines that are measurements, and the one that says a fall-back.
-MEASURED_PREFIXES = ("first token after", "first word after", "voice: ")
+MEASURED_PREFIXES = (
+    "first token after",
+    "first word after",
+    "voice: ",
+    # Mother's turn-taking: each tone, its lateness, and the semantic check (TT-22).
+    "caught tone after",
+    "endpoint check:",
+    "tone: ",
+)
+# The detail line of a tone of Mother's, and of what it was for (TT-22).
+TONE_PLAYED = "tone: {verb}"
 FALLBACK_PREFIX = "voice: fell back to piper: "
 # The listener's line for a stretch that was a reflex, and the `kind` of the
 # reflex listener's own transcripts (edge control plane spec EC-5, EC-7).
@@ -549,6 +566,23 @@ class Seams:
     # The one lists skill of this process, made when first asked for: the
     # same one the list tools call (TK-5). None where the face was given none.
     lists: Callable[[], ListsSkill] | None = None
+    # The kitchen page's turn this session is running, when it runs one: the
+    # kitchen tools report each slot through it (KW-6). An object with
+    # `slot(date, result, refused)`, `done(summary)` and `failed(line)`:
+    # `autobot.daemon.kitchen_api.KitchenTurn`. None otherwise.
+    kitchen_turn: Any = None
+    # The kitchen store every door of this process writes through, for the
+    # kitchen agent (KA-9). None where the face was given none.
+    kitchen: Callable[[], KitchenStore] | None = None
+    # Who is asking in this session, as the kitchen's journal tags a write
+    # (KA-13): `voice` for a session, `web` or `display` while a kitchen
+    # page's turn runs. None where the face has no session of its own.
+    kitchen_asker: Asker | None = None
+    # What builds the content a tool's result shows, by the tool's name
+    # (KA-16): the result as text in, one content item or None out.
+    tool_content: Mapping[str, Callable[[str], Content | None]] = field(
+        default_factory=dict
+    )
 
 
 class Experience(Protocol):
@@ -561,6 +595,11 @@ class Experience(Protocol):
     speech it still has to say, and goes on (EC-8). It may have
     `progress(face)`, which the `progress` reflex reads and which changes
     nothing (EC-12): the router's answers an `autobot.tui.router.Progress`.
+    It may have the six session verbs (TT-8): `submit()`, `hold()`,
+    `drop_last()`, `read_back(face)`, `compose(face)` and `quick(face)`, each
+    answering whether it took the verb; the router forwards them to the
+    running agent, and only Mother has them. That makes nine duck-typed
+    methods: `cancel`, `quiet`, `progress` and these six.
     It may have `disabled_skills`, the keys of the skills it switches off
     while it runs (FS-16): `SKILL_CANCEL`, or `reflex_skill(action)`. The
     skills panel shows them disabled until it is done.
@@ -659,6 +698,15 @@ class FaceContext:
         # lays them out in Mother mode.
         self.narrative: list[str] = []
         self.content: list[str] = []
+        # The header of her view's column while she listens: `LISTENING` in
+        # quick mode, `COMPOSING (3)` with the stretches gathered in
+        # composing; empty otherwise. Her agent sets it each frame (TT-2).
+        self.mode_header = ""
+        # The standing listening mode (TT-1): the one Mother starts each turn
+        # in. It begins as `[timing] listening_mode` and the `compose` and
+        # `quick` reflexes change it, with or without a session running, for
+        # as long as the face lives. The listener is never told it.
+        self.listening_mode = config.timing.listening_mode
         # The running experience's reactions; None plays the built-in set.
         self.reactions: ReactionSet | None = None
         # The seconds spent speaking asides so far, which the session's clock
@@ -769,18 +817,25 @@ class FaceContext:
 
     # --- the tones ------------------------------------------------------------------
 
-    def chime(self, verb: str) -> Chime:
+    def chime(self, verb: str, *, reverse: bool = False, why: str = "") -> Chime:
         """Play the tone of `verb` (`autobot.tones`) as soon as autobot is silent.
 
-        It is made from `[tones]` at once, here, and played after what is
-        playing now; a line not yet started waits for it. A tone that
-        cannot be made or played is one detail line.
+        It is made at once, here, from `[tones]` or, for a verb of
+        Mother's, from `[tones.mother]`, and played after what is playing
+        now; a line not yet started waits for it. A tone that cannot be made
+        or played is one detail line. A tone of Mother's is a detail line as
+        it is asked for, `tone: caught (stretch 3)`, with `why` in brackets
+        (TT-22); with her volume at 0 nothing plays and nothing is shown.
         """
+        from autobot.tones import MOTHER_VERBS
         from autobot.tui.chime import Chime
 
-        chime = Chime(verb)
+        chime = Chime(verb, reverse=reverse)
         self.chimes.append(chime)
         chime.start(self)
+        if verb in MOTHER_VERBS and not chime.silent:
+            line = TONE_PLAYED.format(verb=verb)
+            self.detail.append(f"{line} ({why})" if why else line)
         return chime
 
     @property
@@ -1202,6 +1257,7 @@ class FaceModel:
         face.summary.reset(face.config.wake_phrases[0].phrase)
         face.detail.clear()
         face.narrative.clear()
+        face.mode_header = ""
         face.content.clear()
         # The deck's projection empties, and the map shows through (DK-28).
         face.publish({"event": "projection", "items": []})
@@ -1361,6 +1417,7 @@ class FaceModel:
         face.speech.clear()
         face.heard.clear()
         face.narrative.clear()
+        face.mode_header = ""
         face.content.clear()
         self.at_home = False
         self._home_at = None
@@ -1412,6 +1469,8 @@ class FaceModel:
             waiting = getattr(self.experience, "progress", None)
             if callable(waiting):
                 stage = waiting(face).stage
+                if stage == "composing":
+                    return STATE_COMPOSING
                 if stage in ("listening", "done"):
                     return STATE_LISTENING
             return STATE_THINKING
@@ -1483,6 +1542,7 @@ class FaceModel:
             "mother": {
                 "narrative": list(face.narrative),
                 "content": list(face.content),
+                "mode": face.mode_header,
             },
             "server": {
                 "state": watch.state if watch is not None else "off",
@@ -1651,6 +1711,13 @@ class FaceModel:
             return bool(face.last_summary)
         if action == REFLEX_SERVER:
             return face.seams.watch is not None
+        if action in MODE_REFLEX_ACTIONS:
+            # They set the standing mode, so they always have something to do.
+            return True
+        if action in SESSION_REFLEX_ACTIONS:
+            # They act on Mother's session and on no other (TT-8, DK-33).
+            agent = self._running_agent()
+            return agent is not None and agent.name == AGENT_MOTHER
         return True
 
     def _experience_disabled_skills(self) -> set[str]:

@@ -155,6 +155,8 @@ class MirrorContext:
     def __init__(self, wall_clock: Callable[[], datetime]) -> None:
         self.narrative: list[str] = []
         self.content: list[str] = []
+        # The header of her view's column while she listens (TT-2).
+        self.mode_header = ""
         self.seams = _Seams(wall_clock)
 
 
@@ -271,6 +273,7 @@ class FaceMirror:
         self._ears = Ears(session=False, on=False)
         self.context.narrative = []
         self.context.content = []
+        self.context.mode_header = ""
 
     def _take(self, event: Event) -> None:
         kind = event.get("event")
@@ -320,6 +323,7 @@ class FaceMirror:
         elif kind == "mother":
             self.context.narrative = _texts(event.get("narrative"))
             self.context.content = _texts(event.get("content"))
+            self.context.mode_header = str(event.get("mode", ""))
         elif kind == "server":
             self.server = (str(event.get("state", "")), str(event.get("reason", "")))
         elif kind == "listener":

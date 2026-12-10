@@ -68,6 +68,8 @@ DOWNSTREAM = (
     "taken-over",
     "error",
 )
+# The kitchen design's faces, which the deck's page does not use.
+KITCHEN_FONTS = ("fraunces", "inter")
 # What the page sends.
 UPSTREAM = ("mic", "tap", "say", "played", "pong")
 
@@ -80,11 +82,15 @@ def read(name: str) -> str:
 
 
 def test_the_page_is_four_files_and_three_fonts_and_nothing_else() -> None:
+    # Beside the deck's own files lie the kitchen's pages, and the two faces
+    # of the kitchen's design among the fonts (KW-1).
     assert sorted(path.name for path in STATIC_DIR.iterdir()) == sorted(
-        [*TEXT_FILES, "fonts"]
+        [*TEXT_FILES, "fonts", "kitchen"]
     )
     assert sorted(path.name for path in FONTS_DIR.iterdir()) == sorted(
-        name for font in FONTS for name in (f"{font}.woff2", f"{font}-OFL.txt")
+        name
+        for font in (*FONTS, *KITCHEN_FONTS)
+        for name in (f"{font}.woff2", f"{font}-OFL.txt")
     )
     # Each is what its name says it is.
     assert read(PAGE).lower().startswith("<!doctype html>")
@@ -146,7 +152,8 @@ def test_the_page_is_safe_under_default_src_self() -> None:
     assert "<style" not in page and "style=" not in page
     assert not re.search(r"\son[a-z]+\s*=", page)
     for address in re.findall(r"""(?:src|href)="([^"]*)\"""", page):
-        assert address.startswith("/static/"), address
+        # Its own files, and the one link to the kitchen's page on the same daemon.
+        assert address.startswith("/static/") or address == "/kitchen/", address
     # The script writes text as text, and runs nothing it was sent.
     for name in (SCRIPT, WORKLET):
         script = read(name)

@@ -8,6 +8,7 @@ from autobot.config import (
     AGENT_MOTHER,
     CONFIG_ENV_VAR,
     DEFAULT_AGENTS,
+    KITCHEN_TOOLS,
     LISTS_TOOLS,
     MODE_FORECAST,
     MOTHER_PROMPT,
@@ -34,7 +35,7 @@ def with_agents(*agents: object) -> dict[str, Any]:
     return data(agents=list(agents))
 
 
-def test_the_committed_config_defines_the_eight_agents(
+def test_the_committed_config_defines_the_nine_agents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(CONFIG_ENV_VAR, raising=False)
@@ -49,6 +50,7 @@ def test_the_committed_config_defines_the_eight_agents(
         "introduce",
         "mother",
         "lists",
+        "kitchen",
     )
     forecast = [route for route in config.routes if route.command == "forecast"]
     assert [(route.agent, route.mode) for route in forecast] == [
@@ -79,10 +81,15 @@ def test_the_committed_core_agent_talks_on_the_local_model(
         assert config.agent(name).model == "none", name
         assert config.agent(name).fallback == (), name
     assert all(not agent.parameters for agent in config.agents)
-    # Mother alone carries tools: the five of the lists skill (TK-13).
-    assert core.tools == LISTS_TOOLS
+    # Mother alone carries tools: the five of the lists skill and the ten of
+    # the kitchen skill (TK-13, KA-8).
+    assert core.tools == (*LISTS_TOOLS, *KITCHEN_TOOLS)
+    assert len(core.tools) == 15
     assert all(not agent.tools for agent in config.agents if agent is not core)
-    assert all(route.examples == () for route in config.routes)
+    # Only the kitchen's rules carry examples (KA-9).
+    assert all(
+        bool(route.examples) == (route.agent == "kitchen") for route in config.routes
+    )
 
 
 def test_the_committed_definitions_seed_what_the_agents_need(
@@ -125,6 +132,7 @@ def test_an_agent_the_file_does_not_define_keeps_its_default() -> None:
         "introduce",
         "mother",
         "lists",
+        "kitchen",
     ]
     weather = config.agent("weather")
     assert (weather.zip_code, weather.daily_limit, weather.minute_limit) == (
@@ -206,6 +214,10 @@ def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
         (
             with_agents({"name": "camera", "zip_code": "43215"}),
             r"\[agents #1\] zip_code is not a setting of the camera agent",
+        ),
+        (
+            with_agents({"name": "kitchen", "zip_code": "43215"}),
+            r"\[agents #1\] zip_code is not a setting of the kitchen agent",
         ),
         (
             with_agents({"name": "weather", "folder": "x"}),
@@ -395,11 +407,6 @@ def test_an_agent_that_is_not_defined_is_a_key_error() -> None:
             data(words={"home": ["go back", "Go back"]}),
             r"\[words\] home lists 'Go back' more than once",
         ),
-        (
-            data(words={"yes": ["yes"]}),
-            r"\[words\] yes has gone: autobot no longer asks for a confirmation",
-        ),
-        (data(words={"no": ["no"]}), r"\[words\] no has gone"),
         (data(words={"actions": "cancel"}), r"\[words\] actions must be a list"),
         (data(words={"maybe": ["perhaps"]}), r"\[words\] unknown key: maybe"),
     ],
@@ -481,3 +488,62 @@ def test_the_home_words_are_read_and_stand_in_one_list_only() -> None:
     assert config.words.home == ("Take me home",)
     with pytest.raises(ConfigError, match="'cancel' is in both actions and home"):
         parse_config(data(words={"home": ["cancel"]}))
+
+
+# --- the kitchen agent, and Mother's kitchen fragment (KA-9, KA-11) -----------
+
+
+def test_the_committed_kitchen_agent_is_a_keyword_door_with_three_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autobot.agents.tree import build_tree
+
+    monkeypatch.delenv(CONFIG_ENV_VAR, raising=False)
+    config = load_config()
+    kitchen = config.agent("kitchen")
+    assert (kitchen.model, kitchen.voice, kitchen.listening) == ("none", "reflex", True)
+    assert kitchen.fallback == () and kitchen.tools == ()
+    # The planner is the one page the deck may show for it (KW-1).
+    assert kitchen.pages == ("https://branch.local:8443/kitchen/",)
+    assert kitchen == next(agent for agent in DEFAULT_AGENTS if agent.name == "kitchen")
+    tree = build_tree(config)
+    nodes = [node for node in tree.agents if node.name == "kitchen"]
+    assert len(nodes) == 1
+    assert [edge.command for edge in tree.edges_to(nodes[0])] == [
+        "dinner",
+        "pantry",
+        "kitchen",
+    ]
+    # They stand after the lists agent's commands and before the echo's.
+    commands = [route.command for route in config.routes]
+    assert commands.index("lists") < commands.index("dinner")
+    assert commands.index("kitchen") < commands.index("echo")
+
+
+def test_mothers_prompt_carries_the_kitchen_and_the_order_of_a_planning_turn() -> None:
+    for words in (
+        "add_experiment_recipe",
+        "Never move a locked night.",
+        "one-line rationale with every set_slot",
+        "Never pick one",
+        "how old it is",
+        "unavailable",
+        "get_week_context once",
+        "propose_alternatives for each open cook night",
+        "explain_plan once",
+        "finished next turn",
+        "the screen shows the\nweek",
+    ):
+        assert words in MOTHER_PROMPT, words
+    # In order: the context, the candidates, the writes, the explanation (KA-12).
+    order = [
+        MOTHER_PROMPT.index(step)
+        for step in (
+            "Say one short line first",
+            "Call get_week_context once",
+            "Call propose_alternatives",
+            "Call set_slot for each night",
+            "Call explain_plan once",
+        )
+    ]
+    assert order == sorted(order)

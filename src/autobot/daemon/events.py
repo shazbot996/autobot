@@ -9,7 +9,8 @@ milliseconds. The rest is the event's own:
   that the deck's page and the face draw one model (DK-29): `root`, `agents`
   (each with its `commands`), `boss`, and `edges` (each `to` an agent, with
   its `label`).
-- `state`: `idle`, `listening`, `thinking`, `confirming` or `speaking`.
+- `state`: `idle`, `listening`, `thinking`, `confirming`, `speaking` or
+  `composing`, Mother gathering a long turn until she is told (TT-2).
 - `position`: where the session stands on the tree: `level`, `node`,
   `phase`, `tier` (AG-3).
 - `tier`: `1` and persona `reflex`, autobot; `2` and `mother`, Mother (MO-11).

@@ -302,8 +302,15 @@ def test_without_routes_each_agent_has_its_default_rules() -> None:
         ("introduce", "introduce", ""),
         ("list", "lists", ""),
         ("lists", "lists", ""),
+        ("dinner", "kitchen", ""),
+        ("pantry", "kitchen", ""),
+        ("kitchen", "kitchen", ""),
         ("echo", "echo", ""),
     ]
+    # The kitchen's rules carry the sentences of its forms, for tier 2 (KA-9).
+    assert all(
+        len(route.examples) >= 2 for route in config.routes if route.agent == "kitchen"
+    )
 
 
 def test_a_rule_may_carry_a_mode() -> None:
@@ -543,7 +550,7 @@ def test_the_shipped_file_names_mother_her_voice_her_route_and_the_timings(
         ("reflex", "en_US-joe-medium"),
         ("mother", "en_US-lessac-medium"),
     )
-    assert config.timing.turn_quiet_seconds == 1.2
+    assert config.timing.turn_quiet_seconds == 0.9
     assert config.timing.first_word_budget_seconds == 2.0
     # She introduces herself as Mother, and never as autobot (MO-3).
     prompt = config.agent("mother").prompt
@@ -560,7 +567,7 @@ def test_the_timings_default_and_must_be_above_zero() -> None:
         config.timing.turn_quiet_seconds,
         config.timing.first_word_budget_seconds,
     ) == (
-        1.2,
+        0.9,
         2.0,
     )
     tuned = parse_config(

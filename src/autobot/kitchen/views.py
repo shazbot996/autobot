@@ -8,10 +8,11 @@ store or a path, and nothing here writes.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 
 from autobot.kitchen.models import (
     LEVELS,
+    WEEK_DAYS,
     Household,
     Ingredient,
     Observation,
@@ -98,6 +99,12 @@ def is_home(person: Person, week: Week, on: date) -> bool:
         if rule.kind == "default_home" and rule.home is not None:
             return rule.home
     return True
+
+
+def current_week_start(household: Household, today: date) -> date:
+    """The start of the week that holds `today`: the newest `week_start` day at or before it."""
+    back = (today.weekday() - WEEK_DAYS.index(household.week_start)) % 7
+    return today - timedelta(days=back)
 
 
 def attendance(kitchen: Kitchen, week: Week, on: date) -> set[str]:

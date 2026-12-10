@@ -45,8 +45,10 @@ no transcript and no conversation (DK-36).
 from __future__ import annotations
 
 import queue
+import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -55,13 +57,21 @@ from autobot.agents.registry import AGENTS
 from autobot.agents.response import Response
 from autobot.agents.tree import build_tree
 from autobot.agents.words import home_word
-from autobot.config import ROOM, AgentConfig, Config, DeviceConfig
+from autobot.config import AGENT_MOTHER, ROOM, AgentConfig, Config, DeviceConfig
 from autobot.daemon.device_audio import DeviceAudio
 from autobot.daemon.devices import LOCAL_MAC, Seen
 from autobot.daemon.events import DaemonPublisher, tree_event
+from autobot.daemon.kitchen_api import (
+    BUSY,
+    TURN_PLAN,
+    KitchenEvents,
+    KitchenTurn,
+    TurnBusy,
+)
 from autobot.daemon.projection import project
 from autobot.daemon.relay import RelayError, SourceLink
 from autobot.daemon.scratch import Scratch
+from autobot.kitchen.models import Asker
 from autobot.reflexes import match_reflex
 from autobot.tones import VERB_OPEN
 from autobot.tui.audio import AudioBackend, Clip
@@ -85,6 +95,19 @@ PASSED_ON = ("turn", "reflex")
 PASSED_ON_UNLESS_HELD = ("transcript", "score", "wake")
 # Who a tapped skill's words are said to have been transcribed by.
 TRANSCRIBER_DECK = "deck"
+# And a kitchen page's turn's (KW-6).
+TRANSCRIBER_KITCHEN = "kitchen"
+# The words a kitchen page's turn is put to Mother with (KW-6, plan choice 7).
+PLAN_TEXT = "plan my week starting {start}"
+ASK_TEXT = "about the week starting {start}: {text}"
+ASK_DATE_TEXT = "about {date}, in the week starting {start}: {text}"
+# How long a kitchen turn may run before it is called failed, in seconds.
+KITCHEN_TURN_SECONDS = 300.0
+TURN_TOO_LONG = "Mother did not finish the turn"
+# What a planning turn fails with while the inference server is away (KA-2).
+KITCHEN_AWAY = "I cannot reach the kitchen now."
+TURN_ENDED = "the session ended before Mother answered"
+NOT_LISTED = "this device is no longer on the list"
 
 EVENT_HELLO = "hello"
 EVENT_TAKEN_OVER = "taken-over"
@@ -213,6 +236,8 @@ class Session:
             publish=self.publish,
         )
         face = self.model.context
+        # What is said in a session is voice, whichever microphone heard it (KA-13).
+        face.seams.kitchen_asker = self.asker()
         face.scratch = lambda: scratch.directory_of(key)
         face.project = self.project
         without = () if key == ROOM else ROOM_ONLY_AGENTS
@@ -359,6 +384,37 @@ class Session:
         """The Home button: end whatever runs and take the screen home, now."""
         self.model.go_home()
 
+    def asker(self) -> Asker:
+        """Who a spoken write of this session is journalled as (KA-13)."""
+        return Asker(source="voice", person=self.person, device=self.key)
+
+    def kitchen_say(self, text: str) -> None:
+        """A kitchen page's turn, put to Mother by name (KW-6, plan choice 7).
+
+        A session that is not running is begun as a touch begins one, and
+        the words go to Mother as the `mother` rule sends them; one that is
+        running hears them as its next turn.
+        """
+        words = " ".join(text.split())
+        if not self.model.running:
+            self.wake_by_touch()
+            route = next(
+                (r for r in self.config.routes if r.agent == AGENT_MOTHER), None
+            )
+            if route is not None:
+                words = f"{route.command}, {words}"
+        self._taps += 1
+        self.model._turn(
+            {
+                "event": "turn",
+                "stretch": -self._taps,
+                "text": words,
+                "transcriber": TRANSCRIBER_KITCHEN,
+                "latency_ms": 0,
+                "source": self.key,
+            }
+        )
+
     def say(self, text: str, key: str = "") -> None:
         """A tapped skill's phrase, put to the session as the word said would be.
 
@@ -490,6 +546,12 @@ class Session:
         self._scratch.remove(self.key)
 
 
+def _last_trouble(face: Any, default: str) -> str:
+    """The newest trouble line of a session's summary, or `default`."""
+    lines = [line.text for line in face.summary.lines if line.trouble]
+    return lines[-1] if lines else default
+
+
 def _json(text: object) -> dict[str, Any] | None:
     import json
 
@@ -500,6 +562,82 @@ def _json(text: object) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+@dataclass
+class _Asked:
+    """A kitchen turn the web server's thread asked for, for the loop to take."""
+
+    turn: KitchenTurn
+    person: str
+    start_date: date
+    on: date | None
+    text: str
+    # The page's face, `web` or `display`: the tag of the turn's writes (KA-13).
+    source: str = "web"
+    # On the loop: when it was put to the session, and what Mother had said by then.
+    put_at: float | None = None
+    said: int = 0
+    # How long her conversation was when it was put.
+    messages: int = 0
+
+
+class KitchenTurns:
+    """The kitchen pages' turns through Mother: one at a time per device (KW-6).
+
+    `start` is called on the web server's thread and only queues; `Sessions`
+    takes the turn on the daemon's loop.
+    """
+
+    def __init__(self, events: KitchenEvents) -> None:
+        self._events = events
+        self._lock = threading.Lock()
+        self._running: dict[str, _Asked] = {}
+        self._asked: queue.SimpleQueue[_Asked] = queue.SimpleQueue()
+        self._count = 0
+
+    def start(
+        self,
+        kind: str,
+        device: str,
+        person: str,
+        start_date: date,
+        on: date | None,
+        text: str,
+        source: str = "web",
+    ) -> str:
+        with self._lock:
+            if device in self._running:
+                raise TurnBusy(BUSY)
+            self._count += 1
+            turn = KitchenTurn(
+                id=f"turn-{self._count}",
+                kind=kind,
+                device=device,
+                events=self._events,
+                on_over=self._over,
+            )
+            asked = _Asked(turn, person, start_date, on, text, source)
+            self._running[device] = asked
+        self._asked.put(asked)
+        return turn.id
+
+    def _over(self, turn: KitchenTurn) -> None:
+        with self._lock:
+            self._running.pop(turn.device, None)
+
+    def take(self) -> list[_Asked]:
+        """The turns asked for since the last pass."""
+        taken: list[_Asked] = []
+        while True:
+            try:
+                taken.append(self._asked.get_nowait())
+            except queue.Empty:
+                return taken
+
+    def running(self) -> list[_Asked]:
+        with self._lock:
+            return list(self._running.values())
 
 
 class Sessions:
@@ -514,8 +652,11 @@ class Sessions:
         *,
         sources_path: Path | None = None,
         seen: Callable[[], Sequence[Seen]] = lambda: (),
+        kitchen_events: KitchenEvents | None = None,
     ) -> None:
         self.config = config
+        # The kitchen pages' turns (KW-6): asked on a web thread, taken here.
+        self.kitchen_turns = KitchenTurns(kitchen_events or KitchenEvents())
         self._services = services
         self._publisher = publisher
         self._scratch = scratch
@@ -559,6 +700,12 @@ class Sessions:
 
     def connect(self, page: Page, device: DeviceConfig) -> Session:
         """Give `device`'s page its session: the one it has, or a new one (DK-9)."""
+        session = self._session_of(device)
+        session.attach(page)
+        return session
+
+    def _session_of(self, device: DeviceConfig) -> Session:
+        """The device's session: the one it has, or a new one with no page yet."""
         key = device.key
         session = self._sessions.get(key)
         if session is None:
@@ -578,8 +725,90 @@ class Sessions:
             face = session.model.context
             audio._line = lambda: face.saying
             self._sessions[key] = session
-        session.attach(page)
         return session
+
+    # --- the kitchen pages' turns (KW-6) ---------------------------------------------
+
+    def _kitchen_pass(self) -> None:
+        """Put each turn asked for to Mother, and end each one she has answered."""
+        now = self._clock()
+        for asked in self.kitchen_turns.take():
+            self._put_turn(asked, now)
+        for asked in self.kitchen_turns.running():
+            turn = asked.turn
+            if turn.over or asked.put_at is None:
+                continue
+            session = self._sessions.get(turn.device)
+            if session is None:
+                turn.failed(TURN_ENDED)
+                continue
+            if session.page is None:
+                # It has no page of the deck: the turn keeps its session alive.
+                session.gone_at = now
+            face = session.model.context
+            agent = getattr(session.model.experience, "agent", None)
+            answered = len(face.narrative) > asked.said
+            stage = getattr(agent, "stage", "")
+            messages = getattr(agent, "messages", [])
+            # Her last word of this turn was a call for tools, and she has stopped.
+            stopped = len(messages) > asked.messages and bool(
+                getattr(messages[-1], "tool_calls", ())
+            )
+            if answered and stage in ("listening", "done"):
+                # Mother has answered: her narrative is the turn's summary.
+                # The kitchen tools reported each slot as they wrote it.
+                turn.done(face.narrative[-1])
+            elif stopped and stage == "listening":
+                # She stopped without an answer: the rounds ran out, or a
+                # tool could not be run. What was written stays written.
+                turn.failed(_last_trouble(face, TURN_ENDED))
+            elif not session.model.running:
+                turn.failed(
+                    face.narrative[-1] if answered else _last_trouble(face, TURN_ENDED)
+                )
+            elif now - asked.put_at >= KITCHEN_TURN_SECONDS:
+                turn.failed(TURN_TOO_LONG)
+            if turn.over:
+                face.seams.kitchen_turn = None
+                # What is said in the session after the turn is voice again (KA-13).
+                face.seams.kitchen_asker = session.asker()
+
+    def _put_turn(self, asked: _Asked, now: float) -> None:
+        turn = asked.turn
+        device = self.config.device(turn.device)
+        if device is None:
+            turn.failed(NOT_LISTED)
+            return
+        session = self._session_of(device)
+        if session.page is None:
+            session.gone_at = now
+        start = asked.start_date.isoformat()
+        if turn.kind == TURN_PLAN:
+            text = PLAN_TEXT.format(start=start)
+        elif asked.on is not None:
+            text = ASK_DATE_TEXT.format(
+                date=asked.on.isoformat(), start=start, text=asked.text
+            )
+        else:
+            text = ASK_TEXT.format(start=start, text=asked.text)
+        face = session.model.context
+        watch = face.seams.watch
+        if turn.kind == TURN_PLAN and (watch is None or not watch.ready("chat")):
+            # Planning needs the tools, and the tools need the inference
+            # server: no model is asked while it is away (KA-2).
+            turn.started()
+            turn.failed(KITCHEN_AWAY)
+            return
+        face.seams.kitchen_turn = turn
+        # The turn's writes are the page's: its face, its person, its device (KA-13).
+        face.seams.kitchen_asker = Asker(asked.source, asked.person, turn.device)
+        asked.said = len(face.narrative) if session.model.running else 0
+        agent = getattr(session.model.experience, "agent", None)
+        running = session.model.running
+        asked.messages = len(getattr(agent, "messages", ())) if running else 0
+        asked.put_at = now
+        session.kitchen_say(text)
+        turn.started()
 
     # --- each pass ------------------------------------------------------------------
 
@@ -602,6 +831,7 @@ class Sessions:
             except queue.Empty:
                 break
             self.connect(page, device)
+        self._kitchen_pass()
         now = self._clock()
         for key, session in list(self._sessions.items()):
             session.tick()

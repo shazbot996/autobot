@@ -14,6 +14,12 @@ from autobot.config import (
     DEFAULT_LISTS_PREFIX,
     DEFAULT_SKILLS,
     DEFAULT_TOOLS,
+    KITCHEN_EFFORTS,
+    KITCHEN_LEVELS,
+    KITCHEN_RECIPE_SOURCES,
+    KITCHEN_SLOT_KINDS,
+    KITCHEN_TOOL_ENTRIES,
+    KITCHEN_TOOLS,
     LISTS_TOOLS,
     SKILL_LISTS,
     SKILL_SETTINGS,
@@ -128,6 +134,8 @@ def test_five_tools_and_one_skill_load_as_they_are_written() -> None:
             parameters=(required("list"), required("item")),
             skill="lists",
         ),
+        # Then the default of every tool the file left out: the kitchen's ten.
+        *KITCHEN_TOOL_ENTRIES,
     )
     assert all(entry.settings == {} for entry in config.tools)
     assert config.skills == (
@@ -160,8 +168,16 @@ def test_a_file_without_tools_or_skills_gets_the_defaults() -> None:
 
     assert config.tools == DEFAULT_TOOLS
     assert config.skills == DEFAULT_SKILLS
-    assert tuple(entry.name for entry in config.tools) == LISTS_TOOLS
-    assert all(entry.skill == SKILL_LISTS for entry in config.tools)
+    assert tuple(entry.name for entry in config.tools) == (
+        *LISTS_TOOLS,
+        *KITCHEN_TOOLS,
+    )
+    # The list tools share the lists skill's settings; a kitchen tool names
+    # no skill, for the kitchen store is on this machine (KA-3).
+    assert all(
+        entry.skill == (SKILL_LISTS if entry.name in LISTS_TOOLS else "")
+        for entry in config.tools
+    )
     assert config.skill(SKILL_LISTS) == SkillConfig(
         name="lists",
         bucket="",
@@ -172,13 +188,14 @@ def test_a_file_without_tools_or_skills_gets_the_defaults() -> None:
     assert (DEFAULT_LISTS_PREFIX, DEFAULT_LISTS_DAILY_LIMIT) == ("lists/", 500)
     assert DEFAULT_LISTS_MINUTE_LIMIT == 30
     # Mother's default tools are all in the default catalogue.
-    assert config.agent(AGENT_MOTHER).tools == LISTS_TOOLS
+    assert config.agent(AGENT_MOTHER).tools == (*LISTS_TOOLS, *KITCHEN_TOOLS)
 
 
 def test_the_default_tools_take_the_arguments_of_the_five_operations() -> None:
+    lists = [entry for entry in DEFAULT_TOOLS if entry.name in LISTS_TOOLS]
     slots = {
         entry.name: [parameter.name for parameter in entry.parameters]
-        for entry in DEFAULT_TOOLS
+        for entry in lists
     }
     assert slots == {
         "list_lists": [],
@@ -187,7 +204,7 @@ def test_the_default_tools_take_the_arguments_of_the_five_operations() -> None:
         "remove_item": ["list", "item"],
         "read_list": ["list"],
     }
-    for entry in DEFAULT_TOOLS:
+    for entry in lists:
         assert entry.description, entry.name
         assert all(
             parameter == required(parameter.name) for parameter in entry.parameters
@@ -212,6 +229,7 @@ def test_a_file_that_defines_one_tool_keeps_the_defaults_of_the_others() -> None
         "create_list",
         "remove_item",
         "read_list",
+        *KITCHEN_TOOLS,
     ]
     assert config.tools[1:] == tuple(
         entry for entry in DEFAULT_TOOLS if entry.name != "add_item"
@@ -276,11 +294,14 @@ def test_a_skill_bucket_is_accepted_when_gcp_lists_it() -> None:
 # --- the committed file -------------------------------------------------------
 
 
-def test_the_committed_config_defines_the_five_tools_and_the_lists_skill() -> None:
+def test_the_committed_config_defines_the_fifteen_tools_and_the_lists_skill() -> None:
     config = load_config(repo_root() / "config" / "autobot.toml")
 
     assert config.tools == DEFAULT_TOOLS
-    assert tuple(entry.name for entry in config.tools) == LISTS_TOOLS
+    assert tuple(entry.name for entry in config.tools) == (
+        *LISTS_TOOLS,
+        *KITCHEN_TOOLS,
+    )
     lists = config.skill(SKILL_LISTS)
     assert config.skills == (lists,)
     # No bucket until the decision that the lists may live there is recorded.
@@ -300,6 +321,7 @@ def test_the_committed_config_gives_mother_the_tools_and_the_lists_agent_its_ski
         "add_item",
         "remove_item",
         "read_list",
+        *KITCHEN_TOOLS,
     )
     agent = config.agent(AGENT_LISTS)
     assert agent.name == "lists"
@@ -463,3 +485,77 @@ def test_a_tool_whose_skill_the_file_names_is_checked_against_that_file() -> Non
     )
     assert config.tool("add_item").skill == "lists"
     assert config.skill(config.tool("add_item").skill).prefix == "notes/"
+
+
+# --- the kitchen's ten (KA-3) -------------------------------------------------
+
+
+def test_the_kitchen_tools_take_the_arguments_of_ka_3() -> None:
+    slots = {
+        entry.name: [
+            parameter.name + ("*" if parameter.required else "")
+            for parameter in entry.parameters
+        ]
+        for entry in KITCHEN_TOOL_ENTRIES
+    }
+    assert slots == {
+        "get_week_context": ["week"],
+        "search_recipes": ["cuisine", "effort", "source", "text"],
+        "propose_alternatives": ["date*", "n"],
+        "set_slot": ["date*", "kind*", "recipe", "rationale", "servings"],
+        "swap_slots": ["date_a*", "date_b*"],
+        "add_experiment_recipe": [
+            "name*",
+            "cuisine_tags*",
+            "effort*",
+            "servings_base*",
+            "ingredients*",
+            "steps*",
+            "trigger_tags",
+        ],
+        "add_extra_item": ["text*", "is_produce"],
+        "set_pantry_level": ["ingredient*", "level*"],
+        "pantry_query": ["ingredient"],
+        "explain_plan": ["week"],
+    }
+    assert tuple(slots) == KITCHEN_TOOLS
+    assert all(entry.description and not entry.skill for entry in KITCHEN_TOOL_ENTRIES)
+    by_name = {entry.name: entry for entry in KITCHEN_TOOL_ENTRIES}
+    types = {
+        (entry.name, parameter.name): parameter.type
+        for entry in KITCHEN_TOOL_ENTRIES
+        for parameter in entry.parameters
+        if parameter.type != "string"
+    }
+    assert types == {
+        ("propose_alternatives", "n"): "integer",
+        ("set_slot", "servings"): "integer",
+        ("add_experiment_recipe", "servings_base"): "integer",
+        ("add_extra_item", "is_produce"): "boolean",
+    }
+    assert by_name["set_slot"].parameters[1].values == KITCHEN_SLOT_KINDS
+    assert by_name["set_pantry_level"].parameters[1].values == KITCHEN_LEVELS
+
+
+def test_the_allowed_values_are_the_kitchen_stores_own() -> None:
+    from autobot.kitchen import models
+
+    assert KITCHEN_EFFORTS == models.EFFORTS
+    assert KITCHEN_RECIPE_SOURCES == models.RECIPE_SOURCES
+    assert KITCHEN_SLOT_KINDS == models.SLOT_KINDS
+    assert KITCHEN_LEVELS == models.LEVELS
+
+
+def test_a_level_outside_the_six_is_refused_naming_them() -> None:
+    from autobot.agents.tools.registry import ToolError, check_arguments
+
+    entry = parse_config(data()).tool("set_pantry_level")
+    assert check_arguments(entry, {"ingredient": "cumin", "level": "low"}) == {
+        "ingredient": "cumin",
+        "level": "low",
+    }
+    with pytest.raises(ToolError) as refused:
+        check_arguments(entry, {"ingredient": "cumin", "level": "some"})
+    assert str(refused.value) == (
+        "level must be one of: out, low, 1/4, half, 3/4, full"
+    )

@@ -27,6 +27,8 @@ from autobot_server.contract import (
 )
 from autobot_server.eval import (
     NO_TOOL,
+    NONEMPTY,
+    PLAN_GROUP,
     TOOL_CALL_SYSTEM,
     TOOL_CALLS,
     EvalError,
@@ -77,6 +79,19 @@ LIST_TOOLS = (
     ),
 )
 BY_NAME = {tool.name: tool for tool in LIST_TOOLS}
+# The ten tools of the kitchen skill, in the catalogue's order (KA-3).
+KITCHEN_TOOLS = (
+    "get_week_context",
+    "search_recipes",
+    "propose_alternatives",
+    "set_slot",
+    "swap_slots",
+    "add_experiment_recipe",
+    "add_extra_item",
+    "set_pantry_level",
+    "pantry_query",
+    "explain_plan",
+)
 
 
 class Ticking(FakeClock):
@@ -101,7 +116,14 @@ def perfect(case: ToolCase) -> Answer:
     """What a model that follows the label answers."""
     if case.tool == NO_TOOL:
         return Answer(content="Which list would you like?")
-    return calls(case.tool, **case.arguments)
+    # A label that stands for any text is answered with some.
+    return calls(
+        case.tool,
+        **{
+            name: "because it is quick" if value == NONEMPTY else value
+            for name, value in case.arguments.items()
+        },
+    )
 
 
 def case(said: str, tool: str = NO_TOOL, /, **arguments: object) -> ToolCase:
@@ -460,24 +482,118 @@ def committed() -> list[ToolCase]:
     return load_tool_cases(checkout_root() / TOOL_CALLS)
 
 
-def test_the_committed_set_offers_the_five_tools_in_every_case() -> None:
-    cases = committed()
-    assert 25 <= len(cases) <= 40
-    for each in cases:
-        assert each.tools == LIST_TOOLS, each.text
+def lists_cases() -> list[ToolCase]:
+    """The cases of the lists skill: the five list tools are all they offer."""
+    return [each for each in committed() if each.tools == LIST_TOOLS]
+
+
+def kitchen_cases() -> list[ToolCase]:
+    """The cases of the kitchen skill: they offer Mother's fifteen tools (KA-18)."""
+    return [each for each in committed() if each.tools != LIST_TOOLS]
+
+
+def test_the_committed_set_offers_five_tools_or_mothers_fifteen() -> None:
+    assert 25 <= len(lists_cases()) <= 40
+    kitchen = kitchen_cases()
+    assert 14 <= len(kitchen) <= 30
+    for each in kitchen:
+        # As her request carries them: the list tools, then the kitchen's ten.
+        assert each.tools[:5] == LIST_TOOLS, each.text
+        assert [tool.name for tool in each.tools[5:]] == list(KITCHEN_TOOLS), each.text
 
 
 def test_every_label_of_the_committed_set_is_one_the_tools_allow() -> None:
     for each in committed():
-        assert each.tool in (*BY_NAME, NO_TOOL), each.text
-        if each.tool == NO_TOOL:
-            assert each.arguments == {}, each.text
-        else:
-            assert argument_error(BY_NAME[each.tool], each.arguments) == "", each.text
+        by_name = {tool.name: tool for tool in each.tools}
+        for tool, arguments in each.accepted:
+            assert tool in (*by_name, NO_TOOL), each.text
+            if tool == NO_TOOL:
+                assert arguments == {}, each.text
+                continue
+            given = {
+                name: "text" if value == NONEMPTY else value
+                for name, value in arguments.items()
+            }
+            assert argument_error(by_name[tool], given) == "", each.text
+
+
+def test_the_committed_set_covers_the_kitchen(tmp_path: Path) -> None:
+    cases = kitchen_cases()
+    expected = {each.tool for each in cases}
+    # The forms said to Mother, the planning chain, and the two that call nothing.
+    assert {
+        "explain_plan",
+        "set_pantry_level",
+        "pantry_query",
+        "add_extra_item",
+        "set_slot",
+        "get_week_context",
+        "propose_alternatives",
+        NO_TOOL,
+    } <= expected
+    assert sum(each.tool == NO_TOOL for each in cases) >= 3
+    # The planning turn: four steps, in the order of KA-12, each one round.
+    chain = [each for each in cases if each.group == PLAN_GROUP]
+    assert [each.tool for each in chain] == [
+        "get_week_context",
+        "propose_alternatives",
+        "set_slot",
+        "explain_plan",
+    ]
+    assert [len(each.messages) for each in chain] == [1, 3, 5, 7]
+    assert all(each.text == "plan my week" for each in chain)
+    assert chain[2].arguments["kind"] == "cook"
+    assert chain[2].arguments["rationale"] == NONEMPTY
+    assert all(not each.group for each in lists_cases())
+    # A refusal in the store's words is answered by another recipe; an
+    # uncertain ingredient by a question, and no tool.
+    refused = [
+        each
+        for each in cases
+        if each.messages[-1].role == ROLE_TOOL
+        and "must not eat" in each.messages[-1].content
+    ]
+    assert [each.tool for each in refused] == ["set_slot"]
+    assert refused[0].arguments["recipe"] not in refused[0].messages[-1].content
+    unsure = [
+        each
+        for each in cases
+        if "not sure which ingredient" in each.messages[-1].content
+    ]
+    assert [each.tool for each in unsure] == [NO_TOOL]
+
+
+def test_a_label_of_any_text_is_met_by_text_that_is_not_blank() -> None:
+    wanted = {"date": "2026-12-07", "kind": "cook", "rationale": NONEMPTY}
+    said = {"date": "2026-12-07", "kind": "cook"}
+    assert same_arguments(wanted, {**said, "rationale": "Tuesday is quick night"})
+    assert not same_arguments(wanted, {**said, "rationale": ""})
+    assert not same_arguments(wanted, {**said, "rationale": "  "})
+    assert not same_arguments(wanted, {**said, "rationale": 3})
+    assert not same_arguments(wanted, said)
+
+
+def test_the_planning_turn_is_reported_as_rounds_and_steps() -> None:
+    chain = [each for each in kitchen_cases() if each.group == PLAN_GROUP]
+    answers = [perfect(each) for each in chain]
+    # The third step answers in words: one round fewer, and one step wrong.
+    answers[2] = Answer(content="Stir-fry on Monday.")
+    data = run(FakeRuntime(*BEFORE, *answers), chain)
+    assert data["tool_calls"]["groups"] == {
+        PLAN_GROUP: {"cases": 4, "right": 3, "rounds": 3}
+    }
+    assert summary_lines(data)[-1] == "planning turn: 3 rounds, 3 of 4 steps right"
+    # A set with no chain has no such line.
+    assert (
+        run(FakeRuntime(*BEFORE, *(perfect(each) for each in CASES)), CASES)[
+            "tool_calls"
+        ]["groups"]
+        == {}
+    )
 
 
 def test_the_committed_set_covers_the_lists_workflow() -> None:
-    cases = committed()
+    cases = lists_cases()
     # Every tool, and none, is expected often enough to mean something.
     for label in (*BY_NAME, NO_TOOL):
         assert sum(each.tool == label for each in cases) >= 3, label
@@ -515,7 +631,8 @@ def test_the_committed_set_is_typed_conversations_that_end_before_the_model() ->
         assert each.messages not in [other.messages for other in cases[:number]]
     # Text only: no audio, and no path to any (TS-5).
     for line in (checkout_root() / TOOL_CALLS).read_text(encoding="utf-8").splitlines():
-        assert set(json.loads(line)) == {"messages", "tools", "expect"}
+        assert {"messages", "tools", "expect"} <= set(json.loads(line))
+        assert set(json.loads(line)) <= {"messages", "tools", "expect", "group"}
         assert ".wav" not in line
 
 
@@ -525,6 +642,8 @@ def test_a_perfect_model_scores_one_on_the_committed_set() -> None:
     part = run(runtime, cases)["tool_calls"]
     assert (part["right_tool"], part["right_arguments"]) == (1.0, 1.0)
     assert part["argument_validity"] == 1.0
+    # The planning turn of a model that follows the labels is four rounds (KA-18).
+    assert part["groups"] == {PLAN_GROUP: {"cases": 4, "right": 4, "rounds": 4}}
 
 
 # --- the loader ---------------------------------------------------------------------
@@ -541,6 +660,22 @@ TURN = '[{"role": "user", "content": "x"}]'
         (
             '{"messages": [], "tools": ' + TOOLS_JSON + ', "expect": {"tool": "none"}}',
             "has no messages",
+        ),
+        (
+            '{"messages": '
+            + TURN
+            + ', "tools": '
+            + TOOLS_JSON
+            + ', "expect": {"tool": "none"}, "group": 3}',
+            "group is not a name",
+        ),
+        (
+            '{"messages": '
+            + TURN
+            + ', "tools": '
+            + TOOLS_JSON
+            + ', "expect": {"tool": "none"}, "note": "x"}',
+            "must hold messages, tools and expect, only",
         ),
         (
             '{"messages": ' + TURN + ', "tools": [], "expect": {"tool": "none"}}',

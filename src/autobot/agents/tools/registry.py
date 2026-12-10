@@ -18,6 +18,7 @@ Nothing here listens for anything: a tool is called in the face's own process
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from autobot.config import (
+    KITCHEN_TOOLS,
     SKILL_LISTS,
     TOOL_ADD_ITEM,
     TOOL_CREATE_LIST,
@@ -40,8 +42,11 @@ from autobot.config import (
 if TYPE_CHECKING:
     from autobot.agents.lists_skill import ListsSkill
     from autobot.agents.lists_store import ListStore
+    from autobot.agents.response import Content
     from autobot.gcp.client import GoogleCloud
+    from autobot.kitchen.models import Asker
     from autobot.kitchen.store import KitchenStore
+    from autobot.tui.face import Seams
 
 # A tool's runner: the call's arguments in, the result as text out.
 type ToolRunner = Callable[[Mapping[str, Any]], str]
@@ -64,6 +69,12 @@ class ToolContext:
     `kitchen` and `lists_store` are given by the tests; left None, the
     kitchen is the store under `data/kitchen/` and the lists are the
     skill's bucket, reached when a list is first used.
+
+    A runner takes only its arguments, so what a tool knows of the session
+    that called it comes through `for_session`: a view of the one context
+    whose `asker` says who is asking (KA-13) and whose `turn` is the kitchen
+    page's turn the session runs, if it runs one (KW-6). Both are read at
+    each call.
     """
 
     config: Config
@@ -72,14 +83,54 @@ class ToolContext:
     connect: Callable[[Config, Path], GoogleCloud] | None = None
     kitchen: Callable[[], KitchenStore] | None = None
     lists_store: ListStore | None = None
+    # The clock the kitchen's journal and its week are read on; the wall
+    # clock when none is given.
+    kitchen_clock: Callable[[], datetime] | None = None
+    # The session's tag and its kitchen turn; None on a context with no session.
+    asker: Callable[[], Asker | None] | None = None
+    turn: Callable[[], Any] | None = None
     _lists: ListsSkill | None = field(default=None, repr=False)
+    _whole: ToolContext | None = field(default=None, repr=False)
+
+    def for_session(
+        self, asker: Callable[[], Asker | None], turn: Callable[[], Any]
+    ) -> ToolContext:
+        """One session's view: the same stores and the one lists skill, with its tag."""
+        return dataclasses.replace(
+            self, asker=asker, turn=turn, _whole=self._whole or self
+        )
+
+    def session_asker(self) -> Asker | None:
+        """Who is asking, as the session says; None where there is no session."""
+        return self.asker() if self.asker is not None else None
+
+    def session_turn(self) -> Any:
+        """The kitchen page's turn the session runs; None when it runs none."""
+        return self.turn() if self.turn is not None else None
+
+    def kitchen_store(self) -> KitchenStore:
+        """The kitchen store every door of this process writes through."""
+        return (self.kitchen or self._kitchen)()
+
+    def kitchen_now(self) -> datetime:
+        """The kitchen's clock, aware."""
+        if self.kitchen_clock is not None:
+            return self.kitchen_clock().astimezone()
+        return self.now()
 
     def now(self) -> datetime:
         """The wall clock, aware: a clock that gives no zone is this machine's."""
         return self.wall_clock().astimezone()
 
     def lists(self) -> ListsSkill:
-        """The one lists skill of this process, made when first asked for."""
+        """The one lists skill of this process, made when first asked for.
+
+        A session's view gives the same skill, asked by the session (KA-13).
+        """
+        if self._whole is not None:
+            skill = self._whole.lists()
+            asker = self.session_asker()
+            return skill if asker is None else skill.as_asker(asker)
         if self._lists is None:
             from autobot.agents.lists_skill import CALLS_FILE, ListsSkill
             from autobot.agents.weather_api import RateControl
@@ -139,6 +190,9 @@ class BuiltTool:
     sends_requests: bool
     # Makes the runner; it imports the tool's module when first called.
     factory: Callable[[ToolContext], ToolRunner]
+    # What a result of the tool shows beside the answer, built by code: one
+    # content item, or None for a result that shows nothing (KA-16).
+    content: Callable[[str], Content | None] | None = None
 
     def make(self, context: ToolContext) -> ToolRunner:
         return self.factory(context)
@@ -162,6 +216,54 @@ _LISTS_ABOUT = (
     "on this machine. The skill counts its calls to Cloud Storage against "
     "its two limits before a call goes out."
 )
+
+
+def _kitchen_tool(name: str) -> Callable[[ToolContext], ToolRunner]:
+    def factory(context: ToolContext) -> ToolRunner:
+        from autobot.agents.tools.kitchen import make
+
+        return make(name, context)
+
+    return factory
+
+
+def _week_table(result: str) -> Content | None:
+    from autobot.agents.tools.kitchen import week_table
+
+    return week_table(result)
+
+
+_KITCHEN_ABOUT = (
+    "{does} It is one of the ten tools of the kitchen skill. It reaches the "
+    "kitchen store on this machine and nothing else: no request leaves the "
+    "NUC. A write goes through one operation of the store, which makes every "
+    "check and journals who asked."
+)
+_KITCHEN_DOES: Mapping[str, str] = {
+    "get_week_context": (
+        "Gives a week's goals, who eats each night, the slots, the people's "
+        "restrictions and dislikes, the pantry items below target and recent "
+        "ratings, as one JSON object held to a quarter of the model's context; "
+        "it makes the week when there is none."
+    ),
+    "search_recipes": "Finds up to ten recipes by cuisine, effort, source or name.",
+    "propose_alternatives": (
+        "Gives up to five recipes for a night, best first, leaving out what "
+        "anyone eating must not eat."
+    ),
+    "set_slot": "Writes one night's dinner, with its rationale.",
+    "swap_slots": "Exchanges two nights of a week.",
+    "add_experiment_recipe": "Adds a new recipe to the library as an experiment.",
+    "add_extra_item": "Adds an item to the current week's shopping list.",
+    "set_pantry_level": "Records what the pantry holds of an ingredient now.",
+    "pantry_query": (
+        "Says what the pantry was last said to hold of an ingredient and how "
+        "old that is, or everything below its target."
+    ),
+    "explain_plan": "Gives the week as planned, night by night, with who eats.",
+}
+# The tools whose result is also shown as the week's table (KA-16).
+_WEEK_TABLE_TOOLS = ("get_week_context", "explain_plan")
 
 
 def _by_name(*tools: BuiltTool) -> Mapping[str, BuiltTool]:
@@ -206,6 +308,16 @@ TOOLS: Mapping[str, BuiltTool] = _by_name(
         sends_requests=True,
         factory=_lists_tool(TOOL_READ_LIST),
     ),
+    *(
+        BuiltTool(
+            name,
+            _KITCHEN_ABOUT.format(does=_KITCHEN_DOES[name]),
+            sends_requests=False,
+            factory=_kitchen_tool(name),
+            content=_week_table if name in _WEEK_TABLE_TOOLS else None,
+        )
+        for name in KITCHEN_TOOLS
+    ),
 )
 
 
@@ -220,6 +332,30 @@ def build_tools(config: Config, context: ToolContext) -> dict[str, ToolRunner]:
     """The runner of every catalogue entry, by name, for `Seams.tools`."""
     check_catalogue(config)
     return {entry.name: TOOLS[entry.name].make(context) for entry in config.tools}
+
+
+def give_tools(seams: Seams, config: Config, context: ToolContext) -> None:
+    """Fill a session's seams from the catalogue: its tools, and what they stand on.
+
+    The tools are made on the session's own view of `context`, which reads
+    the session's tag and its kitchen turn from the seams at each call
+    (KA-13, KW-6).
+    """
+    view = context.for_session(lambda: seams.kitchen_asker, lambda: seams.kitchen_turn)
+    seams.tools = build_tools(config, view)
+    seams.tool_content = build_content(config)
+    seams.lists = context.lists
+    seams.kitchen = context.kitchen_store
+
+
+def build_content(config: Config) -> dict[str, Callable[[str], Content | None]]:
+    """What builds the content of each catalogue tool that shows any, for `Seams.tool_content`."""
+    found: dict[str, Callable[[str], Content | None]] = {}
+    for entry in config.tools:
+        built = TOOLS.get(entry.name)
+        if built is not None and built.content is not None:
+            found[entry.name] = built.content
+    return found
 
 
 # --- arguments -------------------------------------------------------------------------

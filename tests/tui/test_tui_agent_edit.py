@@ -77,7 +77,7 @@ def test_the_selection_walks_from_the_root_along_the_agents_and_back() -> None:
     walked = [selection.current.name]
     selection.down()
     walked.append(selection.current.name)
-    for _ in range(6):
+    for _ in range(7):
         selection.right()
         walked.append(selection.current.name)
     selection.up()
@@ -90,6 +90,7 @@ def test_the_selection_walks_from_the_root_along_the_agents_and_back() -> None:
         "camera",
         "introduce",
         "lists",
+        "kitchen",
         "echo",
         "autobot",
     ]

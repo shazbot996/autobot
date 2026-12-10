@@ -13,9 +13,19 @@ two notes played in its own order:
 - `heard`, something was taken: the first note alone. It plays when a
   command is handed to an agent and when a reflex acts.
 
-Over time the owner learns the open and the close as a pair. Another skill
-can be branded later with notes of its own: a verb is played with whatever
-pair it is given (`sequence`), and `[tones] notes` is autobot's own pair.
+Over time the owner learns the open and the close as a pair. A verb is
+played with whatever pair it is given (`sequence`), and `[tones] notes` is
+autobot's own pair.
+
+**Mother's verbs.** Mother has four verbs of her own (TT-13), played on her
+own pair in her own sound, `[tones.mother]`:
+
+- `caught`, a stretch of what the owner said landed in her turn: A alone.
+  Played reversed in time (`render(..., reverse=True)`) it says a stretch
+  was dropped; that is the same verb backwards, not a fifth one.
+- `taken`, the turn was sent to her chain: A then B.
+- `waiting`, she is waiting on the owner while composing: B alone.
+- `fallback`, her answer comes from her Gemini fallback: B, A, A.
 
 **The sound.** `[tones] sound` is the timbre every note is played in, one
 of `SOUNDS`, like a ring tone: changing it changes every verb at once and
@@ -49,11 +59,25 @@ VERB_OPEN = "open"
 VERB_CLOSE = "close"
 VERB_HEARD = "heard"
 VERBS = (VERB_OPEN, VERB_CLOSE, VERB_HEARD)
+# Mother's verbs (TT-13), played from `[tones.mother]`.
+VERB_CAUGHT = "caught"
+VERB_TAKEN = "taken"
+VERB_WAITING = "waiting"
+VERB_FALLBACK = "fallback"
+MOTHER_VERBS = (VERB_CAUGHT, VERB_TAKEN, VERB_WAITING, VERB_FALLBACK)
+# Every verb there is: the names are disjoint, so a verb names its family.
+ALL_VERBS = (*VERBS, *MOTHER_VERBS)
 # What each verb is for, as the Tones screen says it.
 VERB_USES: Mapping[str, str] = {
     VERB_OPEN: "the wake: a session opens",
     VERB_CLOSE: "a session ends",
     VERB_HEARD: "a command is handed on, or a reflex acts",
+}
+MOTHER_VERB_USES: Mapping[str, str] = {
+    VERB_CAUGHT: "a stretch you said landed in her turn",
+    VERB_TAKEN: "your turn was sent to her",
+    VERB_WAITING: "she is waiting on you, composing",
+    VERB_FALLBACK: "her answer comes from Gemini",
 }
 
 # The rate every tone is rendered at.
@@ -137,7 +161,7 @@ class Sound:
     crush_hold: int = 1
 
 
-# The ten sounds, in the order the Tones screen lists them. All are
+# The eleven sounds, in the order the Tones screen lists them. All are
 # synthetic and brief: the longest note is an eighth of a second.
 SOUNDS: Mapping[str, Sound] = {
     "blip": Sound(
@@ -219,6 +243,13 @@ SOUNDS: Mapping[str, Sound] = {
         decay=0.04,
         ring=2.37,
     ),
+    "sine": Sound(
+        "Sine: a plain, soft, pure tone",
+        "sine",
+        length=0.07,
+        decay=0.03,
+        attack=0.004,
+    ),
 }
 
 
@@ -256,8 +287,9 @@ def frequency(note: str) -> float:
 def sequence(verb: str, notes: Sequence[str]) -> tuple[str, ...]:
     """The notes `verb` plays, in order, from the pair `notes` (A, B).
 
-    `open` is A B, `close` is B A and `heard` is A. ValueError for any
-    other verb, or for a pair that is not two notes.
+    `open` is A B, `close` is B A and `heard` is A; of Mother's, `caught`
+    is A, `taken` A B, `waiting` B and `fallback` B A A (TT-13). ValueError
+    for any other verb, or for a pair that is not two notes.
     """
     if len(notes) != 2:
         raise ValueError("a tone's notes are a pair: two notes")
@@ -266,9 +298,15 @@ def sequence(verb: str, notes: Sequence[str]) -> tuple[str, ...]:
         return (first, second)
     if verb == VERB_CLOSE:
         return (second, first)
-    if verb == VERB_HEARD:
+    if verb in (VERB_HEARD, VERB_CAUGHT):
         return (first,)
-    raise ValueError(f"{verb!r} is not a verb: one of {', '.join(VERBS)}")
+    if verb == VERB_TAKEN:
+        return (first, second)
+    if verb == VERB_WAITING:
+        return (second,)
+    if verb == VERB_FALLBACK:
+        return (second, first, first)
+    raise ValueError(f"{verb!r} is not a verb: one of {', '.join(ALL_VERBS)}")
 
 
 def _harmonics(wave: str, limit: int) -> list[tuple[int, float]]:
@@ -354,28 +392,34 @@ def render(
     *,
     volume: float = DEFAULT_VOLUME,
     rate: int = SAMPLE_RATE,
+    reverse: bool = False,
 ) -> npt.NDArray[np.int16]:
     """The verb `verb` played on `notes` in `sound`: mono int16 samples at `rate`.
 
     The notes start `NOTE_GAP_SECONDS` apart, each a short blip. The
-    loudest sample is `volume` of full scale. ValueError for an unknown
-    sound, verb or note.
+    loudest sample is `volume` of full scale; a `volume` of 0 is silence of
+    the tone's length (TT-17). With `reverse` the notes are flipped in time
+    before the closing silence is added: the same notes with their
+    envelopes backwards (TT-13). ValueError for an unknown sound, verb or
+    note.
     """
     import numpy as np
 
     if sound not in SOUNDS:
         raise ValueError(f"{sound!r} is not a sound: one of {', '.join(SOUNDS)}")
-    if not 0.0 < volume <= 1.0:
-        raise ValueError("a tone's volume is above 0 and at most 1")
+    if not 0.0 <= volume <= 1.0:
+        raise ValueError("a tone's volume is from 0 to 1")
     timbre = SOUNDS[sound]
     played = sequence(verb, notes)
     gap = int(NOTE_GAP_SECONDS * rate)
     length = int(timbre.length * rate)
-    total = gap * (len(played) - 1) + length + int(TAIL_SECONDS * rate)
-    mix = np.zeros(total)
+    sounding = gap * (len(played) - 1) + length
+    mix = np.zeros(sounding + int(TAIL_SECONDS * rate))
     for index, note in enumerate(played):
         start = index * gap
         mix[start : start + length] += _note(timbre, frequency(note), rate)
+    if reverse:
+        mix[:sounding] = mix[:sounding][::-1].copy()
     peak = float(np.max(np.abs(mix)))
     if peak > 0:
         mix *= volume / peak

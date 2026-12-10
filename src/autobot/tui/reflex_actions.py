@@ -59,6 +59,29 @@ between two of its lines. Its length is added to the session's clock, so
 every window of the session is lengthened by it. It is never added to the
 conversation, and it asks neither the server nor the cloud.
 
+**The session verbs** (TT-8): `submit`, `hold`, `drop_last`, `read_back`,
+`compose` and `quick` act on the running session as buttons act on a form.
+Each is handed to the running experience's method of that name; the router
+hands it on to the running agent, and only Mother has them. Where the
+session takes the verb, nothing is hushed and no heard tone plays: Mother's
+own tone, or her voice, says it. Where it does not (another agent runs,
+there is no session, or she has nothing to act on), the face shows "nothing
+to submit" and plays the heard tone. `read_back` is a side task: it changes
+nothing. The others are controls: `submit` gives the row *taken* and the
+rest the row *changed*, timed once the session has changed and its tone has
+started (TT-12).
+
+**The mode reflexes.** `compose` ("long question") and `quick` ("short
+question") are two of the session verbs, and also set the face's standing
+listening mode (`FaceContext.listening_mode`), which every later turn of
+Mother's starts in, with or without a session running: the owner says
+"autobot, long question" once and she gathers until told from then on,
+"autobot, short question" and a pause takes the turn again. The detail
+shows `listening mode: composing`. Where Mother runs she changes at once,
+as above; where she does not, the heard tone says the setting changed. The
+mode holds until the daemon restarts with `[timing] listening_mode`, which
+the Reflexes and timing screen edits.
+
 A reflex whose action the face does not have is one detail line.
 A reflex whose skill is disabled (FS-16), whether on the context or by the
 running experience's `disabled_skills`, is one detail line too: its turn is
@@ -87,11 +110,21 @@ from typing import TYPE_CHECKING
 
 from autobot.config import (
     AGENT_MOTHER,
+    LISTENING_MODE_COMPOSING,
+    LISTENING_MODE_QUICK,
+    MODE_REFLEX_ACTIONS,
     REFLEX_CANCEL,
+    REFLEX_COMPOSE,
+    REFLEX_DROP_LAST,
+    REFLEX_HOLD,
     REFLEX_PROGRESS,
+    REFLEX_QUICK,
     REFLEX_QUIET,
+    REFLEX_READ_BACK,
     REFLEX_REPEAT,
     REFLEX_SERVER,
+    REFLEX_SUBMIT,
+    SESSION_REFLEX_ACTIONS,
     ReflexConfig,
 )
 from autobot.routing import normalise
@@ -103,6 +136,7 @@ from autobot.tui.server_state import describe
 
 if TYPE_CHECKING:
     from autobot.agents.speech import Speaker
+    from autobot.tui.chime import Chime
 
 # What the summary shows after a `cancel`: shown, never spoken (EC-10).
 CANCELLED = "Cancelled."
@@ -115,6 +149,26 @@ NOTHING_RUNNING = "Nothing is running."
 SOMETHING_RUNNING = "A session is running."
 NOTHING_TO_REPEAT = "There is nothing to repeat yet."
 SERVER_UNWATCHED = "server: not watched from here"
+# The detail line of a session verb the session did not take (TT-8), and the
+# verb as the owner would say it.
+NOTHING_TO = "nothing to {verb}"
+VERBS_SAID: Mapping[str, str] = {
+    REFLEX_SUBMIT: "submit",
+    REFLEX_HOLD: "hold",
+    REFLEX_DROP_LAST: "scratch",
+    REFLEX_READ_BACK: "read back",
+    REFLEX_COMPOSE: "compose",
+    REFLEX_QUICK: "quicken",
+}
+# The detail line of a mode reflex: the standing mode it set.
+LISTENING_MODE = "listening mode: {mode}"
+# The standing mode each mode reflex sets.
+MODE_SET: Mapping[str, str] = {
+    REFLEX_COMPOSE: LISTENING_MODE_COMPOSING,
+    REFLEX_QUICK: LISTENING_MODE_QUICK,
+}
+# How `check progress` says Mother is composing (TT-9).
+COMPOSING_LINE = "Mother is composing, {stretches}, for {seconds}, waiting on you."
 # How `check progress` puts a stage, when it is not the stage's own name.
 STAGE_WORDS: Mapping[str, str] = {
     "tools": "running a tool",
@@ -122,18 +176,26 @@ STAGE_WORDS: Mapping[str, str] = {
     "closing": "finishing",
 }
 # The stages said as they are named: "is thinking".
-STAGE_VERBS = ("listening", "thinking", "running")
+STAGE_VERBS = ("listening", "thinking", "running", "composing")
 
 # The rows of EC-16 the face measures, and their budgets in seconds.
 ROW_RECOGNISED = "recognised"
 ROW_SILENT = "silent"
 ROW_ENDED = "ended"
 ROW_SPOKEN = "spoken"
+# The rows of a session reflex (TT-12): the turn has left, the session's
+# state has changed, and (timed by Mother herself) the `caught` tone began.
+ROW_TAKEN = "taken"
+ROW_CHANGED = "changed"
+ROW_CAUGHT = "caught"
 BUDGETS: Mapping[str, float] = {
     ROW_RECOGNISED: 0.9,
     ROW_SILENT: 1.0,
     ROW_ENDED: 1.0,
     ROW_SPOKEN: 1.5,
+    ROW_TAKEN: 1.0,
+    ROW_CHANGED: 1.0,
+    ROW_CAUGHT: 0.5,
 }
 # How many timings, and how many reflex stretches, the face keeps.
 TIMINGS = 20
@@ -196,6 +258,12 @@ def progress_line(progress: Progress | None) -> str:
     if progress is None:
         return NOTHING_RUNNING
     stage = progress.stage
+    if progress.agent == AGENT_MOTHER and stage == "composing":
+        count = progress.stretches
+        return COMPOSING_LINE.format(
+            stretches=f"{count} stretch" if count == 1 else f"{count} stretches",
+            seconds=_seconds(progress.seconds),
+        )
     if not progress.agent and stage == "listening":
         doing = "is listening for a command"
     elif stage in STAGE_WORDS:
@@ -242,12 +310,15 @@ class Reflexes:
         self._stretches: deque[int] = deque(maxlen=STRETCHES)
         # The side tasks' answers whose start is timed: action, line, since.
         self._spoken: list[tuple[str, Speaker, float]] = []
+        # The session verbs whose tone's start is timed: action, row, tone, since.
+        self._chimed: list[tuple[str, str, Chime, float]] = []
         self._actions: Mapping[str, Callable[[FaceModel, float], None]] = {
             REFLEX_CANCEL: self._cancel,
             REFLEX_QUIET: self._quiet,
             REFLEX_PROGRESS: self._progress,
             REFLEX_REPEAT: self._repeat,
             REFLEX_SERVER: self._server,
+            **{action: self._session_verb(action) for action in SESSION_REFLEX_ACTIONS},
         }
 
     def is_reflex(self, stretch: int | None) -> bool:
@@ -288,12 +359,14 @@ class Reflexes:
     # --- each frame ---------------------------------------------------------------
 
     def tick(self, model: FaceModel) -> None:
-        """One frame: the side tasks' answers that have started to play are timed."""
+        """One frame: the answers and the tones that have started to play are timed."""
         self._time_spoken()
+        self._time_chimed()
 
     def drop(self, face: FaceContext) -> None:
         """The face closes: nothing more is timed."""
         self._spoken.clear()
+        self._chimed.clear()
 
     # --- the actions --------------------------------------------------------------
 
@@ -372,6 +445,72 @@ class Reflexes:
             elif not speaker.done:
                 waiting.append((action, speaker, since))
         self._spoken = waiting
+
+    # --- the session verbs (TT-8) -------------------------------------------------------
+
+    def _session_verb(self, action: str) -> Callable[[FaceModel, float], None]:
+        """What the session reflex `action` does: hand its verb to the session."""
+
+        def act(model: FaceModel, since: float) -> None:
+            face = model.context
+            experience = model.experience
+            method = getattr(experience, action, None)
+            if experience is not None and not callable(method):
+                reflex = next(
+                    (r for r in face.config.reflexes if r.action == action),
+                    ReflexConfig(phrase=action, action=action),
+                )
+                face.detail.append(
+                    NOT_BUILT.format(phrase=reflex.phrase, action=action)
+                )
+                return
+            last = face.chimes[-1] if face.chimes else None
+            takes_face = action in (REFLEX_READ_BACK, *MODE_REFLEX_ACTIONS)
+            if action in MODE_REFLEX_ACTIONS:
+                # The standing mode is set first, session or none.
+                face.listening_mode = MODE_SET[action]
+                face.detail.append(LISTENING_MODE.format(mode=face.listening_mode))
+            taken: object = False
+            if callable(method):
+                taken = method(face) if takes_face else method()
+            if not taken and action in MODE_REFLEX_ACTIONS:
+                # No Mother to change now: the heard tone says the setting did.
+                face.chime(VERB_HEARD)
+                self._time(action, ROW_CHANGED, face.clock() - since)
+                return
+            if not taken:
+                # Another agent runs, or none, or there is nothing to act on.
+                face.detail.append(NOTHING_TO.format(verb=VERBS_SAID[action]))
+                face.chime(VERB_HEARD)
+                return
+            if action == REFLEX_READ_BACK:
+                # A side task: timed when her answer starts, as the others' are.
+                from autobot.agents.speech import Speaker
+
+                if isinstance(taken, Speaker):
+                    self._spoken.append((action, taken, since))
+                    self._time_spoken()
+                return
+            row = ROW_TAKEN if action == REFLEX_SUBMIT else ROW_CHANGED
+            tone = face.chimes[-1] if face.chimes else None
+            if tone is not None and tone is not last and not tone.done:
+                # The state has changed; the row is its tone's start (TT-12).
+                self._chimed.append((action, row, tone, since))
+                self._time_chimed()
+            else:
+                self._time(action, row, face.clock() - since)
+
+        return act
+
+    def _time_chimed(self) -> None:
+        """The row of each session verb whose tone has started to play."""
+        waiting: list[tuple[str, str, Chime, float]] = []
+        for action, row, tone, since in self._chimed:
+            if tone.played_at is not None:
+                self._time(action, row, tone.played_at - since)
+            elif not tone.done:
+                waiting.append((action, row, tone, since))
+        self._chimed = waiting
 
     def _time(self, action: str, row: str, seconds: float) -> None:
         self.timings.append(Timing(action, row, max(0.0, seconds), BUDGETS[row]))

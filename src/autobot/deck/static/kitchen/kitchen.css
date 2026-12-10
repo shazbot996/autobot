@@ -1,0 +1,1395 @@
+/* The kitchen pages' one stylesheet: the planner on a phone and the display on
+   the Pixel Tablet. Every colour, face, size, corner and component here is the
+   kitchen's design record, theme parchment:
+   docs/design/active/the-kitchen-s-design-parchment-light-and-clear-DESIGN.md
+   One light theme, no dark mode. No colour is written outside :root: every
+   rule below it names a --k- token. Nothing is loaded from outside the NUC. */
+
+/* Typography: the two faces, served by the daemon with their OFL texts beside
+   them. Both files are variable in weight; swap, so a missing file degrades
+   the look and not the page. */
+@font-face {
+  font-family: "Fraunces";
+  src: url("/static/fonts/fraunces.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("/static/fonts/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Color System & Theme Tokens: the design's table, at its values. */
+  --k-paper: #f7f1e6;
+  --k-paper-deep: #efe6d6;
+  --k-paper-white: #fdfaf4;
+  --k-ink: #2b2620;
+  --k-ink-soft: #6b6157;
+  --k-rule: #d9cfbf;
+  --k-herb: #6f8f6b;
+  --k-herb-ink: #466345;
+  --k-herb-wash: #e4ebe0;
+  --k-apricot: #d9955f;
+  --k-apricot-wash: #f6e6d6;
+  --k-refusal: #9c3b2e;
+  --k-honey: #b9892f;
+  --k-mother: #0f9d6b;
+  --k-focus: #2b2620;
+  --k-shadow: rgba(43, 38, 32, 0.12);
+  /* Secondary button, disabled: --k-ink-soft at 60% opacity, so that the
+     label fades and the border is kept. */
+  --k-ink-disabled: rgba(107, 97, 87, 0.6);
+
+  /* Spacing: the 4px grid. Nothing is placed off the scale. */
+  --k-s1: 4px;
+  --k-s2: 8px;
+  --k-s3: 12px;
+  --k-s4: 16px;
+  --k-s6: 24px;
+  --k-s8: 32px;
+  --k-s12: 48px;
+
+  /* Corners. */
+  --k-radius: 10px;
+  --k-round: 999px;
+
+  /* Typography: the stacks. */
+  --k-serif: "Fraunces", "Iowan Old Style", Georgia, serif;
+  --k-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  /* Typography: the planner's steps (28/22/19/17/14). */
+  --k-t-title: 28px;
+  --k-l-title: 1.2;
+  --k-t-heading: 22px;
+  --k-l-heading: 1.25;
+  --k-t-lead: 19px;
+  --k-l-lead: 1.4;
+  --k-t-body: 17px;
+  --k-l-body: 1.5;
+  --k-t-small: 14px;
+  --k-l-small: 1.45;
+  --k-t-tonight: 28px;
+  --k-l-tonight: 1.2;
+  --k-t-timer: 28px;
+
+  /* Measures: the planner's (KW-11). */
+  --k-page-pad: var(--k-s4);
+  --k-control: 44px;
+  --k-control-primary: 48px;
+  --k-field-height: 48px;
+  --k-tile-height: 56px;
+  --k-check: 32px;
+  --k-bar-height: 56px;
+  --k-strip-height: 72px;
+  --k-thumb: 72px;
+}
+
+/* Typography and measures: the display's steps (64/48/32/28 and the 56px
+   timer) and its floors (KW-17): controls 64px, nothing under 28px. */
+body[data-surface="display"] {
+  --k-t-title: 48px;
+  --k-l-title: 1.15;
+  --k-t-heading: 48px;
+  --k-l-heading: 1.15;
+  --k-t-lead: 32px;
+  --k-l-lead: 1.4;
+  --k-t-body: 32px;
+  --k-l-body: 1.4;
+  --k-t-small: 28px;
+  --k-l-small: 1.35;
+  --k-t-tonight: 64px;
+  --k-l-tonight: 1.1;
+  --k-t-timer: 56px;
+
+  --k-page-pad: var(--k-s8);
+  --k-control: 64px;
+  --k-control-primary: 72px;
+  --k-field-height: 64px;
+  --k-tile-height: 64px;
+  --k-check: 56px;
+  --k-bar-height: 88px;
+}
+
+/* ---------------------------------------------------------------- the page */
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+/* The hidden attribute always wins over a component's own display. */
+[hidden] { display: none !important; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Parchment, not chrome: a flat sheet of paper, ink on it, corners 0. */
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--k-paper);
+  color: var(--k-ink);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+  letter-spacing: 0;
+  font-optical-sizing: auto;
+  overflow-wrap: break-word;
+}
+
+/* Display layout: one column the height of the screen; the application
+   scrolls inside it when a view is long, the timers strip and the bottom bar
+   stay beneath it. */
+body[data-surface="display"] {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+h1, h2, h3, h4, p, ul, ol, dl, dd, figure { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+
+button, input, select, textarea {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+
+button { touch-action: manipulation; }
+
+a { color: var(--k-herb-ink); }
+
+svg { flex: 0 0 auto; }
+
+/* Motion: 150ms ease on fill and border colour only. */
+button, a, input, select, textarea, label,
+.k-tile, .k-chip, .k-day-card, .k-card, .k-timer {
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+/* Focus: a 2px ring in the ink, 2px off the control, on every control. */
+:focus-visible {
+  outline: 2px solid var(--k-focus);
+  outline-offset: 2px;
+}
+
+/* Accessibility: a region read by a screen reader and not drawn (the timer
+   alert at zero). */
+.k-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ layout */
+
+/* Planner layout: one column, 16px at the edge (24px from 600px up), 560px
+   wide at most and centred. Display layout: 32px at the edge, no maximum. */
+.k-app {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s4);
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: var(--k-page-pad);
+}
+
+@media (min-width: 600px) {
+  body:not([data-surface="display"]) { --k-page-pad: var(--k-s6); }
+}
+
+body[data-surface="display"] .k-app {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-width: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+/* A screen: one column of a few large things, 16px apart. */
+.k-screen {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s4);
+  min-width: 0;
+}
+
+/* Screen header: the back link, then the screen's one title. */
+.k-header {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s3);
+  min-height: var(--k-control);
+}
+
+.k-header > .k-title { flex: 1 1 auto; min-width: 0; }
+
+.k-back {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--k-control);
+  min-height: var(--k-control);
+  padding: 0 var(--k-s2);
+  border: 0;
+  border-radius: var(--k-radius);
+  background: none;
+  color: var(--k-ink);
+  font-size: var(--k-t-body);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+/* Stack: things one above another; 16px apart, 12px inside a card. */
+.k-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s4);
+  min-width: 0;
+}
+
+.k-card .k-stack,
+.k-day-card .k-stack,
+.k-sheet .k-stack { gap: var(--k-s3); }
+
+/* Row: things side by side with the 12px that adjacent targets keep; wraps. */
+.k-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s3);
+  min-width: 0;
+}
+
+.k-row > .k-button,
+.k-row > .k-button-primary { flex: 1 1 auto; width: auto; }
+
+/* Card, on the paper: a hairline around it and air inside it, no shadow. */
+.k-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s3);
+  min-width: 0;
+  padding: var(--k-s4);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper);
+}
+
+/* A card that must stand off the page takes the deep paper. */
+.k-card[data-deep="true"] { background-color: var(--k-paper-deep); }
+
+body[data-surface="display"] .k-card { padding: var(--k-s6); gap: var(--k-s4); }
+
+/* -------------------------------------------------------------------- type */
+
+/* Title: one per screen, serif 500, sentence case. */
+.k-title {
+  font-family: var(--k-serif);
+  font-weight: 500;
+  font-size: var(--k-t-title);
+  line-height: var(--k-l-title);
+}
+
+/* Heading: a day card's day and date, a Setup section, a view's title. */
+.k-heading {
+  font-family: var(--k-serif);
+  font-weight: 500;
+  font-size: var(--k-t-heading);
+  line-height: var(--k-l-heading);
+}
+
+/* Lead: a day card's dish, a person's name; sans 600. */
+.k-lead {
+  font-family: var(--k-sans);
+  font-weight: 600;
+  font-size: var(--k-t-lead);
+  line-height: var(--k-l-lead);
+}
+
+/* Small: dates, pantry ages, captions. */
+.k-small {
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+/* Secondary text, in the soft ink. */
+.k-muted { color: var(--k-ink-soft); }
+
+/* The one warning that is not a refusal (a stale pantry observation). */
+.k-stale { color: var(--k-honey); }
+
+/* The only italics: a recipe's source line and an ingredient's (optional). */
+.k-source,
+.k-optional { font-style: italic; }
+
+/* Numbers that are compared or counted: tabular lining figures in the sans. */
+.k-num,
+.k-progress,
+.k-counts,
+.k-list-qty,
+.k-timer-time,
+.k-table td,
+input[type="number"] {
+  font-family: var(--k-sans);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* ----------------------------------------------------------------- buttons */
+
+/* Primary button: herb fill, light text, sans 600 at body size, 48px tall on
+   the planner and 72px on the display, full width, no border. One a screen. */
+.k-button-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--k-s2);
+  width: 100%;
+  min-height: var(--k-control-primary);
+  padding: var(--k-s2) var(--k-s4);
+  border: 0;
+  border-radius: var(--k-radius);
+  background-color: var(--k-herb);
+  color: var(--k-paper-white);
+  font-family: var(--k-sans);
+  font-weight: 600;
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-heading);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.k-button-primary:active { background-color: var(--k-herb-ink); }
+
+.k-button-primary[disabled],
+.k-button-primary[aria-disabled="true"] {
+  border: 1px solid var(--k-rule);
+  background-color: var(--k-paper-white);
+  color: var(--k-ink-disabled);
+  cursor: default;
+}
+
+/* Secondary button: light paper fill, hairline border, ink text, sans 400.
+   Pressed: deep paper. Disabled: soft ink at 60%, border kept, no strike; a
+   lock mark beside the label says why. */
+.k-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--k-s2);
+  width: 100%;
+  min-height: var(--k-control);
+  padding: var(--k-s2) var(--k-s4);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper-white);
+  color: var(--k-ink);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-heading);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.k-button:active,
+.k-button[aria-pressed="true"] { background-color: var(--k-paper-deep); }
+
+.k-button[disabled],
+.k-button[aria-disabled="true"] {
+  background-color: var(--k-paper-white);
+  color: var(--k-ink-disabled);
+  text-decoration: none;
+  cursor: default;
+}
+
+/* Lock mark: a small inline SVG lock, on a locked day's heading line and
+   beside a disabled control's label. */
+.k-lock {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.125em;
+  fill: none;
+  stroke: var(--k-herb-ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+[disabled] .k-lock,
+[aria-disabled="true"] .k-lock { stroke: var(--k-ink-disabled); }
+
+/* ------------------------------------------------------------------ fields */
+
+/* Field: the label above in small soft ink; the control on light paper with
+   a hairline, 48px tall, 12px at the sides. An error is the refusal line
+   beneath it, never a coloured border. */
+.k-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s1);
+  min-width: 0;
+}
+
+.k-field > label,
+.k-field > .k-label {
+  color: var(--k-ink-soft);
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+.k-field input,
+.k-field select,
+.k-field textarea {
+  width: 100%;
+  min-height: var(--k-field-height);
+  padding: 0 var(--k-s3);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper-white);
+  color: var(--k-ink);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+}
+
+.k-field textarea {
+  min-height: calc(var(--k-field-height) * 2);
+  padding: var(--k-s3);
+  resize: vertical;
+}
+
+.k-field input[type="file"] { padding: var(--k-s2) var(--k-s3); }
+
+.k-field input::placeholder,
+.k-field textarea::placeholder { color: var(--k-ink-soft); opacity: 1; }
+
+.k-field input[disabled],
+.k-field select[disabled],
+.k-field textarea[disabled] { color: var(--k-ink-disabled); }
+
+/* A field with a button beside it (add a tag, add to list). */
+.k-field-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--k-s3);
+}
+
+.k-field-row > .k-field { flex: 1 1 auto; }
+.k-field-row > .k-button { flex: 0 0 auto; width: auto; min-height: var(--k-field-height); }
+
+/* Refusal line (KW-8): the store's words at body size in the refusal colour,
+   a 2px rule at the left, 8px of padding, directly beneath the control that
+   asked. Never a filled block. The candidate buttons follow it as a row. */
+.k-refusal {
+  padding-left: var(--k-s2);
+  border-left: 2px solid var(--k-refusal);
+  color: var(--k-refusal);
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+}
+
+.k-refusal + .k-row { margin-top: var(--k-s2); }
+
+/* ---------------------------------------------------------- tiles and chips */
+
+/* Tile (a cuisine; KW-13): 56px tall, soft corners, the label in body sans
+   and the state's mark at the right. Yes: herb wash with a check in herb ink.
+   No: apricot wash with a strike in soft ink. Neither: light paper with a
+   hairline and no mark. The state's word is in the aria-label. */
+.k-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--k-tile-height);
+  padding: var(--k-s2) var(--k-s12) var(--k-s2) var(--k-s4);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper-white);
+  color: var(--k-ink);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-heading);
+  text-align: left;
+  cursor: pointer;
+}
+
+.k-tile::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: var(--k-s4);
+  display: none;
+}
+
+.k-tile[aria-pressed="true"]:not([data-state]),
+.k-tile[data-state="yes"] { background-color: var(--k-herb-wash); }
+
+.k-tile[aria-pressed="true"]:not([data-state])::after,
+.k-tile[data-state="yes"]::after {
+  display: block;
+  width: 8px;
+  height: 16px;
+  margin-top: -11px;
+  margin-right: var(--k-s1);
+  border-right: 3px solid var(--k-herb-ink);
+  border-bottom: 3px solid var(--k-herb-ink);
+  transform: rotate(45deg);
+}
+
+.k-tile[data-state="no"] { background-color: var(--k-apricot-wash); }
+
+.k-tile[data-state="no"]::after {
+  display: block;
+  width: 16px;
+  height: 3px;
+  margin-top: -1px;
+  border-radius: var(--k-round);
+  background-color: var(--k-ink-soft);
+}
+
+.k-tile[data-state="neither"] { background-color: var(--k-paper-white); }
+
+/* A grid of tiles: two across on a phone, more where there is room. */
+.k-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: var(--k-s3);
+}
+
+body[data-surface="display"] .k-tiles {
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+/* Chip (a toggle; KW-13): fully round, a hairline on light paper; pressed:
+   herb wash with a check in herb ink before the label. A chip remembered
+   from last week carries a small apricot dot. */
+.k-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s2);
+  min-height: var(--k-control);
+  padding: var(--k-s2) var(--k-s4);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-round);
+  background-color: var(--k-paper-white);
+  color: var(--k-ink);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-heading);
+  cursor: pointer;
+}
+
+.k-chip[aria-pressed="true"] {
+  border-color: var(--k-herb);
+  background-color: var(--k-herb-wash);
+  color: var(--k-herb-ink);
+}
+
+.k-chip[aria-pressed="true"]::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 12px;
+  margin: -3px var(--k-s1) 0;
+  border-right: 2px solid var(--k-herb-ink);
+  border-bottom: 2px solid var(--k-herb-ink);
+  transform: rotate(45deg);
+}
+
+.k-chip[data-remembered="true"]::after {
+  content: "";
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--k-round);
+  background-color: var(--k-apricot);
+}
+
+.k-chip[disabled] { color: var(--k-ink-disabled); cursor: default; }
+
+/* Tag list (restrictions, dislikes, likes, cuisine tags): each tag a round
+   hairline chip with its word and a remove button that is a full target. */
+.k-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--k-s2);
+}
+
+.k-tags > li {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--k-control);
+  padding-left: var(--k-s4);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-round);
+  background-color: var(--k-paper-white);
+}
+
+.k-tags > li > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--k-control);
+  min-height: var(--k-control);
+  margin: -1px -1px -1px 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--k-round);
+  background: none;
+  color: var(--k-ink-soft);
+  cursor: pointer;
+}
+
+.k-tags > li > button:active { background-color: var(--k-paper-deep); }
+
+/* ----------------------------------------------------------- planner pieces */
+
+/* Home entry: the planner's three big entries; a card that is one target,
+   its name in the serif and a line of small soft ink beneath. */
+.k-home-entry {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--k-s1);
+  width: 100%;
+  min-height: 88px;
+  padding: var(--k-s4);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper-white);
+  color: var(--k-ink);
+  font-family: var(--k-serif);
+  font-weight: 500;
+  font-size: var(--k-t-heading);
+  line-height: var(--k-l-heading);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.k-home-entry:active { background-color: var(--k-paper-deep); }
+
+.k-home-entry > .k-small {
+  color: var(--k-ink-soft);
+  font-family: var(--k-sans);
+  font-weight: 400;
+}
+
+/* Wizard steps: the four screens of Make my week as words in small; the
+   current one in herb ink at 600 with a 3px herb bar beneath it. */
+.k-steps {
+  display: flex;
+  gap: var(--k-s2);
+  color: var(--k-ink-soft);
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+.k-steps > li {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-bottom: var(--k-s2);
+  border-bottom: 3px solid var(--k-rule);
+}
+
+.k-steps > li[aria-current="step"] {
+  border-bottom-color: var(--k-herb);
+  color: var(--k-herb-ink);
+  font-weight: 600;
+}
+
+.k-steps > li[data-done="true"] { border-bottom-color: var(--k-herb); }
+
+/* Progress during a planning turn (KW-13): no spinner and no bar; one line
+   of small soft ink above the day cards. */
+.k-progress {
+  color: var(--k-ink-soft);
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+/* Day card (KW-13, KW-14): the weekday and date in the serif with the lock
+   mark on that line, the dish in lead, who and how many in small soft ink,
+   the rationale in body. Locked: a herb-wash band down the left edge.
+   Awaiting its slot event: apricot wash. A refused slot shows the refusal
+   line where the dish would be. */
+.k-day-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s3);
+  min-width: 0;
+  padding: var(--k-s4);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper);
+  overflow: hidden;
+}
+
+.k-day-card[data-locked="true"] { padding-left: var(--k-s6); }
+
+.k-day-card[data-locked="true"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--k-s2);
+  background-color: var(--k-herb-wash);
+}
+
+.k-day-card[data-awaiting="true"] { background-color: var(--k-apricot-wash); }
+
+.k-day-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s2);
+  font-family: var(--k-serif);
+  font-weight: 500;
+  font-size: var(--k-t-heading);
+  line-height: var(--k-l-heading);
+}
+
+.k-day-card-dish {
+  font-weight: 600;
+  font-size: var(--k-t-lead);
+  line-height: var(--k-l-lead);
+}
+
+.k-day-card-meta {
+  color: var(--k-ink-soft);
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+.k-day-card-rationale {
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+}
+
+.k-day-card-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--k-s3);
+}
+
+/* Attendance grid (KW-13): a table, dates across and people down, the one
+   two-dimensional layout. Cells are 44px at least; the grid scrolls sideways
+   inside its card when 360px cannot hold it, the names staying put. */
+.k-attendance-scroll {
+  overflow-x: auto;
+  margin: 0 calc(-1 * var(--k-s4));
+  padding: var(--k-s1) var(--k-s4);
+}
+
+.k-attendance {
+  border-collapse: collapse;
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+.k-attendance th,
+.k-attendance td {
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border-bottom: 1px solid var(--k-rule);
+  font-weight: 400;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.k-attendance thead th { color: var(--k-ink-soft); }
+
+.k-attendance th[scope="row"] {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  padding-right: var(--k-s3);
+  background-color: var(--k-paper);
+  color: var(--k-ink);
+  font-size: var(--k-t-body);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.k-attendance button {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--k-radius);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.k-attendance button:active { background-color: var(--k-paper-deep); }
+
+/* A night nobody cooks (not home), said in the column's head. */
+.k-attendance thead th[data-kind="not_home"] { color: var(--k-ink-soft); font-style: normal; }
+
+/* Attendance cell: a filled herb dot for home, an empty hairline ring for
+   away; an override adds a small apricot mark in the corner, so it shows
+   without colour alone. */
+.k-attendance button[data-home]::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  border-radius: var(--k-round);
+}
+
+.k-attendance button[data-home="true"]::before { background-color: var(--k-herb); }
+
+.k-attendance button[data-home="false"]::before { border: 2px solid var(--k-rule); }
+
+.k-attendance button[data-override="true"]::after {
+  content: "";
+  position: absolute;
+  top: var(--k-s1);
+  right: var(--k-s1);
+  width: 8px;
+  height: 8px;
+  border-radius: var(--k-round);
+  background-color: var(--k-apricot);
+}
+
+/* ------------------------------------------------------------------- lists */
+
+/* List line (KW-20): body size, a hairline beneath; the category a small
+   soft heading above its group. */
+.k-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.k-list-category {
+  padding-top: var(--k-s4);
+  color: var(--k-ink-soft);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+.k-list-line {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s3);
+  min-height: var(--k-control);
+  padding: var(--k-s2) 0;
+  border-bottom: 1px solid var(--k-rule);
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+}
+
+.k-list-line > label {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--k-s3);
+  min-width: 0;
+  min-height: var(--k-control);
+  cursor: pointer;
+}
+
+.k-list-name { flex: 1 1 auto; min-width: 0; }
+
+.k-list-qty { flex: 0 0 auto; color: var(--k-ink-soft); }
+
+/* Produce check box: 32px on the planner, 56px on the display; herb when
+   checked, with a light check. A checked line's text goes soft, no strike. */
+.k-list-line input[type="checkbox"] {
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--k-check);
+  height: var(--k-check);
+  margin: 0;
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-s2);
+  background-color: var(--k-paper-white);
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.k-list-line input[type="checkbox"]:checked {
+  border-color: var(--k-herb);
+  background-color: var(--k-herb);
+}
+
+.k-list-line input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  top: 46%;
+  left: 50%;
+  width: 28%;
+  height: 52%;
+  border-right: 3px solid var(--k-paper-white);
+  border-bottom: 3px solid var(--k-paper-white);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.k-list-line[data-checked="true"],
+.k-list-line:has(input[type="checkbox"]:checked) {
+  color: var(--k-ink-soft);
+  text-decoration: none;
+}
+
+/* Table (a recipe's ingredients, a week where the API gives one): no
+   vertical rules; a hairline under the head and under each row; the head in
+   small soft ink, not uppercase. */
+.k-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+}
+
+.k-table th,
+.k-table td {
+  padding: var(--k-s2) var(--k-s3) var(--k-s2) 0;
+  border: 0;
+  border-bottom: 1px solid var(--k-rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.k-table th:last-child,
+.k-table td:last-child { padding-right: 0; }
+
+.k-table thead th {
+  color: var(--k-ink-soft);
+  font-weight: 400;
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+  text-transform: none;
+}
+
+.k-table tbody th { font-weight: 400; }
+
+/* ---------------------------------------------------------- marks and lines */
+
+/* Mark of Mother (KW-6): a 10px dot in her colour and the word Mother in
+   small, before a line she wrote. Nothing else is that colour. */
+.k-mother {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s1);
+  margin-right: var(--k-s2);
+  color: var(--k-ink-soft);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+  white-space: nowrap;
+}
+
+.k-mother::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--k-round);
+  background-color: var(--k-mother);
+}
+
+/* Reconnecting mark (KW-22): one line at the top, honey text, no fill; it
+   replaces nothing. 28px on the display. */
+.k-reconnecting {
+  flex: 0 0 auto;
+  padding: var(--k-s1) var(--k-page-pad) 0;
+  color: var(--k-honey);
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+  text-align: center;
+}
+
+/* Toast (KW-18): the one line of what autobot heard; a hairline card on the
+   deep paper above the bottom bar, no shadow. */
+.k-toast {
+  position: fixed;
+  left: 50%;
+  bottom: var(--k-s4);
+  z-index: 30;
+  width: max-content;
+  max-width: calc(100% - 2 * var(--k-page-pad));
+  padding: var(--k-s3) var(--k-s4);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper-deep);
+  color: var(--k-ink);
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+  transform: translateX(-50%);
+}
+
+body[data-surface="display"] .k-toast { bottom: calc(var(--k-bar-height) + var(--k-s4)); }
+
+body[data-surface="display"]:has(.k-timer-strip:not([hidden])) .k-toast {
+  bottom: calc(var(--k-bar-height) + var(--k-strip-height) + var(--k-s4));
+}
+
+/* Sheet, over the paper: light paper, the one soft shadow, soft top corners
+   where it rises from the bottom edge. It rises over 200ms ease-out. */
+.k-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  background-color: var(--k-shadow);
+}
+
+.k-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s3);
+  width: 100%;
+  max-width: 560px;
+  max-height: 85dvh;
+  padding: var(--k-s6) var(--k-page-pad);
+  overflow-y: auto;
+  border-radius: var(--k-radius) var(--k-radius) 0 0;
+  background-color: var(--k-paper-white);
+  box-shadow: 0 8px 24px var(--k-shadow);
+  animation: k-sheet-rise 200ms ease-out;
+}
+
+body[data-surface="display"] .k-sheet { max-width: 960px; }
+
+@keyframes k-sheet-rise {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+/* ------------------------------------------------------------- the display */
+
+/* Bottom bar (KW-17): a nav of four equal cells on the deep paper with a
+   hairline above, 88px on the display, square corners. A label is small soft
+   ink; the active view's is herb ink with a 3px herb bar above it. */
+.k-bottom-bar {
+  flex: 0 0 auto;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  min-height: var(--k-bar-height);
+  border-top: 1px solid var(--k-rule);
+  border-radius: 0;
+  background-color: var(--k-paper-deep);
+}
+
+.k-bottom-bar > a,
+.k-bottom-bar > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--k-bar-height);
+  padding: 0 var(--k-s2);
+  border: 0;
+  border-top: 3px solid var(--k-paper-deep);
+  border-radius: 0;
+  background: none;
+  color: var(--k-ink-soft);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.k-bottom-bar > [aria-current="page"] {
+  border-top-color: var(--k-herb);
+  color: var(--k-herb-ink);
+  font-weight: 600;
+}
+
+/* Timers strip (KW-19): 72px, above the bottom bar on every view while a
+   timer runs; it scrolls sideways when the timers are many. */
+.k-timer-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: var(--k-s3);
+  height: var(--k-strip-height);
+  padding: var(--k-s1) var(--k-page-pad);
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-top: 1px solid var(--k-rule);
+  background-color: var(--k-paper);
+}
+
+/* Timer chip: apricot wash with a 2px apricot rule at the left, the step's
+   name in small and the remaining time in the timer type. At zero: honey
+   fill with ink text until tapped. Then deep paper, marked done. */
+.k-timer {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s4);
+  min-height: 64px;
+  padding: 0 var(--k-s4);
+  border: 0;
+  border-left: 2px solid var(--k-apricot);
+  border-radius: var(--k-radius);
+  background-color: var(--k-apricot-wash);
+  color: var(--k-ink);
+  cursor: pointer;
+}
+
+.k-timer-name {
+  max-width: 12em;
+  overflow: hidden;
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-timer-time {
+  font-weight: 600;
+  font-size: var(--k-t-timer);
+  line-height: 1;
+}
+
+.k-timer[data-zero="true"] {
+  border-left-color: var(--k-honey);
+  background-color: var(--k-honey);
+  color: var(--k-ink);
+}
+
+.k-timer[data-done="true"] {
+  border-left-color: var(--k-rule);
+  background-color: var(--k-paper-deep);
+  color: var(--k-ink-soft);
+}
+
+/* Display home (KW-17, KW-18): a fixed grid of four rows, auto 1fr auto
+   auto, the full height the page gives it, and nothing on it scrolls. */
+.k-display-home {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  gap: var(--k-s6);
+  height: 100dvh;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.k-display-home > * { min-height: 0; min-width: 0; }
+
+/* Tonight's card: one target on light paper; the dish in the Tonight step
+   (64px serif), who is eating and the servings in body, the rationale in one
+   line, tomorrow's dish in small soft ink after 20:00. */
+.k-tonight {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s3);
+  width: 100%;
+  padding: var(--k-s6);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper-white);
+  color: var(--k-ink);
+  font-family: var(--k-sans);
+  font-weight: 400;
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.k-tonight-dish {
+  font-family: var(--k-serif);
+  font-weight: 500;
+  font-size: var(--k-t-tonight);
+  line-height: var(--k-l-tonight);
+}
+
+.k-tonight-meta { color: var(--k-ink); }
+
+.k-tonight-rationale {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-tonight-tomorrow {
+  color: var(--k-ink-soft);
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+/* Week strip (KW-18): seven cells, the weekday in small and the dish in
+   small soft ink; today's cell in herb wash with herb-ink text. */
+.k-week-strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--k-s2);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.k-week-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s1);
+  min-width: 0;
+  padding: var(--k-s3);
+  overflow: hidden;
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+  overflow-wrap: anywhere;
+}
+
+.k-week-day { color: var(--k-ink); }
+
+.k-week-dish { color: var(--k-ink-soft); }
+
+.k-week-cell[data-today="true"],
+.k-week-cell[aria-current="date"] {
+  border-color: var(--k-herb);
+  background-color: var(--k-herb-wash);
+  color: var(--k-herb-ink);
+  font-weight: 600;
+}
+
+.k-week-cell[data-today="true"] > *,
+.k-week-cell[aria-current="date"] > * { color: var(--k-herb-ink); }
+
+/* List counts (KW-18): the delivery and the produce counts side by side, in
+   small, the numbers tabular. */
+.k-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--k-s2) var(--k-s8);
+  color: var(--k-ink-soft);
+  font-size: var(--k-t-small);
+  line-height: var(--k-l-small);
+}
+
+.k-counts .k-num { color: var(--k-ink); font-weight: 600; }
+
+/* Thumbs prompt (KW-21): one line of body and two 72px round buttons on
+   light paper with a hairline, an inline SVG thumb in the ink in each; the
+   tapped one fills apricot briefly before the prompt leaves. */
+.k-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s3) var(--k-s6);
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+}
+
+.k-thumbs > p,
+.k-thumbs > span { flex: 1 1 auto; min-width: 0; }
+
+.k-thumbs button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--k-thumb);
+  height: var(--k-thumb);
+  padding: 0;
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-round);
+  background-color: var(--k-paper-white);
+  color: var(--k-ink);
+  cursor: pointer;
+}
+
+.k-thumbs button svg {
+  width: 32px;
+  height: 32px;
+  fill: none;
+  stroke: var(--k-ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.k-thumbs button[aria-pressed="true"],
+.k-thumbs button[data-tapped="true"] {
+  border-color: var(--k-apricot);
+  background-color: var(--k-apricot);
+}
+
+/* Recipe step (KW-19): the step card on light paper; its number in the
+   heading step and its words in body, one step at a time. */
+.k-recipe-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s4);
+  padding: var(--k-s6);
+  border: 1px solid var(--k-rule);
+  border-radius: var(--k-radius);
+  background-color: var(--k-paper-white);
+  font-size: var(--k-t-body);
+  line-height: var(--k-l-body);
+}
+
+.k-recipe-step-number {
+  font-family: var(--k-serif);
+  font-weight: 500;
+  font-size: var(--k-t-heading);
+  line-height: var(--k-l-heading);
+}
+
+/* Step navigation: back and next side by side, each a full target (64px on
+   the display), 12px apart. */
+.k-step-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--k-s3);
+}
+
+/* Motion: reduced motion turns every transition and the sheet's rise off. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

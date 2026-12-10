@@ -37,6 +37,15 @@ provenance:
   - written: schiele/build-the-kitchen-store-plan
     at: 2026-12-08T18:10:17Z
     mode: revise
+  - written: schiele/build-the-kitchen-pages-plan
+    at: 2026-12-08T20:40:00Z
+    mode: revise
+  - written: schiele/build-the-kitchen-skill-plan
+    at: 2026-12-09T21:00:00Z
+    mode: revise
+  - written: schiele/build-the-turn-taking-plan
+    at: 2026-12-10T19:30:00Z
+    mode: revise
 ---
 
 # Changelog — autobot
@@ -50,6 +59,29 @@ Unlike the other starter documents, the entry below is not tutorial text to swee
 ## Unreleased
 
 ### Added
+
+- Mother's turn-taking and the session reflexes (2026-12-10), built from `docs/plans/active/mother-s-turn-taking-and-the-session-reflexes-PLAN.md` against `docs/specs/active/mother-s-turn-taking-and-the-session-reflexes-SPEC.md` (TT-1 to TT-22).
+  - **Two modes.** Mother listens *quick*, where a pause of `[timing] turn_quiet_seconds` (now 0.9 s) takes the turn, or *composing*, where she gathers every stretch and takes the turn only on "that's all". A composing phrase said alone ("long question") or the `compose` reflex enters composing; no silence leaves it. After 8 s of quiet she asks "More?", up to three times, then says how to send or cancel and waits.
+  - **Six session reflexes**: `submit` ("that's all"), `hold` ("hold on"), `drop_last` ("scratch that"), `read_back` ("read it back"), `compose` ("long question") and `quick` ("short question"). The first four act on Mother's session only; anywhere else they add `nothing to <verb>` and play the heard tone.
+  - **The standing listening mode** (2026-12-10). "autobot, long question" and "autobot, short question" set the mode every turn of Mother's starts in, with or without a session running, for as long as the daemon runs; `short question` said while she composes keeps what she gathered and lets the next pause take it. `[timing] listening_mode` (`quick` as shipped) is what the daemon starts from, and composing entered as the standing mode is silent: the header and the caught tones say so. The Reflexes and timing screen edits it first, groups the other timings under quick mode, composing mode or both, names each entry's default in its hint and beside a changed value, and sums the modes up above the reflexes when the terminal is tall enough.
+  - **Mother's tones** (`[tones.mother]`, the new sound `sine`, C4 and G4): `caught` for each stretch gathered, `taken` as her turn is sent, `waiting` with "More?", `fallback` when Gemini answers for her. They must differ from autobot's, and volume 0 turns them off. `python -m autobot.listener.ack` plays all seven verbs.
+  - **The semantic check** (`[timing] endpoint_check`, off as shipped): a quick turn that reads as unfinished is put to the home model once, with a quarter of a second to answer; a "no" gives the turn one more pause. It runs only while `[server] stt_enabled` is on.
+  - **The screens**: Tones edits either family and shows both; Reflexes and timing edits Mother's seven timings; Word lists edits the composing phrases and the yes and no words. The face heads her column `LISTENING` or `COMPOSING (n)`, the state `composing` is published, and the deck shows it as listening.
+
+- The kitchen skill (2026-12-09), built from `docs/plans/active/the-kitchen-skill-PLAN.md` against `docs/specs/active/the-kitchen-skill-mother-plans-the-week-and-keeps-the-pantry-SPEC.md` (KA-1 to KA-20).
+  - **The computations** (`src/autobot/kitchen/planning.py`): `propose_alternatives` (the candidates for a night, leaving out what anyone eating must not eat), `week_context` (the week for a planner, held to a quarter of the model's context) and `explain_plan`. The pages' alternatives route answers from it, with a `reason` when there are none.
+  - **Ten tools for Mother** (`src/autobot/agents/tools/kitchen.py`, ten `[[tools]]` entries): `get_week_context`, `search_recipes`, `propose_alternatives`, `set_slot`, `swap_slots`, `add_experiment_recipe`, `add_extra_item`, `set_pantry_level`, `pantry_query` and `explain_plan`. Each write is one operation of the kitchen store, tagged with the session that asked: `voice`, or `web` or `display` during a kitchen page's turn. Mother's prompt gains the kitchen fragment and the order of a planning turn.
+  - **The `kitchen` agent** (`src/autobot/agents/kitchen.py`; commands `dinner`, `pantry`, `kitchen`): a keyword door with no model, for "what's for dinner", "we're out of X", "we're low on X", "halfway through X", "how much X do we have", "what are we low on", "add X to the list", "we're eating out DAY" and "undo that". It asks once when an ingredient is uncertain and writes only on a yes.
+  - **Mother's turn**: on the Gemini path she is told her tools are unavailable and says so; a tool that describes the week also shows it as a table, built by code.
+  - **The planning turn**: a page's Make my week runs end to end through Mother's tools and reports each slot as it is written. It fails at once, with one line, while the inference server is away.
+  - **The evaluation**: sixteen kitchen cases in `server/eval/tool_calls.jsonl`, four of them the planning chain, and the report's `groups` part with the rounds a planning turn took.
+
+- The kitchen pages (2026-12-08), built from `docs/plans/active/the-kitchen-pages-PLAN.md` against `docs/specs/active/the-kitchen-pages-the-planner-on-a-phone-and-the-display-on-the-pixel-tablet-SPEC.md` (KW-1 to KW-25), drawn in the kitchen's design, *parchment*.
+  - **The kitchen API** (`src/autobot/daemon/kitchen_api.py`): `GET` endpoints under `/kitchen/api/` for the collections and the derived views, each with its version, and `POST` endpoints that each call one operation of the kitchen store. A refusal is `409 {"refused": ...}` in the operation's words, with `candidates` when an ingredient was uncertain. Who asked is the device gate's to say, never the page's; `X-Kitchen-Surface: display` makes a write the display's.
+  - **The amendment to the deck's dispatch** (`web.py`): `POST` is accepted on `/kitchen/api/` only, after the Host, Origin and gate checks; every other non-`GET` stays `405`.
+  - **The event stream**: `GET /kitchen/events`, server-sent, with a `version` event after every write from any door and the `plan` and `ask` events of a device's own turn. The daemon's socket gains the `kitchen-version` line. `tls.py` writes a streamed response as it is produced.
+  - **The turns through Mother**: `POST /kitchen/api/plan` and `/ask` answer `202` and run in a session of the daemon's for that device. Until the kitchen skill is built Mother answers in words and writes no slot, and the alternatives route answers `501`.
+  - **The pages** (`src/autobot/deck/static/kitchen/`): one page for both faces, the planner at `/kitchen/` and the display at `/kitchen/display`, with one stylesheet and one script, and the faces Fraunces and Inter beside the deck's fonts. The deck's page links to the kitchen.
 
 - The kitchen store (2026-12-08), built from `docs/plans/active/the-kitchen-store-PLAN.md` against `docs/specs/active/the-kitchen-store-household-recipes-pantry-and-the-week-on-the-nuc-SPEC.md` (KS-1 to KS-27). It is the first agent state autobot keeps: the household, its people and their presence, the recipes, the pantry and the week's dinner plan, as JSON documents under `data/kitchen/` on the NUC, git-ignored and never leaving it. The package `src/autobot/kitchen/` does no drawing, opens no network connection and calls no model. No tool, page or daemon wiring uses it yet.
   - **The domain model** (`models.py`): `Household`, `Person` with presence rules, `Ingredient`, `Recipe`, `PantryItem` holding observations and no current level, and `Week` with goals, overrides, seven slots and extra items. Each validates on reading and refuses with one line naming the first fault.
